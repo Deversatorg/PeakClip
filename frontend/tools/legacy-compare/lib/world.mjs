@@ -31,6 +31,8 @@ import { createLoader, cutConst, cutFunction, declares, parseImports } from './s
 export async function buildSide(kind, slice, { reader }) {
   const legacy = (slice.sources ?? ['legacy.js']).map(file => reader.read(file)).join('\n')
   const cur = { log: /** @type {unknown[]} */ ([]) }
+  /** @type {Map<string, any>} */
+  const available = new Map()
   const tools = {
     kind,
     cur,
@@ -38,6 +40,15 @@ export async function buildSide(kind, slice, { reader }) {
     cutFunction: (/** @type {string} */ name) => cutFunction(legacy, name),
     /** Функция из legacy.js этой стороны, выполненная отдельно от песочницы. */
     realFunction: (/** @type {string} */ name) => vm.runInNewContext(`(${cutFunction(legacy, name)})`),
+    /**
+     * Экспорт модулей среза этой стороны (с поломкой, если она есть) — для
+     * заглушек, которым нужна функция модуля, не импортированная legacy.js.
+     * Модули грузятся после заглушек, поэтому звать — только из случая.
+     */
+    exported: (/** @type {string} */ name) => {
+      if (!available.has(name)) throw new Error(`${reader.label}: модули среза не экспортируют ${name}`)
+      return available.get(name)
+    },
   }
   const sandbox = slice.stubs ? slice.stubs(tools) : {}
   vm.createContext(sandbox)
@@ -47,8 +58,6 @@ export async function buildSide(kind, slice, { reader }) {
   const wanted = kind === 'old' ? (slice.oldModules ?? []) : slice.modules
   /** @type {Map<string, string>} */
   const imported = new Map()
-  /** @type {Map<string, any>} */
-  const available = new Map()
   const seen = new Set()
   for (const imp of parseImports(legacy)) {
     // Модуль среза обычно .ts; старой стороне бывает нужен и .js (jobRequests.js до выноса).

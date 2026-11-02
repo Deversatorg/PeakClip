@@ -243,7 +243,7 @@ export default {
   id: 3,
   title: 'правила клипов и тексты отказов (features/clips/clipRules, shared/api/clipRefusals)',
   base: '9dee480',
-  modules: ['features/clips/clipRules.ts', 'shared/api/clipRefusals.ts'],
+  modules: ['features/clips/clipRules.ts', 'shared/api/clipRefusals.ts', 'features/clips/clipExtension.ts'],
   functions: ['clipServerKey', 'clipHidden', 'manageAllowed', 'clipDomKey', 'extendAllowed', 'replaceAllowed',
     'extensionActive', 'extensionBusy', 'pendingTiles', 'deleteRefusalText', 'clipOpsRefusal'],
   project(label, data, env) {
@@ -286,6 +286,14 @@ export default {
       clipDeletes: {
         get pending() { return sandbox.PENDING_DELETES },
         get gone() { return sandbox.GONE_CLIPS },
+      },
+      // С 5.5г дорезку держит features/clips/clipExtension; extensionBusy и
+      // pendingTiles спрашивают у него открытые операции и занятость. Здесь —
+      // та же дорезка случая (EXTENSION старой стороны), а отбор операций и
+      // занятость — функции модулей этой стороны (openOpsOf, extensionBusy), не копии.
+      clipExtension: {
+        openOps: () => tools.exported('openOpsOf')(sandbox.EXTENSION),
+        busy: () => tools.exported('extensionBusy')(sandbox.EXTENSION, () => tools.exported('openOpsOf')(sandbox.EXTENSION)),
       },
       tk: function tk() {},
       quotaRefusal: (/** @type {any} */ d) => { cur.log.push(['quota', d]); return 'Q:' + (d && d.code) },

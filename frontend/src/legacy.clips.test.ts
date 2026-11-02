@@ -24,6 +24,7 @@ import {
 } from './shared/api/clipRefusals'
 import { fetchJob } from './shared/api/jobs'
 import { createClipDeletes, type ClipDeletes } from './features/clips/clipDeletes'
+import { createClipExtension, type ClipExtension } from './features/clips/clipExtension'
 import { sliceLegacy } from './test/legacySlice'
 
 // Удаление, дорезка и замена клипов в legacy.js (план управления клипами, этапы 2
@@ -108,8 +109,7 @@ interface Scope {
   STAGE_KEY: string | null
   STAGE_KEYS: string[]
   LAST_CLIPS: Clip[]
-  EXTENSION: Extension | null
-  OP_STATES: Map<string, string>
+  clipExtension: ClipExtension
   clipDeletes: ClipDeletes
   $: (id: string) => unknown
   neighbourTile: () => unknown
@@ -140,7 +140,7 @@ interface Scope {
   requestClipReplace(serverKey: string, candidateId?: string): Promise<unknown>
   watchExtension(): void
   stopExtensionWatch(): void
-  pollExtension(): Promise<void>
+  clipExtensionOfPage(): ClipExtension
   applyRunUpdate(update: RunUpdate): void
 }
 
@@ -188,7 +188,7 @@ beforeEach(() => {
       'requestClipReplace',
       'watchExtension',
       'stopExtensionWatch',
-      'pollExtension',
+      'clipExtensionOfPage',
       'applyRunUpdate',
     ],
     {
@@ -201,7 +201,6 @@ beforeEach(() => {
       STAGE_KEYS: [],
       LAST_CLIPS: [{ uid: 'u1', clip: 'clip_1.mp4' }, { clip: 'clip_2_старый.mp4' }],
       LAST_PARTIAL: false,
-      REPLACE_SENDING: new Set(),
       RANK_SRC: { chat: 'Чат', ml: 'ML' },
       $: (id: string) => (id === 'clipDeck' ? { classList: { toggle: () => undefined } } : null),
       currentTr: () => ({}),
@@ -249,13 +248,8 @@ beforeEach(() => {
       RUN_SEQUENTIAL: false,
       RUN_SINGLE: false,
       RUN_UNION: false,
-      EXTENSION: null,
-      OP_STATES: new Map(),
       LOCAL_OP_HOLD: 15000,
       EXT_POLL_MS: 2000,
-      EXT_POLLER: null,
-      EXT_POLL_BUSY: false,
-      EXT_SEEN: '',
       MOMENTS_LIST: null,
       LOG_AT: 0,
       localStorage: { getItem: () => null },
@@ -291,12 +285,15 @@ beforeEach(() => {
       clipReplacePath,
       deleteClip,
       createClipDeletes,
+      createClipExtension,
       sendClipOps,
       fetchJob,
     },
   )
   // Ожидание и ответ — модуль clipDeletes, проводка к странице — legacy.js.
   scope.clipDeletes = scope.clipDeletesOfPage()
+  // Дорезка, операции и опрос — модуль clipExtension (5.5г), проводка — legacy.js.
+  scope.clipExtension = scope.clipExtensionOfPage()
 })
 
 function at<T>(list: readonly T[], index: number): T {
@@ -457,12 +454,12 @@ it('«+ Ещё клип»: запрос, заготовки в конце и о�
 it('повтор принятой операции не дублирует заготовку и не откатывает её состояние', async () => {
   fetchAnswer = accepted([op('a', 'add', 'pending')])
   await scope.requestClipOps('/clips', { count: 1 })
-  scope.EXTENSION = { id: 'e1', status: 'running', ops: [op('a', 'add', 'working')] }
-  scope.OP_STATES.set('a', 'working')
+  // Опрос уже видел её в работе.
+  scope.adoptExtension({ id: 'e1', status: 'running', ops: [op('a', 'add', 'working')] }, true)
   fetchAnswer = accepted([op('a', 'add', 'pending')])
   await scope.requestClipOps('/clips', { count: 1 })
-  expect(scope.EXTENSION?.ops).toHaveLength(1)
-  expect(scope.OP_STATES.get('a')).toBe('working')
+  expect(scope.clipExtension.current?.ops).toHaveLength(1)
+  expect(scope.openOps().map((o) => o.state)).toEqual(['working'])
 })
 
 it('«Заменить»: пометка на клипе, повторное нажатие не шлёт второй запрос', async () => {

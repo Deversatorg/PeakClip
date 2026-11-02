@@ -90,8 +90,8 @@ npm run compare:legacy -- --slice all --mutations      # плюс проверк
 | 2. Геометрия и ключи вставки | 13 функций: `footageStoreKey`, `footageLayoutKey`, `footageClock`, `footageCleanUrl`, `footageGeometry`, `footageBand`, `footageCover`, `footagePlacement`, `footageDrift`, `footageCatchUp`, `footageSummary`, `footageForBurn`, `restoreFootageState`; константа `FOOTAGE_DEFAULTS` (`shared/media/footage.ts`, `shared/storage/footageStore.ts`, `features/clip-editor/footageLayout.ts`) | `7a62234` | 25 |
 | 3. Правила клипов и тексты отказов | 11 функций: `clipServerKey`, `clipHidden`, `manageAllowed`, `clipDomKey`, `extendAllowed`, `replaceAllowed`, `extensionActive`, `extensionBusy`, `pendingTiles`, `deleteRefusalText`, `clipOpsRefusal` (`features/clips/clipRules.ts`, `shared/api/clipRefusals.ts`) | `9dee480` | 10 |
 | 4. Ссылки и хранилище клипа | 4 функции: `isNonEmptyString`, `isValidClipUrl`, `storeClipData`, `recoverClipUrl` (`shared/api/clipUrls.ts`, `features/clips/clipStore.ts`) | `4fc53a9` | 5 |
-| 5. Запросы к клипам прогона | 4 функции: `requestClipOps`, `requestClipReplace` (из них вынесены запросы) и места вызова `requestClipAdd`, `pickMoment` (адрес дорезки из модуля); `fetch` подменён, ответы — настоящие `Response`: эталоны `test/fixtures/api/m/clips/`, не JSON, пустое и обрезанное тело, обрыв сети (`shared/api/clipOps.ts`, `shared/api/http.ts`). `commitClipDelete` сверялся здесь до порции 5.5в, теперь удаление целиком — срез 14 | `36d452c` | 3 |
-| 6. Запросы к заданиям | `startJob` (отправка; запуск и дважды подряд), `pollExtension`; `fetch`, `sessionStorage`, `crypto` и `console.error` подменены, ответы — настоящие `Response`: эталоны `test/fixtures/api/m/jobs/`, не JSON, пустое тело, обрыв сети, ответ `GET /api/auth/me`, хранилище попыток (пустое, чужая запись, мусор, недоступное) (`shared/api/jobs.ts`, `shared/storage/jobAttempt.ts`; старая сторона — `jobRequests.js`) | `3ade1cf` | 4 |
+| 5. Запросы к клипам прогона | в отставке с 5.5г: `requestClipOps`, `requestClipReplace`, `requestClipAdd`, `pickMoment` сверяются шагами в срезе 15 (дорезка теперь в модуле), туда же переехали поломки `clipOps.ts`; последний отчёт среза — на `4491859` | `36d452c` | — |
+| 6. Запросы к заданиям | в отставке с 5.5г: `startJob` ушёл с формой в 5.3, `pollExtension` — в модуль дорезки, сверяется в срезе 15 вместе с поломками `jobs.ts`; последний отчёт среза — на `4491859` | `3ade1cf` | — |
 | 6b. Остальные запросы формы | `checkHealth`, `loadStagedModel`, `fetchYoutubeInfo`, `needsAccount`, `refreshQuota`, `lookupDuration` | `8d92f67` | 9 |
 | 7. Прогресс | полоса, часы, шаги, статистика и константы диапазонов | `b0d7815` | 13 |
 | 8. Ядро формы | режим площадки, скан чата, метод, пул, допуск staged-модели (`features/run/formModel.ts`). Тело POST сравнивает срез 6 и браузерный сценарий S1 | `4ebcd92` | 5 |
@@ -101,6 +101,7 @@ npm run compare:legacy -- --slice all --mutations      # плюс проверк
 | 12. График пиков | 9 функций графика и `clock` (`features/clips/peakChart.ts`, `shared/format/clock.ts`); с 5.4б legacy.js импортирует только `momentSeconds`, `toSeconds`, `clock`, остальные берутся из модуля напрямую | `26ba72a` | 6 |
 | 13. Модель колоды | `stablePart`, `fileIdOf`, `clipSignature`, `groupHead` (`features/clips/deckModel.ts`) | `9b76722` | 4 |
 | 14. Удаление клипа с «Отменить» | удаление целиком: случай — последовательность шагов (нажать с плитки или в окне, «Отменить», сработал таймер, отложенный ответ сервера, вход и смена человека, другой прогон, окно на другом клипе); журнал страницы по шагам и что скрыто в каждом прогоне (`features/clips/clipDeletes.ts`, `shared/api/clipOps.ts`) | `9448f68` | 14 |
+| 15. Дорезка и замена | дорезка целиком: случай — последовательность шагов («+ Ещё клип», «Заменить» дважды подряд, момент из панели, тик опроса, первое знакомство с прогоном, ответ опроса, другой прогон, ход времени, окно на заменяемом клипе); POST и GET с отложенными ответами, эталоны `test/fixtures/api/m/clips/`, не JSON, обрыв; журнал страницы по шагам и дорезка после (`features/clips/clipExtension.ts`, `shared/api/clipOps.ts`, `shared/api/jobs.ts`) | `4491859` | 16 |
 
 ## Что и как сравнивается
 
@@ -217,10 +218,11 @@ tools/legacy-compare/
   run.mjs                    команда: флаги, цикл по срезам, отчёт, код выхода
   lib/source.mjs             чтение из git и рабочей копии (LF), вырезка функций и констант,
                              разбор импортов, загрузка модулей TypeScript, замена текста для поломок
-  lib/world.mjs              одна сторона сверки: песочница vm с функциями под их именами
+  lib/world.mjs              одна сторона сверки: песочница vm с функциями под их именами;
+                             заглушкам — tools.exported(имя): экспорт модулей среза этой стороны
   lib/engine.mjs             сравнение, поломки, таблица и описание расхождений
   lib/observe.mjs            сид и генератор, разбор значения в сравнимое дерево, чтение обратно в текст
-  slices/slice1-music-lane.mjs … slice6-job-requests.mjs
+  slices/slice1-music-lane.mjs … slice15-clip-extension.mjs
                              по срезу: база, список функций, заглушки, генераторы входов, поломки
 ```
 

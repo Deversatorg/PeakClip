@@ -46,6 +46,7 @@ import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
 import { showToastIn } from './features/clips/toastHost.jsx';
 import { createClipDeletes } from './features/clips/clipDeletes';
+import { createClipExtension } from './features/clips/clipExtension';
 import { reconcileClips } from './features/clips/reconcileClips';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
@@ -127,14 +128,14 @@ import {
 } from './features/clip-editor/footageLayout';
 // Правила набора клипов — чистые функции: ключи клипов, что можно делать с
 // набором, заготовки дорезки. Те, что читают состояние страницы (clipHidden,
-// manageAllowed, extendAllowed, replaceAllowed, extensionBusy, pendingTiles),
-// остаются здесь обёртками с прежними именами; чистые ядра импортируются с
-// суффиксом Of. Что известно о прогоне, обёртки берут из runRules().
+// manageAllowed, extendAllowed, replaceAllowed, pendingTiles), остаются здесь
+// обёртками с прежними именами; чистые ядра импортируются с суффиксом Of. Что
+// известно о прогоне, обёртки берут из runRules(). Занятость дорезки — у
+// features/clips/clipExtension.
 import {
-  clipDomKey, clipServerKey, extensionActive,
+  clipDomKey, clipServerKey,
   clipHidden as clipHiddenOf,
   extendAllowed as extendAllowedOf,
-  extensionBusy as extensionBusyOf,
   manageAllowed as manageAllowedOf,
   pendingTiles as pendingTilesOf,
   replaceAllowed as replaceAllowedOf,
@@ -273,17 +274,14 @@ const clipDeletes = clipDeletesOfPage();
    режется, держит сервер — поле extension прогона: операции с состоянием
    pending/working/done/failed. Страница рисует по ним заготовки «Режу клип…»
    и пометки «Заменяю…», а набор клипов берёт из того же ответа: место нового
-   клипа (замена — на место старого) задаёт сервер. */
+   клипа (замена — на место старого) задаёт сервер. Дорезка, операции и опрос —
+   features/clips/clipExtension (ниже — clipExtension). */
 let RUN_SEQUENTIAL = false;   // «подряд»: части не заменяются, дорезаются следующие
 let RUN_SINGLE = false;       // готовый Twitch Clip: клип один, дорезать и заменить нечем
 let RUN_UNION = false;        // два топа: набор только уменьшается
-let EXTENSION = null;         // {id, status, ops} — активная или последняя дорезка
-const OP_STATES = new Map();  // id операции → последнее виденное состояние
 const LOCAL_OP_HOLD = 15000;  // сколько держать принятую операцию, которой нет в опросе
 const EXT_POLL_MS = 2000;
-let EXT_POLLER = null;
-let EXT_POLL_BUSY = false;
-let EXT_SEEN = '';            // подпись последнего применённого ответа опроса
+const clipExtension = clipExtensionOfPage();
 
 
 
@@ -511,9 +509,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   RUN_SEQUENTIAL = false;
   RUN_SINGLE = false;
   RUN_UNION = false;
-  stopExtensionWatch();
-  EXTENSION = null;
-  OP_STATES.clear();
+  clipExtension.reset();
   closeMoments();
   syncManage();
 }
@@ -3310,7 +3306,26 @@ function undoClipDelete(pkey) {
    Нажатие отправляет операцию, сервер отвечает 202 и режет в очереди видеокарты
    (jobs/extend.py). Дальше страница опрашивает прогон, пока у его дорезки есть
    несделанные операции: заготовка добавления сменяется клипом, пометка
-   «Заменяю…» снимается, когда новый клип встал на место старого. */
+   «Заменяю…» снимается, когда новый клип встал на место старого. Дорезка,
+   операции и опрос — features/clips/clipExtension (порция 5.5г); здесь — что
+   рисовать и что сказать человеку. */
+
+function clipExtensionOfPage() {
+  return createClipExtension({
+    job: () => CURRENT_JOB,
+    now: () => Date.now(),
+    holdMs: LOCAL_OP_HOLD,
+    pollMs: EXT_POLL_MS,
+    setInterval: (fn, ms) => setInterval(fn, ms),
+    clearInterval: timer => clearInterval(timer),
+    send: (jobId, path, body) => sendClipOps(jobId, path, body, devHeaders),
+    fetch: jobId => fetchJob(jobId, LOG_AT),
+    apply: data => applyRunUpdate(data),
+    rerender: () => renderClips(LAST_CLIPS, LAST_PARTIAL),
+    signIn: () => askToSignIn(),
+    refused: (status, detail) => showClipToast(clipOpsRefusal(status, detail), { error: true }),
+  });
+}
 
 function extendAllowed() {
   return extendAllowedOf(runRules());
@@ -3321,43 +3336,21 @@ function replaceAllowed() {
 }
 
 function openOps() {
-  return ((EXTENSION && EXTENSION.ops) || [])
-    .filter(op => op.state === 'pending' || op.state === 'working');
+  return clipExtension.openOps();
 }
 
 function extensionBusy() {
-  return extensionBusyOf(EXTENSION, openOps);
+  return clipExtension.busy();
 }
 
 function replacingTargets() {
-  return new Set(openOps().filter(op => op.op === 'replace').map(op => op.target));
+  return clipExtension.replacingTargets();
 }
 
-/* Принять дорезку из ответа сервера. Возвращает операции, которые с прошлого
-   раза закончились, — о них говорится сообщением. announce=false — первое
-   знакомство с прогоном: исходы, случившиеся без этой вкладки, не новость. */
+/* Принять дорезку из ответа сервера; announce=false — первое знакомство с
+   прогоном. Возвращает операции, которые с прошлого раза закончились. */
 function adoptExtension(ext, announce) {
-  const now = Date.now();
-  const server = (ext && ext.ops) || [];
-  const ids = new Set(server.map(op => op.id));
-  // Операция принята (202), а опрос, ушедший до приёма, её ещё не знает:
-  // без удержания заготовка мигнула бы и пропала до следующего опроса.
-  const held = ((EXTENSION && EXTENSION.ops) || [])
-    .filter(op => op.local && !ids.has(op.id) && now - op.local < LOCAL_OP_HOLD);
-  const done = [];
-  const failed = [];
-  for (const op of server) {
-    const prev = OP_STATES.get(op.id);
-    if (announce && prev && prev !== op.state) {
-      if (op.state === 'done') done.push(op);
-      else if (op.state === 'failed') failed.push(op);
-    }
-    OP_STATES.set(op.id, op.state);
-  }
-  EXTENSION = ext || held.length
-    ? Object.assign({ status: 'queued' }, ext || {}, { ops: server.concat(held) })
-    : null;
-  return { done, failed };
+  return clipExtension.adopt(ext, announce);
 }
 
 function announceOps({ done, failed }) {
@@ -3420,31 +3413,7 @@ function clipOpsRefusal(status, detail) {
    сообщением. */
 async function requestClipOps(path, body) {
   if (!extendAllowed()) return null;
-  const jobId = CURRENT_JOB;
-  const reply = await sendClipOps(jobId, path, body, devHeaders);
-  if (reply.kind === 'signin') { askToSignIn(); return null; }
-  if (reply.kind === 'refused') {
-    showClipToast(clipOpsRefusal(reply.status, reply.detail), { error: true });
-    return null;
-  }
-  const data = reply.data;
-  if (jobId !== CURRENT_JOB) return data;
-
-  const now = Date.now();
-  const currentOps = (EXTENSION && EXTENSION.ops) || [];
-  const seen = new Set(currentOps.map(op => op?.id));
-  const fresh = (data.ops || []).filter(op => !seen.has(op?.id))
-    .map(op => Object.assign({}, op, { local: now }));
-  fresh.forEach(op => OP_STATES.set(op.id, op.state));
-  EXTENSION = {
-    id: data.extension_id,
-    status: extensionActive(EXTENSION) ? EXTENSION.status : 'queued',
-    ops: currentOps.concat(fresh),
-  };
-  EXT_SEEN = '';
-  renderClips(LAST_CLIPS, LAST_PARTIAL);
-  watchExtension();
-  return data;
+  return clipExtension.send(path, body);
 }
 
 async function requestClipAdd(button) {
@@ -3462,23 +3431,12 @@ async function requestClipAdd(button) {
   }
 }
 
-/* Замена, ответа на которую ещё нет. replacingTargets узнаёт о ней только из
-   ответа, и второй быстрый клик ушёл бы вторым запросом (сервер ответил бы
-   409 «уже заменяется»). */
-const REPLACE_SENDING = new Set();
-
 async function requestClipReplace(serverKey, candidateId = null) {
   if (!serverKey || !replaceAllowed()) return null;
   if (replacingTargets().has(serverKey) || clipHidden({ uid: serverKey })) return null;
-  const sending = CURRENT_JOB + ':' + serverKey;
-  if (REPLACE_SENDING.has(sending)) return null;
-  REPLACE_SENDING.add(sending);
-  let data;
-  try {
-    data = await requestClipOps(clipReplacePath(serverKey), clipReplaceBody(candidateId));
-  } finally {
-    REPLACE_SENDING.delete(sending);
-  }
+  // Второй быстрый клик, пока ответа нет, второго запроса не шлёт.
+  const data = await clipExtension.replaceOnce(serverKey,
+    () => requestClipOps(clipReplacePath(serverKey), clipReplaceBody(candidateId)));
   if (data) {
     const tr = currentTr();
     showClipToast(t(tr, 'js_ops_replacing', 'Режу замену — старый клип останется, пока новый не готов'));
@@ -3487,33 +3445,11 @@ async function requestClipReplace(serverKey, candidateId = null) {
 }
 
 function watchExtension() {
-  if (EXT_POLLER || !CURRENT_JOB) return;
-  const jobId = CURRENT_JOB;
-  EXT_POLLER = setInterval(() => pollExtension(jobId), EXT_POLL_MS);
+  clipExtension.watch();
 }
 
 function stopExtensionWatch() {
-  if (EXT_POLLER) clearInterval(EXT_POLLER);
-  EXT_POLLER = null;
-}
-
-async function pollExtension(jobId) {
-  if (jobId !== CURRENT_JOB) { stopExtensionWatch(); return; }
-  // Медленный ответ не обгоняется следующим: старый набор поверх нового
-  // вернул бы заменённый клип на секунду.
-  if (EXT_POLL_BUSY) return;
-  EXT_POLL_BUSY = true;
-  try {
-    const reply = await fetchJob(jobId, LOG_AT);
-    if (reply.kind === 'signin') { stopExtensionWatch(); askToSignIn(); return; }
-    if (reply.kind === 'gone') { stopExtensionWatch(); return; }
-    if (reply.kind === 'failed') return;   // одиночный сбой — следующий опрос
-    if (jobId === CURRENT_JOB) applyRunUpdate(reply.data);
-  } catch {
-    // Сеть моргнула — следующий опрос.
-  } finally {
-    EXT_POLL_BUSY = false;
-  }
+  clipExtension.stop();
 }
 
 /* Ответ опроса: набор и дорезка. Набор рисуется заново, только если что-то
@@ -3521,14 +3457,8 @@ async function pollExtension(jobId) {
    две секунды впустую. */
 function applyRunUpdate(data) {
   const clips = data.clips || [];
-  const ext = data.extension;
-  const news = adoptExtension(ext, true);
-  const sig = JSON.stringify([
-    clips.map(c => clipServerKey(c) + '|' + clipSignature(c)),
-    (EXTENSION && EXTENSION.ops || []).map(op => op.id + ':' + op.state),
-  ]);
-  if (sig !== EXT_SEEN || news.done.length || news.failed.length) {
-    EXT_SEEN = sig;
+  const { news, changed } = clipExtension.update(clips, data.extension);
+  if (changed) {
     // Окно открыто на клипе, который только что заменили: оно переходит на
     // замену, а не закрывается от того, что открытая карточка исчезла.
     const dialog = $('clipStage');
