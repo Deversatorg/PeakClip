@@ -5,8 +5,10 @@
    jobWatch.test.ts, runStore.test.ts и браузерный сценарий восстановления.
    Отмена теперь отбрасывает ответ при смене прогона/аккаунта: её проверяет
    legacy.cancel.test.ts, не сравнение с прежней ошибочной реализацией.
-   Здесь остаются запуск и опрос дорезки. Исторический полный отчёт сохранён
-   на коммите a707176 (до шага в2).
+   Здесь остаётся опрос дорезки. Запуск (startJob) ушёл вместе со старой формой
+   (этап 5, порция 5.3): его сверка с прежним кодом проходила до коммита 50bc558,
+   а поведение запуска формы по умолчанию держат startRun.test.ts, jobs.test.ts и
+   браузерные сценарии формы. Исторический полный отчёт — на a707176 (до шага в2).
 
    Что сверяется: шесть асинхронных функций legacy.js, в которых запрос ушёл в
    модуль. startJob (отправка), pollJobOnce, cancelCurrentJob, resumeRun,
@@ -66,39 +68,7 @@ import { FRONTEND_DIR } from '../lib/source.mjs'
  * это принимает. Печатается в отчёте среза. Всё, чего в списке нет, сверяется как
  * раньше; отключать сверку целиком или выбрасывать входы из генератора нельзя.
  */
-export const KNOWN_DIFFERENCES = [
-  {
-    id: 'retry-after-shown-on-empty-429',
-    reason: 'если 429 прислал Retry-After без текста detail, форма теперь показывает срок повтора вместо общей ошибки; это требование P05',
-    accepted: 'только ключ js_start_retry_after и его показ приводятся к прежнему err_start для сравнения остальных эффектов; срок и выбор ключа отдельно проверяет startFailure.test.ts',
-  },
-  {
-    id: 'invalid-body-shown-on-422',
-    reason: 'ответ 422 теперь объясняет, что сервер не принял параметры, вместо общей ошибки запуска',
-    accepted: 'только ключ js_start_invalid_body и его показ приводятся к прежнему err_start; выбор нового ключа и текст проверяет startFailure.test.ts',
-  },
-  {
-    id: 'attempt-kept-on-2xx-without-job-id',
-    reason:
-      'ответ 2xx без номера прогона (202 {}, не JSON, пустое тело, пустой job_id) — «ответ потерян», сервер мог ' +
-      'принять задание. Старая форма снимала попытку на любом 2xx, и повтор шёл с новым ключом (второе задание); ' +
-      'теперь ключ живёт до ответа с job_id или окончательного отказа (ревью б1, п. 2).',
-    accepted:
-      'старая сторона в таком случае попытку не снимает (заглушка хранилища пропускает снятие и не пишет его), ' +
-      'новая не должна снимать вовсе: любое снятие на ней — расхождение. Дальше всё идёт своим ходом: ' +
-      'повторный запуск находит попытку и берёт её ключ на обеих сторонах, и это тоже сверяется.',
-  },
-  {
-    id: 'attempt-cleared-after-body-read',
-    reason:
-      'чтобы отличить принятый запуск от ответа без номера прогона, тело читается раньше, чем снимается попытка; ' +
-      'раньше она снималась до чтения тела. Порядок двух записей журнала поэтому другой (ревью б1, п. 2).',
-    accepted:
-      'после ответа 2xx снятие попытки пишется не в общий журнал, а в отдельный список okRemoves состояния после ' +
-      'вызова, на обеих сторонах: сравнивается, снята ли попытка и сколько раз, а не место в журнале. После других ' +
-      'статусов снятие остаётся в журнале в прежнем порядке (4xx кроме 429 снимает до чтения тела, как раньше).',
-  },
-]
+/* Намеренные отличия запуска (KNOWN_DIFFERENCES) ушли вместе с ним в 5.3. */
 
 /** Читает тело так же, как startJob: не JSON, пусто, null и пустой job_id — «номера прогона нет». @param {unknown} text */
 function hasJobId(text) {
@@ -401,59 +371,6 @@ const printable = (common) => ({ answers: common.answers, me: common.me, storage
 
 /** @type {Record<string, (r: Rng, env: Env) => import('../lib/engine.mjs').Made>} */
 const cases = {
-  startJob(r, env) {
-    const twice = r.chance(0.35)
-    const page = r.weighted([['job-1', 8], [null, 0.3]])
-    const state = common(r, env, { own: START_FIXTURES, withNull: false, answers: twice ? 2 : 1, page })
-    env.cur.edge = state.answers.some(isEdge)
-    env.cur.resumeResult = r.pick([true, false, false])
-    env.world.ON_FORM = r.chance(0.2)
-    swapStub(env, 'resumeRun', async (/** @type {unknown} */ ...args) => { env.cur.log.push(['resumeRun', ...args]); return env.cur.resumeResult })
-    return { fn: twice ? '__startTwice' : 'startJob', args: [], input: { twice, dev: env.cur.dev, ...printable(state) }, after: snapshot(env) }
-  },
-
-  pollJobOnce(r, env) {
-    const jobId = r.pick(PLAIN_JOBS)
-    const page = r.weighted([[jobId, 8], ['job-OTHER', 2], [null, 0.3]])
-    const state = common(r, env, { own: STATE_FIXTURES, withNull: false, page })
-    Object.assign(env.world, {
-      LOG_AT: r.pick([0, 0, 3, 17]),
-      pollFails: r.pick([0, 0, 1, 2, 3]),
-      POLL_LOST: r.pick([false, false, true]),
-    })
-    env.cur.noEls = new Set(r.chance(0.2) ? ['cancelBtn'] : [])
-    return { args: [jobId], input: { jobId, page, ...printable(state) }, after: snapshot(env) }
-  },
-
-  cancelCurrentJob(r, env) {
-    const job = r.weighted([...JOBS.map((j) => /** @type {[unknown, number]} */ ([j, 1])), [null, 0.4], [undefined, 0.3], [5, 0.2]])
-    const state = common(r, env, { own: CANCEL_FIXTURES, withNull: true, page: job })
-    env.cur.noEls = new Set(r.chance(0.2) ? ['cancelBtn'] : [])
-    return { args: [], input: { job, noEls: [...env.cur.noEls], ...printable(state) }, after: snapshot(env) }
-  },
-
-  resumeRun(r, env) {
-    const state = common(r, env, { own: ACTIVE_FIXTURES, withNull: true, page: r.pick([null, 'job-1', 'job-2']) })
-    const { cur, world } = env
-    world.ON_FORM = r.weighted([[true, 9], [false, 1]])
-    world.poller = r.pick([null, null, 7])
-    cur.noEls = new Set(r.chance(0.1) ? ['status-section'] : [])
-    cur.account = r.pick([null, { email: 'a@b.c' }, { id: 5 }])
-    cur.watched = r.pick([null, 'job-w', 'job-1'])
-    cur.finishedResult = r.pick([true, false])
-    swapStub(env, 'showFinishedRun', async (/** @type {unknown} */ ...args) => { cur.log.push(['showFinishedRun', ...args]); return cur.finishedResult })
-    const conflict = r.chance(0.3)
-    const args = conflict ? [{ conflict: true }] : r.pick([[], [{}], [{ conflict: false }]])
-    return { args, input: { args, account: cur.account, watched: cur.watched, ...printable(state) }, after: snapshot(env) }
-  },
-
-  showFinishedRun(r, env) {
-    const jobId = r.weighted([...JOBS.map((j) => /** @type {[unknown, number]} */ ([j, 1])), [null, 0.3], [undefined, 0.2]])
-    const state = common(r, env, { own: STATE_FIXTURES, withNull: false, page: 'job-0' })
-    const args = r.pick([[jobId], [jobId, { quiet: true }], [jobId, {}], [jobId, { quiet: false }]])
-    return { args, input: { args, ...printable(state) }, after: snapshot(env) }
-  },
-
   pollExtension(r, env) {
     const jobId = r.pick(JOBS)
     const page = r.weighted([[jobId, 8], ['job-OTHER', 2]])
@@ -474,33 +391,10 @@ const SHOWN_IN_REPORT = new Set([
 /** @type {import('../lib/engine.mjs').Slice} */
 export default {
   id: 6,
-  title: 'запросы к заданиям (shared/api/jobs, shared/storage/jobAttempt)',
+  title: 'опрос дорезки (shared/api/jobs)',
   base: '3ade1cf',
-  modules: ['shared/api/jobs.ts', 'features/run/formModel.ts', 'features/run/startFailure.ts'],
-  oldModules: ['jobRequests.js'],
-  functions: ['startJob', 'pollExtension'],
-  helpers: ['readFormState'],
-  // Г1 меняет только способ чтения полей: число и порядок вызовов `$` больше
-  // не контракт транспорта. Сохраняем запросы, ответы, хранилище и эффекты UI.
-  project(label, data) {
-    if (label !== 'startJob') return data
-    const after = /** @type {any} */ (data.after)
-    const relevant = ['startBtn', 'status-section', 'cancelBtn']
-    const log = data.log.filter((entry) => /** @type {any[]} */ (entry)[0] !== '$')
-      .map((entry) => {
-        const effect = /** @type {any[]} */ (entry)
-        if (effect[0] === 'tk' && effect[1] === 'js_start_retry_after') return ['tk', 'err_start', undefined]
-        if (effect[0] === 'showStartError' && effect[1] === 'T:js_start_retry_after')
-          return ['showStartError', 'T:err_start', effect[2]]
-        if (effect[0] === 'tk' && effect[1] === 'js_start_invalid_body') return ['tk', 'err_start', undefined]
-        if (effect[0] === 'showStartError' && effect[1] === 'T:js_start_invalid_body')
-          return ['showStartError', 'T:err_start', effect[2]]
-        return effect
-      })
-    return { log,
-      after: { ...after, els: Object.fromEntries(relevant.filter(id => id in after.els)
-        .map(id => [id, after.els[id]])) } }
-  },
+  modules: ['shared/api/jobs.ts'],
+  functions: ['pollExtension'],
   async: true,
   hostScope(side) {
     const cur = side.cur
@@ -597,47 +491,24 @@ export default {
         if (cur.applyThrows) throw new Error('applyRunUpdate')
       },
     }
-    // Запуск дважды подряд: второй раз находит попытку первого.
-    sandbox.__startTwice = async () => {
-      await sandbox.startJob()
-      await sandbox.startJob()
-    }
     return sandbox
   },
-  cases: { startJob: cases.startJob, pollExtension: cases.pollExtension },
+  cases: { pollExtension: cases.pollExtension },
   tags: (_label, obs) => {
     const seen = new Set()
     for (const entry of obs.log[1]) {
       const name = entry[1]?.[0]?.[1]
       if (SHOWN_IN_REPORT.has(name)) seen.add(name)
     }
-    // Случаи с намеренными отличиями (KNOWN_DIFFERENCES): по состоянию после вызова.
-    const after = Object.fromEntries((obs.after?.[2] ?? []).map((/** @type {any[]} */ [key, value]) => [key, value]))
-    if (after.edge?.[1] === true) seen.add('known:attempt-kept-on-2xx-without-job-id')
-    if (after.okRemoves?.[1]?.length) seen.add('known:attempt-cleared-after-body-read')
     return [...seen]
   },
-  knownDifferences: KNOWN_DIFFERENCES,
   check({ newSide }) {
     // Запрос ушёл в модуль целиком: в обёртках legacy.js не осталось своего fetch.
-    return ['startJob', 'pollExtension']
+    return ['pollExtension']
       .filter((name) => /\bfetch\s*\(/.test(String(newSide.sandbox[name])))
       .map((name) => `в новом legacy.js ${name} сам зовёт fetch: запрос должен быть в shared/api/jobs`)
   },
   mutations: [
-    {
-      id: 'jobs-attempt-cleared-on-429',
-      file: 'shared/api/jobs.ts',
-      from: 'status >= 400 && status < 500 && status !== 429',
-      to: 'status >= 400 && status < 500',
-    },
-    {
-      // Ревью б1, п. 2: ответ 2xx без номера прогона снова снимает попытку, как до исправления.
-      id: 'jobs-attempt-cleared-without-job-id',
-      file: 'shared/api/jobs.ts',
-      from: "    if (!answer.job_id) return { kind: 'lost', reason: 'body', status: reply.status }\n    clearJobAttempt(actor)",
-      to: "    clearJobAttempt(actor)\n    if (!answer.job_id) return { kind: 'lost', reason: 'body', status: reply.status }",
-    },
     {
       id: 'jobs-state-reads-body-before-status',
       file: 'shared/api/jobs.ts',

@@ -95,7 +95,6 @@ import {
 import { isTerminalJob } from './features/run/jobStatus';
 import { ownerTag } from './shared/storage/runMark';
 import { healthStore } from './features/run/healthStore';
-import { fetchSourceInfoResponse } from './shared/api/sourceInfo';
 // Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
 // (trackDuration, clipDuration, clipPeak, musicFragment, slipBase, dropUnderPeak,
 // seatFragment), остаются здесь обёртками с прежними именами; чистые ядра
