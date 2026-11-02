@@ -14,6 +14,7 @@ import { useEditorHost } from '../clip-editor/editorHost'
 import RunActions from './RunActions'
 import { StatusPanel } from './StatusPanel'
 import { PeaksIsland } from './PeaksIsland'
+import ClipDeck from '../clips/ClipDeck'
 import type { SourceInfo } from '../../shared/api/sourceInfo'
 
 /** Opt-in controlled form. Job actions and status are connected in g4. */
@@ -137,7 +138,7 @@ export default function RunForm() {
           </button>
         </div>
         <div className="clipmoments" id="clipMoments" hidden />
-        <div className="clipdeck" id="clipDeck" />
+        <ClipDeck />
         <ClipStage />
       </div>
       <div id="plot-section" className="panel hidden dev-only">

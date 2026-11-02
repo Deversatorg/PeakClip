@@ -37,6 +37,7 @@ import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsH
 // График пиков рисует React (PeaksIsland, порция 5.4б); здесь — сверка момента с карточкой.
 import { momentSeconds, toSeconds } from './features/clips/peakChart';
 import { peakChartStore } from './features/clips/peakChartStore';
+import { deckStore } from './features/clips/deckStore';
 import { clipSignature, deckEntries, deckOrientation, fileIdOf } from './features/clips/deckModel';
 import { clock } from './shared/format/clock';
 import { momentRows } from './features/clips/moments';
@@ -45,7 +46,6 @@ import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
 import { showToastIn } from './features/clips/toastHost.jsx';
 import { reconcileClips } from './features/clips/reconcileClips';
-import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import { clipTitleStore } from './features/clip-editor/clipTitleStore';
@@ -468,9 +468,7 @@ function discardJobCards() {
   clearVoteControllers();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
-  const clipDeck = $('clipDeck');
-  clipTileHost.disposeAll(clipDeck);
-  if (clipDeck) clipDeck.innerHTML = '';
+  deckStore.clear();
 }
 
 /* Экран прогона в исходное состояние: новый запуск и возвращение к идущему
@@ -2721,6 +2719,9 @@ function clipTileModel(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
     openLabel: label('js_tile_open', 'Открыть: {rank}'),
     replaceLabel: label('js_clip_replace_n', 'Заменить: {rank}'),
     deleteLabel: label('js_clip_delete_n', 'Удалить: {rank}'),
+    // Колода (React, 5.5б) пересобирает подписи под правленое имя.
+    labels: { rank: rankLabel, open: t(tr, 'js_tile_open', 'Открыть: {rank}'),
+      replace: t(tr, 'js_clip_replace_n', 'Заменить: {rank}'), delete: t(tr, 'js_clip_delete_n', 'Удалить: {rank}') },
     replaceTitle: t(tr, 'js_clip_replace', 'Заменить клип'),
     deleteTitle: t(tr, 'js_clip_delete', 'Удалить клип'),
   };
@@ -2838,12 +2839,6 @@ function renderClips(clips, partial) {
   // Ширина колонки зависит от пропорции кадров, а она в прогоне одна на всех.
   // Считаем по большинству: даже когда 9:16 вышел не у каждого клипа, колонку
   // задаёт тот формат, которого в деке больше.
-  const deck = $('clipDeck');
-  if (deck) {
-    const orientation = deckOrientation(clips, isNativeVertical);
-    deck.classList.toggle('clipdeck--v', orientation === 'v');
-    deck.classList.toggle('clipdeck--h', orientation === 'h');
-  }
 
   // Панели карточки — её острова: reconcileClips снимает их вместе с ней.
   const fresh = reconcileClips($('clipsList'), cards,
@@ -2883,10 +2878,12 @@ function renderClips(clips, partial) {
     versionStore.reset(key, seed.versions, seed.activeVersion);
   });
   fresh.forEach(card => titleOverlayViewStore.reset(card.dataset.clipKey));
-  if (deck) reconcileClips(deck, tiles, {
-    make: clipTileHost.make,
-    dispose: clipTileHost.dispose,
-  });
+  // Колоду рисует React (ClipDeck, порция 5.5б): модели плиток и порядок — сюда.
+  deckStore.setItems(tiles.map(entry => entry.group ? { kind: 'group', group: entry.group }
+    : entry.empty != null ? { kind: 'empty', text: entry.empty }
+      : entry.pending ? { kind: 'pending', key: entry.key, sig: entry.sig, pending: entry.pending }
+        : { kind: 'tile', key: entry.key, sig: entry.sig, model: entry.model }),
+  deckOrientation(clips, isNativeVertical));
   STAGE_KEYS = cards.map(entry => entry.key);
   editorSession.replaceClips(STAGE_KEYS);
   if (STAGE_KEY) editorSession.open(STAGE_KEY);
@@ -2957,11 +2954,6 @@ function stageCard(key) {
   return document.querySelector(`#clipsList .clip[data-clip-key="${safe}"]`);
 }
 
-function stageTile(key) {
-  if (!key) return null;
-  const safe = (window.CSS && CSS.escape) ? CSS.escape(key) : key;
-  return document.querySelector(`#clipDeck .cliptile[data-clip-key="${safe}"]`);
-}
 
 /* Видимость карточек остаётся здесь; React получает выбор через editorSession. */
 function syncStage() {
@@ -2972,9 +2964,7 @@ function syncStage() {
   document.querySelectorAll('#clipsList .clip').forEach(card => {
     card.hidden = card.dataset.clipKey !== STAGE_KEY;
   });
-  document.querySelectorAll('#clipDeck .cliptile').forEach(tile => {
-    tile.classList.toggle('is-open', tile.dataset.clipKey === STAGE_KEY);
-  });
+  deckStore.setOpen(STAGE_KEY);
 
   // Прогон мог отдать последний клип, пока окно открыто на предпоследнем:
   // счётчик обязан догнать, иначе он врёт про «3 из 3».
@@ -3048,13 +3038,11 @@ function releaseStage() {
   placeClipToasts();
   // В деке на двадцать плиток вернувшийся взгляд теряет место, откуда ушёл.
   // Подсветка держится ровно столько, сколько нужно, чтобы его найти.
-  const tile = stageTile(STAGE_KEY);
+  const closed = STAGE_KEY;
   STAGE_KEY = null;
   editorSession.close();
   syncStage();
-  if (!tile) return;
-  tile.classList.add('is-flashed');
-  setTimeout(() => tile.classList.remove('is-flashed'), 1200);
+  deckStore.flash(closed);
 }
 
 function stepStage(delta) {
@@ -3075,32 +3063,18 @@ function handleTileClick(e) {
 
 /* Название правят в карточке, а ищут клип по плитке: разойтись им нельзя. */
 function syncTileTitle(card) {
-  const tile = stageTile(card && card.dataset.clipKey);
   const input = card && card.querySelector('.clip__title-input');
-  if (!tile || !input) return;
-  const name = tile.querySelector('.cliptile__name');
-  if (name) name.textContent = clipTitle(card).trim();
-  // Плитка пересобирается по подписи серверных полей, а правка живёт только в
-  // DOM: без этой метки следующее пополнение списка вернуло бы старое имя.
-  tile.dataset.touched = '1';
+  if (!input) return;
+  // Правленое имя живёт в хранилище колоды и переживает новую модель плитки.
+  deckStore.setTitle(card.dataset.clipKey, clipTitle(card).trim());
 }
 
 function markTileBurned(card, tr) {
-  const tile = stageTile(card && card.dataset.clipKey);
-  if (!tile || tile.querySelector('.cliptile__mark--burned')) return;
-  const body = tile.querySelector('.cliptile__body');
-  if (!body) return;
-  const mark = document.createElement('span');
-  mark.className = 'cliptile__mark cliptile__mark--burned';
-  mark.textContent = t(tr, 'js_tile_burned', 'заголовок вшит');
-  body.appendChild(mark);
-  tile.dataset.touched = '1';
+  if (card) deckStore.setBurned(card.dataset.clipKey, t(tr, 'js_tile_burned', 'заголовок вшит'));
 }
 
 function unmarkTileBurned(card) {
-  const tile = stageTile(card && card.dataset.clipKey);
-  const mark = tile && tile.querySelector('.cliptile__mark--burned');
-  if (mark) mark.remove();
+  if (card) deckStore.unsetBurned(card.dataset.clipKey);
 }
 
 /* ---------------- Набор клипов: удаление ----------------
@@ -3135,11 +3109,7 @@ function manageAllowed() {
 
 function syncManage() {
   const on = manageAllowed();
-  const deck = $('clipDeck');
-  if (deck) {
-    deck.classList.toggle('clipdeck--manage', on);
-    deck.classList.toggle('clipdeck--replace', replaceAllowed());
-  }
+  deckStore.setManage(on, replaceAllowed());
   const del = $('clipStageDelete');
   if (del) del.hidden = !on;
   const swap = $('clipStageReplace');
@@ -3229,38 +3199,12 @@ function resultSettle(jobId, data) {
    оформлением, прожигом — пересобирать нельзя: правка уехала бы вместе со
    старым DOM. Им переписывается ровно то, что про место. */
 function syncRanks(entries) {
-  const tr = currentTr();
+  // Плитки берут место и корону из модели (колода — React, порция 5.5б);
+  // нетронутые карточки пересобираются, тронутым место переписывается здесь.
   for (const entry of entries) {
     if (!entry.key) continue;
     const n = entry.rank + 1;
     const hero = entry.opts.hero !== undefined ? entry.opts.hero : entry.rank === 0;
-    const srcName = entry.opts.source
-      ? t(tr, 'js_rank_src_' + entry.opts.source, RANK_SRC[entry.opts.source]) : '';
-    const rankLabel = (srcName ? srcName + ', ' : '') + `${t(tr, 'js_rank', 'Место')} ${n}`;
-
-    const tile = stageTile(entry.key);
-    if (tile && tile.dataset.rank !== String(n)) {
-      tile.dataset.rank = String(n);
-      const medal = tile.querySelector('.cliptile__rank');
-      if (medal) medal.textContent = String(n);
-      const name = tile.querySelector('.cliptile__name');
-      const title = name ? name.textContent.trim() : '';
-      const open = tile.querySelector('.cliptile__open');
-      if (open) open.setAttribute('aria-label', t(tr, 'js_tile_open', 'Открыть: {rank}')
-        .replace('{rank}', rankLabel) + (title ? `. ${title}` : ''));
-      const del = tile.querySelector('.cliptile__act--delete');
-      if (del) del.setAttribute('aria-label', t(tr, 'js_clip_delete_n', 'Удалить: {rank}')
-        .replace('{rank}', rankLabel) + (title ? `. ${title}` : ''));
-      const swap = tile.querySelector('.cliptile__act--replace');
-      if (swap) swap.setAttribute('aria-label', t(tr, 'js_clip_replace_n', 'Заменить: {rank}')
-        .replace('{rank}', rankLabel) + (title ? `. ${title}` : ''));
-    }
-    if (tile) {
-      tile.classList.toggle('cliptile--top', hero);
-      const medal = tile.querySelector('.cliptile__rank');
-      if (medal) medal.classList.toggle('cliptile__rank--top', hero);
-    }
-
     const card = stageCard(entry.key);
     if (!card) continue;
     card.dataset.rank = String(n);
@@ -3312,21 +3256,7 @@ function deleteRefusalText(code) {
   return deleteRefusalTextOf(code, (key, text) => t(tr, key, text));
 }
 
-/* Плитка, на которую перевести фокус, когда удаляемая исчезнет: следующая,
-   а у последней — предыдущая. Иначе фокус клавиатуры падал бы в начало
-   страницы вместе с исчезнувшей кнопкой. */
-function neighbourTile(serverKey) {
-  const tiles = Array.from(document.querySelectorAll('#clipDeck .cliptile[data-server-key]'));
-  const at = tiles.findIndex(tile => tile.dataset.serverKey === serverKey);
-  if (at < 0) return null;
-  const rest = tile => tile.dataset.serverKey !== serverKey;
-  return tiles.slice(at + 1).find(rest) || tiles.slice(0, at).reverse().find(rest) || null;
-}
 
-function focusTile(tile) {
-  const open = tile && tile.querySelector('.cliptile__open');
-  if (open) open.focus();
-}
 
 function requestClipDelete(serverKey, fromTile) {
   if (!serverKey || !manageAllowed()) return;
@@ -3351,14 +3281,13 @@ function requestClipDelete(serverKey, fromTile) {
 
   // Соседа запоминаем ключом, а не узлом: у него сменится место, и
   // перерисовка заменит его плитку новой — старый узел уйдёт со страницы.
-  const neighbour = fromTile ? neighbourTile(serverKey) : null;
-  const neighbourKey = neighbour ? neighbour.dataset.serverKey : '';
+  const neighbourKey = fromTile ? deckStore.neighbour(serverKey) : '';
   const tr = currentTr();
   const toast = showClipToast(t(tr, 'js_clip_deleted', 'Клип удалён'), { undoKey: pkey });
   const timer = setTimeout(() => commitClipDelete(pkey, jobId, serverKey), DELETE_DELAY);
   PENDING_DELETES.set(pkey, { timer, toast });
   renderClips(LAST_CLIPS, LAST_PARTIAL);
-  if (neighbourKey) focusTile(tileOf(neighbourKey));
+  if (neighbourKey) deckStore.focus(neighbourKey);
 }
 
 async function commitClipDelete(pkey, jobId, serverKey) {
@@ -3419,13 +3348,9 @@ function undoClipDelete(pkey) {
   if (jobId !== CURRENT_JOB) return;
   renderClips(LAST_CLIPS, LAST_PARTIAL);
   // Фокус был на «Отменить», а она исчезла — он возвращается к клипу.
-  focusTile(tileOf(pkey.slice(sep + 1)));
+  deckStore.focus(pkey.slice(sep + 1));
 }
 
-function tileOf(serverKey) {
-  return Array.from(document.querySelectorAll('#clipDeck .cliptile[data-server-key]'))
-    .find(tile => tile.dataset.serverKey === serverKey) || null;
-}
 
 /* ---------------- Дорезка и замена ----------------
    Нажатие отправляет операцию, сервер отвечает 202 и режет в очереди видеокарты
@@ -3519,23 +3444,7 @@ function pendingTiles(tr, clips) {
 function syncOpsMarks() {
   const tr = currentTr();
   const busy = manageAllowed() ? replacingTargets() : new Set();
-  document.querySelectorAll('#clipDeck .cliptile[data-server-key]').forEach(tile => {
-    const on = busy.has(tile.dataset.serverKey);
-    tile.classList.toggle('cliptile--replacing', on);
-    tile.querySelectorAll('.cliptile__act').forEach(btn => { btn.disabled = on; });
-    let mark = tile.querySelector('.cliptile__mark--busy');
-    if (on && !mark) {
-      const body = tile.querySelector('.cliptile__body');
-      if (body) {
-        mark = document.createElement('span');
-        mark.className = 'cliptile__mark cliptile__mark--busy';
-        mark.textContent = t(tr, 'js_clip_replacing', 'Заменяю…');
-        body.appendChild(mark);
-      }
-    } else if (!on && mark) {
-      mark.remove();
-    }
-  });
+  deckStore.setReplacing(busy, t(tr, 'js_clip_replacing', 'Заменяю…'));
   const card = stageCard(STAGE_KEY);
   const busyCard = !!card && busy.has(card.dataset.serverKey);
   ['clipStageDelete', 'clipStageReplace'].forEach(id => {
@@ -4886,6 +4795,10 @@ clipClickHandlers.forEach(h => document.addEventListener('click', h));
 // React owns the dialog controls and native close event. The card and media
 // operations stay here until the editor controller is migrated.
 registerStageCommands({ close: closeStage, step: stepStage, release: releaseStage });
+
+// Плитки колоды рисует React (ClipDeck) следующим тактом: ленивую подгрузку
+// их кадров ставим, когда они на месте.
+deckStore.setPort({ rendered: observeClipPlayers });
 
 // Номер момента на графике (React, порция 5.4б) открывает клип через этот
 // порт: карточки клипов пока здесь.

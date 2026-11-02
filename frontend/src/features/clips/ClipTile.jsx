@@ -15,7 +15,7 @@ export default function ClipTile({
   hero, vertical, mainUrl, fileId, rank, title, eventTime, duration,
   secondsLabel, sourceName, marks = /** @type {Array<{text: string, kind?: string, title?: string}>} */ ([]),
   openLabel, replaceLabel, deleteLabel,
-  replaceTitle, deleteTitle,
+  replaceTitle, deleteTitle, actionsDisabled = false,
 }) {
   return <>
     <button type="button" className="cliptile__open" aria-label={openLabel}>
@@ -38,10 +38,12 @@ export default function ClipTile({
       </span>
     </button>
     <div className="cliptile__actions">
-      <button type="button" className="cliptile__act cliptile__act--replace" aria-label={replaceLabel} title={replaceTitle}>
+      <button type="button" className="cliptile__act cliptile__act--replace" aria-label={replaceLabel} title={replaceTitle}
+        disabled={actionsDisabled}>
         {SWAP_ICON}
       </button>
-      <button type="button" className="cliptile__act cliptile__act--delete" aria-label={deleteLabel} title={deleteTitle}>
+      <button type="button" className="cliptile__act cliptile__act--delete" aria-label={deleteLabel} title={deleteTitle}
+        disabled={actionsDisabled}>
         {TRASH_ICON}
       </button>
     </div>

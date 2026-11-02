@@ -116,6 +116,7 @@ interface Scope {
   stageCard: (key: string) => unknown
   openStage: (key: string) => void
   focused?: unknown
+  deckStore?: unknown
   askedToSignIn?: boolean
   clipHidden(c: Clip): boolean
   runRules(): unknown
@@ -213,10 +214,10 @@ beforeEach(() => {
       stopStagePlayer: () => undefined,
       openStage: () => undefined,
       closeStage: () => undefined,
-      neighbourTile: () => null,
-      tileOf: (key: string) => ({ serverKey: key }),
-      focusTile: (tile: unknown) => {
-        scope.focused = tile
+      // Колода — React (5.5б): соседа и фокус ведёт её хранилище.
+      deckStore: {
+        neighbour: () => '',
+        focus: (serverKey: string) => { scope.focused = { serverKey } },
       },
       askToSignIn: () => {
         scope.askedToSignIn = true
@@ -407,10 +408,11 @@ it('нельзя удалять — ничего не происходит', () 
 })
 
 it('фокус уходит на соседнюю плитку, найденную уже после перерисовки', () => {
-  // У соседа меняется место, и перерисовка заменяет его плитку новой: узел,
-  // запомненный до неё, к этому моменту уже не на странице.
-  const stale = { dataset: { serverKey: 'clip_2_старый.mp4' }, stale: true }
-  scope.neighbourTile = () => stale
+  // У соседа меняется место, и перерисовка заменяет его плитку новой. Сосед
+  // поэтому запоминается ключом (хранилище колоды, 5.5б), а фокус колода
+  // ставит по ключу уже после своей отрисовки.
+  const deck = scope.deckStore as { neighbour: (key: string) => string }
+  deck.neighbour = key => key === 'u1' ? 'clip_2_старый.mp4' : ''
   scope.requestClipDelete('u1', true)
   expect(scope.focused).toEqual({ serverKey: 'clip_2_старый.mp4' })
 })

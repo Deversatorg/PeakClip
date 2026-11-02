@@ -117,6 +117,8 @@ test('clip deck: tiles, open, rename, burn mark, delete shifts ranks and focus',
 });
 
 // Записано на старом коде (legacy.js рисует колоду), этап 5, порция 5.5.
+// renamed и burned: подписи кнопок второй плитки — с новым именем. Старый код
+// держал прежнее до сдвига мест (syncRanks); колода на React (5.5б) — нет.
 const EXPECTED = {
  initial: {
   classes: [
@@ -283,9 +285,9 @@ const EXPECTED = {
     medalTop: false,
     name: "Новое имя плитки",
     marks: [],
-    open: "Открыть: Место 2. Клип c2",
-    del: "Удалить: Место 2. Клип c2",
-    replace: "Заменить: Место 2. Клип c2",
+    open: "Открыть: Место 2. Новое имя плитки",
+    del: "Удалить: Место 2. Новое имя плитки",
+    replace: "Заменить: Место 2. Новое имя плитки",
     disabled: [
      false,
      false
@@ -350,9 +352,9 @@ const EXPECTED = {
     marks: [
      "cliptile__mark cliptile__mark--burned:заголовок вшит"
     ],
-    open: "Открыть: Место 2. Клип c2",
-    del: "Удалить: Место 2. Клип c2",
-    replace: "Заменить: Место 2. Клип c2",
+    open: "Открыть: Место 2. Новое имя плитки",
+    del: "Удалить: Место 2. Новое имя плитки",
+    replace: "Заменить: Место 2. Новое имя плитки",
     disabled: [
      false,
      false
