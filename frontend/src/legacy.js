@@ -6388,8 +6388,11 @@ async function switchCardVersion(card, verId, tr) {
       // P 20e58ec: сервер успел переключить — так и сказать, а не промолчать.
       if (recovered.matched) note = `✓ ${t(tr, 'js_framing_active_version', 'Активна версия')} ${verId}`;
       if (recovered.stale || recovered.authExpired || recovered.matched) return;
+      // P: сервер не переключил — пауза и нехватка места называются (503 с кодом).
+      const reason = workRefusalText({ status: reply.status, message: reply.detail }, tr)
+        || (reply.status !== null ? `HTTP ${reply.status}` : '');
       failure = recovered.checked
-        ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (reply.status !== null ? `: HTTP ${reply.status}` : '')
+        ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (reason ? `: ${reason}` : '')
         : t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.');
       return;
     }
@@ -6505,7 +6508,8 @@ async function handleRestoreTitle(e) {
         return;
       }
     }
-    const err = Object.assign(new Error(reply.kind === 'refused' && reply.detail ? String(reply.detail)
+    // У потерянного 5xx-ответа тоже бывает код (pilot_paused): burnErrorText его назовёт.
+    const err = Object.assign(new Error(reply.detail ? String(reply.detail)
       : `HTTP ${reply.status ?? 0}`), { status: reply.status });
     if (err.status === 401) sessionExpired();
     // 409 — точки возврата нет: это уже осмысленный текст сервера.

@@ -41,11 +41,16 @@ it.each([
 
 it.each([
   ['network failure', new TypeError('offline'), null],
-  ['5xx', Response.json({ detail: 'x' }, { status: 503 }), 503],
+  ['5xx without a code', new Response('<html>', { status: 502 }), 502],
   ['unreadable 2xx', new Response('<html>', { status: 200 }), 200],
 ] as const)('%s is a lost reply: the server may have restored', async (_name, response, status) => {
   answer(response instanceof Error ? response : response.clone())
   expect(await restoreClipTitle('/files/j/a.mp4', null)).toEqual({ kind: 'lost', status })
+})
+
+it('a 5xx refusal code stays on the lost reply (P: the pause is named after the check)', async () => {
+  answer(Response.json({ detail: 'pilot_paused' }, { status: 503 }))
+  expect(await restoreClipTitle('/files/j/a.mp4', null)).toEqual({ kind: 'lost', status: 503, detail: 'pilot_paused' })
 })
 
 it('a malformed link is a lost reply, not a thrown error', async () => {

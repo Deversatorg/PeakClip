@@ -29,6 +29,7 @@ function setup() {
   const apply = vi.fn()
   const restoreTitle = vi.fn()
   const restoreGrade = vi.fn()
+  const reconcile = vi.fn(async () => ({ checked: true, matched: false }))
   const input = { dataset: { clipId: 'clip-a', url: '/files/original.mp4' }, value: 'Draft title' }
   // The card key and the title field id are the same domKey (clipCardShellHost).
   const card: Card = { dataset: { burning: '', clipKey: 'clip-a' }, isConnected: true, querySelector: () => input }
@@ -39,9 +40,10 @@ function setup() {
       recoverClipUrl: () => '', t: (_tr: object, _key: string, fallback: string) => fallback,
       twinCards: () => [], restoreVersionTitleStyle: restoreTitle,
       restoreVersionColorGrade: restoreGrade, applyFramingResult: apply,
+      reconcileClipVersion: reconcile,
     },
   )
-  return { scope, card, answer, fetch, apply, restoreTitle, restoreGrade }
+  return { scope, card, answer, fetch, apply, restoreTitle, restoreGrade, reconcile }
 }
 
 const response = (body: object, status = 200) => new Response(JSON.stringify(body), { status })
@@ -84,14 +86,13 @@ it('shows a failed switch and clears busy; ignores an answer after run reset', a
 
 it('P fee811e: a rate-limited or paused switch says why', async () => {
   for (const [status, detail, text] of [[429, 'rate', 'Слишком часто'], [503, 'pilot_paused', 'временно приостановлены']] as const) {
-    const { scope, card, answer } = setup()
+    const { scope, card, answer, reconcile } = setup()
     const failed = scope.switchCardVersion(card, 'v2', {})
     answer.resolve(response({ detail }, status))
     await failed
-    if (status === 503) {
-      // 5xx — потерянный ответ: сверка с прогоном, а не текст отказа.
-      expect(versionStore.getSnapshot('clip-a')?.error).not.toContain('приостановлены')
-    } else expect(versionStore.getSnapshot('clip-a')?.error).toContain(text)
+    // 5xx — потерянный ответ: сначала сверка с прогоном; не переключилось — причина (P).
+    if (status === 503) expect(reconcile).toHaveBeenCalledWith(card, 'v2', 'job-a', expect.any(Function), {})
+    expect(versionStore.getSnapshot('clip-a')?.error).toContain(text)
     versionStore.clearAll()
   }
 })

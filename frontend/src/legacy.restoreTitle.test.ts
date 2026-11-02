@@ -81,6 +81,19 @@ it.each([
   expect(button).not.toHaveClass('hidden')
 })
 
+it.each([
+  ['pilot_paused', 'временно приостановлены'],
+  ['disk_space_low', 'мало свободного места'],
+])('503 %s: checked against the run, then the reason is named (P)', async (detail, text) => {
+  const { button, status, fetch, reconcileClipVersion, click } = setup()
+  fetch.mockResolvedValue(Response.json({ detail }, { status: 503 }))
+  await click(); await click()
+  expect(reconcileClipVersion).toHaveBeenCalledOnce()
+  expect(status.textContent).toContain(text)
+  expect(status).toHaveClass('is-error')
+  expect(button).not.toHaveClass('hidden')
+})
+
 it('401 asks to sign in', async () => {
   const { askToSignIn, fetch, click } = setup()
   fetch.mockResolvedValue(Response.json({ detail: 'Нужно войти' }, { status: 401 }))
