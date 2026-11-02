@@ -4,7 +4,7 @@ import { editorSession } from '../features/clip-editor/editorSession';
 import { stageCommands } from '../features/clip-editor/stageCommands';
 import { useI18n } from '../useI18n';
 
-/* Окно правки клипа. Одно на два места: главная (RunTool — сразу после
+/* Окно правки клипа. Одно на два места: главная (RunForm — сразу после
    нарезки) и вкладка истории в профиле (ClipHistoryTab). React выводит счётчик
    и доступность листания из editorSession; карточки и остальные действия пока
    остаются в legacy.js. Поэтому окну всё равно, на какой странице оно стоит.

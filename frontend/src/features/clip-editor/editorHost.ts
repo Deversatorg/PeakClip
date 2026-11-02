@@ -7,17 +7,16 @@ import { useEffect, useMemo, useRef } from 'react'
    открывают окно и ничего не отправляют от имени ушедшей страницы (M03). */
 
 export type EditorIntent = 'edit' | 'burn' | null
-export type RunFormOption = { runForm?: 'react' | 'legacy' }
 
 export interface LegacyEditor {
   openRunForEditing(jobId: string, candidateId: string | null, intent?: EditorIntent): Promise<void> | void
   dispose?(): void
 }
-export interface LegacyModule { initLegacy(options?: RunFormOption): LegacyEditor }
+export interface LegacyModule { initLegacy(): LegacyEditor }
 
 export interface EditorHost {
   /** Поднять редактор страницы. false — страница уже ушла или модуль не загрузился. */
-  start(options?: RunFormOption): Promise<boolean>
+  start(): Promise<boolean>
   open(jobId: string, candidateId: string | null, intent?: EditorIntent): Promise<void>
   dispose(): void
 }
@@ -30,12 +29,12 @@ export function createEditorHost(load: () => Promise<LegacyModule> = loadLegacy)
   let disposed = false
   let ticket = 0
 
-  function start(options?: RunFormOption): Promise<LegacyEditor | null> {
+  function start(): Promise<LegacyEditor | null> {
     if (disposed) return Promise.resolve(null)
     if (!starting) {
       starting = load().then(module => {
         if (disposed) return null
-        editor = module.initLegacy(options)
+        editor = module.initLegacy()
         return editor
       }, error => {
         // Следующая попытка грузит модуль заново.
@@ -48,7 +47,7 @@ export function createEditorHost(load: () => Promise<LegacyModule> = loadLegacy)
   }
 
   return {
-    start: async options => (await start(options)) !== null,
+    start: async () => (await start()) !== null,
     async open(jobId, candidateId, intent = null) {
       const mine = ++ticket
       // Редактор уже поднят — открыть сразу, в том же такте, что клик.
@@ -78,7 +77,7 @@ export function useEditorHost(): Pick<EditorHost, 'start' | 'open'> {
     }
   }, [])
   return useMemo(() => ({
-    start: options => host.current?.start(options) ?? Promise.resolve(false),
+    start: () => host.current?.start() ?? Promise.resolve(false),
     open: (jobId, candidateId, intent) => host.current?.open(jobId, candidateId, intent) ?? Promise.resolve(),
   }), [])
 }

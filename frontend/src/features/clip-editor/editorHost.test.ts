@@ -15,14 +15,13 @@ function legacy() {
 it('one editor per page: start and open share one initLegacy', async () => {
   const l = legacy()
   const host = createEditorHost(l.load)
-  const started = host.start({ runForm: 'react' })
+  const started = host.start()
   const opened = host.open('run-a', 'c1', 'edit')
   l.release()
   expect(await started).toBe(true)
   await opened
   expect(l.load).toHaveBeenCalledOnce()
   expect(l.module.initLegacy).toHaveBeenCalledOnce()
-  expect(l.module.initLegacy).toHaveBeenCalledWith({ runForm: 'react' })
   expect(l.editor.openRunForEditing).toHaveBeenCalledWith('run-a', 'c1', 'edit')
 })
 

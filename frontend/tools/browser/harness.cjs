@@ -112,22 +112,8 @@ async function mockHome(page, base, handlers = {}) {
   return { seen, unexpected, errors };
 }
 
-async function homeReady(page, state) {
-  await page.waitForFunction(() => typeof window.startJob === 'function'
-    && document.querySelector('#startBtn') && document.querySelector('#studio')
-    && document.querySelector('#ollamaStatus')?.textContent.includes('Ollama'));
-  // Шапка запрашивает active-job после определения аккаунта — позже health UI.
-  const required = ['/api/health', '/api/auth/me', '/api/account/quota', '/api/jobs/active'];
-  const deadline = Date.now() + 10_000;
-  while (!required.every(path => state.seen.some(r => r.path === path))) {
-    if (Date.now() >= deadline) throw new Error(`Home requests incomplete: ${JSON.stringify(state.seen)}; ${state.errors}`);
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
-}
-
-/* Форма по умолчанию — React (порция 4 слияния). Сценарии результатов и
-   редактора запускают прогон через неё (этап 5, порция 5.1); homeReady выше
-   остаётся только у сценариев самой старой формы и уйдёт вместе с ней. */
+/* Форма запуска — React (старая удалена в этапе 5, порция 5.3). Сценарии
+   результатов и редактора запускают прогон через неё (порция 5.1). */
 async function formReady(page, state) {
   await page.locator('#react-run-shell').waitFor({ timeout: 10_000 });
   const required = ['/api/health', '/api/auth/me', '/api/account/quota', '/api/jobs/active'];
@@ -154,4 +140,4 @@ async function startRun(page, base, state, { platform = 'twitch', mode = 'clip',
   await page.locator('#startBtn').click();
 }
 
-module.exports = { FRONTEND, playwrightModule, startSite, fixture, mockHome, homeReady, formReady, startRun };
+module.exports = { FRONTEND, playwrightModule, startSite, fixture, mockHome, formReady, startRun };

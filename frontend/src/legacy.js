@@ -62,19 +62,16 @@ import {
 import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 // Шкала беты — своя, с лабораторной (clipGrades.js выше) не путать: у беты 0 — сломанный клип.
 import {
-  devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
+  devHeaders, quotaRefusal,
 } from './quotaForm.js';
 import { loadAccount, refreshAccount } from './useAccount.js';
 import { handleRenderSessionExpiry } from './renderSessionExpiry.js';
 import { errorText } from './components/auth/messages.js';
-import {
-  RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
-} from './resendMail.js';
 // Запросы к заданиям — запуск, состояние, активное задание, отмена: адрес,
 // заголовки, разбор ответа в shared/api/jobs. Страница получает результат и
 // решает, что показать. startJob в файле своя (обёртка над формой), поэтому
 // модульная — под именем launchJob.
-import { cancelJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
+import { fetchJob } from './shared/api/jobs';
 import { runStore } from './features/run/runStore';
 import { registerResultsPort } from './features/run/resultsPort';
 import {
@@ -95,23 +92,10 @@ import {
   MUSIC_DEFAULTS, musicPicks, restoreMusicPick as restoreStoredMusicPick,
   setMusicPick, persistMusicPick,
 } from './features/clip-editor/musicPickStore';
-import { startFailure } from './features/run/startFailure';
-import {
-  buildJobBody, methodAvailable as formMethodAvailable,
-  poolBounds as formPoolBounds, rerankerValue as formRerankerValue,
-  usesChatScan as formUsesChatScan, visibleParts,
-} from './features/run/formModel';
 import { isTerminalJob } from './features/run/jobStatus';
 import { ownerTag } from './shared/storage/runMark';
 import { healthStore } from './features/run/healthStore';
-import {
-  humanElapsed, barUpdate, creepValue, barFraction, barLabel,
-  stepState, stepClass, progressCells,
-} from './features/run/progress';
-import { fetchModelStatus } from './shared/api/modelStatus';
 import { fetchSourceInfoResponse } from './shared/api/sourceInfo';
-import { fetchMe } from './shared/api/account';
-import { readSourceCredit, writeSourceCredit } from './shared/storage/sourceCredit';
 // Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
 // (trackDuration, clipDuration, clipPeak, musicFragment, slipBase, dropUnderPeak,
 // seatFragment), остаются здесь обёртками с прежними именами; чистые ядра
@@ -222,20 +206,14 @@ let runAccountHandler = null; // смена человека в шапке, см
 let deleteAccountHandler = null; // смена человека снимает его отложенные удаления, см. setDeleteOwner
 let resultsPortStop = null;
 
-export function initLegacy({ runForm = 'legacy' } = {}) {
+export function initLegacy() {
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
   const exportActions = createExportActions({
     clipFileLinks, clipTitle, isValidClipUrl, t, unbakedDecor, unbakedCards,
     burnSingleCard, stageCard, currentJob: () => CURRENT_JOB,
   });
-  // initLegacy запускается на главной (форма запуска + окно клипа) и во
-  // вкладке истории профиля, где есть только окно клипа (ClipStage). Всё, что
-  // вешается на поля формы при запуске, делается только там, где форма есть:
-  // иначе первый же $('url').addEventListener ронял бы всю правку в истории.
-  const ON_FORM = !!document.getElementById('form-section');
-  // DOM presence keeps the result islands available in both form versions.
-  // Only the legacy form may initialize its own controls and run lifecycle.
-  const LEGACY_FORM = ON_FORM && runForm !== 'react';
+  // initLegacy поднимает результаты и окно клипа: на главной (форма запуска —
+  // React, этап 5.3 удалил старую) и во вкладке истории профиля (ClipStage).
   if (runWatchStop) { runWatchStop(); runWatchStop = null; }
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
@@ -257,21 +235,12 @@ export function initLegacy({ runForm = 'legacy' } = {}) {
       document.querySelectorAll('#clipsList .clip').forEach(renderTitlePanel);
     }
   });
-let POLL_LOST = false;   // связь с прогоном пропала, см. showPollLost
-let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
 let CURRENT_JOB = null;
-/* Журнал прогона приходит кусками. Раньше сервер слал его целиком в каждом
-   ответе, а опрос идёт раз в 1.2 с: к концу прогона это сотни килобайт на
-   каждый опрос. Теперь клиент говорит, сколько строк уже получил. */
-let LOG_LINES = [];
 let LOG_AT = 0;
 let CURRENT_RUN_ID = null;
 let LAST_VERTICAL = 'off'; // и какой формат — блок результатов сверяет с тем, что вышло
 let RENDERED_CLIPS = 0;   // сколько клипов уже показано: список перерисовывается
-                          // только когда появился новый, а не на каждый опрос
-let jobClock = null;      // интервал часов прогона
-let jobStartedAt = 0;
 
 /* Сцена — окно с одной карточкой. Порядок ключей повторяет порядок дека, и
    листание ‹ › работает по нему, а не по DOM: карточки лежат в #clipsList все
@@ -318,78 +287,13 @@ let EXT_POLLER = null;
 let EXT_POLL_BUSY = false;
 let EXT_SEEN = '';            // подпись последнего применённого ответа опроса
 
-/* Сколько идёт прогон. Нарезка часового стрима — это минуты ожидания, и по
-   одному проценту непонятно, сколько уже потрачено: сканирование чата может
-   стоять на 40% и десять секунд, и три минуты. Время отсчитывается от ответа
-   сервера на создание задачи, а не от нажатия кнопки: до ответа задачи ещё
-   нет, и мерить было бы нечего. */
-function tickJobClock() {
-  $('stageTime').textContent = humanElapsed(Date.now() - jobStartedAt);
-}
 
-/* Пока часы идут, прогон жив: .is-live включает блик полосы и кольцо у
-   текущего шага, а тик часов заодно подталкивает полосу (creepBar). */
-function startJobClock(startedAt) {
-  // После перезахода часы идут от настоящего начала прогона (время сервера),
-  // а не от момента, когда человек вернулся. Часы этой машины могут спешить
-  // относительно сервера — тогда старт «в будущем» срезается до «сейчас».
-  const at = startedAt ? Date.parse(startedAt) : NaN;
-  jobStartedAt = Number.isFinite(at) ? Math.min(at, Date.now()) : Date.now();
-  tickJobClock();
-  clearInterval(jobClock);
-  jobClock = setInterval(() => { tickJobClock(); creepBar(); }, 1000);
-  $('status-section').classList.add('is-live');
-}
 
-/* Останавливаем на любом исходе — готово, ошибка, отмена — но последнее
-   значение оставляем на экране: сколько прогон занял, это и есть результат. */
-function stopJobClock() {
-  clearInterval(jobClock);
-  jobClock = null;
-  if (jobStartedAt) tickJobClock();
-  $('status-section').classList.remove('is-live');
-}
 
-/* Полоса прогона не должна замирать. Сервер двигает процент только там, где
-   есть что считать по частям (куски чата, клипы нарезки), а «Оценка»,
-   «Моменты найдены» и каждый клип внутри — это минута на одном числе, и со
-   стороны такая полоса неотличима от зависшей. Поэтому между ответами сервера
-   полоса сама подползает к концу того, что сервер сейчас делает: быстро
-   вначале, всё медленнее к краю, и до края не доходит — дальше её двигает
-   только сервер. Назад не едет: число меньше нарисованного просто ждёт, пока
-   догонит. Процент в шапке идёт вместе с полосой.
-   Диапазоны и расчёты лежат в features/run/progress.ts. */
-let barShown = 0;         // что нарисовано
-let barTarget = 0;        // докуда можно доползти до следующего ответа
 
-/* Значение уходит переменной, а не width: см. #barFill в index.css. */
-function drawBar(value) {
-  barShown = value;
-  $('barFill').style.setProperty('--fill', barFraction(value));
-  $('stagePct').textContent = barLabel(value);
-}
 
-function setBar(p) {
-  const next = barUpdate(p, barShown);
-  barTarget = next.target;
-  if (next.advance !== null) drawBar(next.advance);
-}
 
-function creepBar() {
-  const next = creepValue(barShown, barTarget);
-  if (next !== null) drawBar(next);
-}
 
-/* Новый прогон начинается с нуля сразу, без перехода: иначе 100% прошлого
-   прогона отъезжали бы назад на глазах. */
-function resetBar() {
-  const fill = $('barFill');
-  fill.style.transition = 'none';
-  barTarget = 0;
-  drawBar(0);
-  void fill.offsetWidth;
-  fill.style.transition = '';
-}
 
 function $(id) { return document.getElementById(id); }
 function show(id) { $(id).classList.remove('hidden'); }
@@ -405,610 +309,57 @@ function showBanner(text) {
   b.classList.remove('hidden');
   b.textContent = text;
 }
-function clearBanner() { $('banner').classList.add('hidden'); }
 
-/* Отказ запуска — рядом с кнопкой «Нарезать», а не плашкой в начале раздела:
-   кнопка внизу длинной формы, и верхнюю плашку после нажатия никто не видел.
-   Общая плашка остаётся для сообщений о странице в целом. */
-function showStartError(text, { resend = false } = {}) {
-  const el = $('startError');
-  if (!el) { showBanner(text); return; }
-  el.textContent = text;
-  if (resend) attachResendButton(el);
-  el.classList.remove('hidden');
-}
 
-/* «Отправить письмо ещё раз» прямо в отказе запуска.
 
-   Человек с неподтверждённым адресом узнаёт об этом именно здесь — нажав
-   «Нарезать». Отправлять его после этого искать плашку вверху страницы, а то
-   и в почту за письмом, которого нет, — лишний круг: кнопка стоит там же, где
-   отказ. Запрос, минутная пауза и тексты — общие с React-плашкой
-   (resendMail.js), чтобы два места не разошлись в словах. */
-let resendCountdown = null;
 
-function attachResendButton(el) {
-  const row = document.createElement('span');
-  row.className = 'resend run-error__resend';
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'resend__btn';
-  const note = document.createElement('span');
-  note.className = 'resend__note';
-  note.setAttribute('role', 'status');
 
-  const label = (state) => { btn.textContent = resendButtonLabel(tk, state); };
-  label({ sending: false, wait: 0 });
 
-  btn.addEventListener('click', async () => {
-    btn.disabled = true;
-    note.textContent = '';
-    label({ sending: true, wait: 0 });
-    const outcome = await requestResend();
-    note.textContent = resendResultText(tk, outcome);
-    if (outcome.ok || outcome.error === 'rate_limited') {
-      let left = RESEND_COOLDOWN;
-      label({ sending: false, wait: left });
-      clearInterval(resendCountdown);
-      resendCountdown = setInterval(() => {
-        left -= 1;
-        if (left > 0) { label({ sending: false, wait: left }); return; }
-        clearInterval(resendCountdown);
-        btn.disabled = false;
-        label({ sending: false, wait: 0 });
-      }, 1000);
-    } else {
-      btn.disabled = false;
-      label({ sending: false, wait: 0 });
-    }
-  });
-
-  row.append(btn, note);
-  el.append(row);
-}
-function clearStartError() {
-  const el = $('startError');
-  if (el) el.classList.add('hidden');
-}
-
-// Scrolling the page over a focused number field would otherwise silently
-// change the value under the cursor.
-if (LEGACY_FORM) document.querySelectorAll('input[type=number]').forEach(el => {
-  el.addEventListener('wheel', e => { if (document.activeElement === el) el.blur(); });
-});
-
-/* ---------------- Пульт параметров ----------------
-   Каждый контрол сразу показывает последствие выбора: полоски = сколько
-   клипов, лента = что выбрасываем из стрима, превью = как ляжет текст.
-   Значения по-прежнему живут в тех же полях, что уходят в /api/jobs. */
-let LOCAL_ML_OK = null;  // null — health ещё не ответил, вариант пока не блокируем
-let DEV_MODE = false;    // режим разработчика: переключатель в шапке, см. setDevMode
-
-// Numbers here MUST match what the preset cards advertise in i18n.js
-// (preset_best_m/preset_1_m/preset_2_m/preset_3_m, all 7 locales agree:
-// 1×45с·9:16, 3×45с·9:16, 5×90с·16:9, 10×60с·9:16) — they had drifted apart,
-// so a click visibly did nothing when a field already happened to sit at the
-// old value.
-const PRESETS = {
-  // Один лучший момент — как «Шортсы», но ровно один ролик.
-  best:    {top:1, maxDuration:45, ignoreStart:300, ignoreEnd:0, delay:15,
-            vertical:'blur', cutQuality:'deep'},
-  shorts:  {top:3, maxDuration:45, ignoreStart:300, ignoreEnd:0, delay:15,
-            vertical:'blur', cutQuality:'deep'},
-  classic: {top:5, maxDuration:90, ignoreStart:300, ignoreEnd:0, delay:15,
-            vertical:'off', cutQuality:'deep'},
-  quick:   {top:10, maxDuration:60, ignoreStart:300, ignoreEnd:0, delay:15,
-            vertical:'blur', cutQuality:'deep'},
-};
 
 function radioValue(name) {
   const el = document.querySelector(`input[name="${name}"]:checked`);
   return el ? el.value : '';
 }
 
-// Старые элементы формы — временный адаптер к чистой модели шага г1.
-function readFormState() {
-  return {
-    url: $('url').value.trim(), platform: radioValue('platform'), mode: radioValue('mode'),
-    method: radioValue('method') || 'off', dualCut: $('dualCut').checked,
-    mlModel: radioValue('mlModel') || 'active', top: +$('top').value,
-    candidateCount: +$('candidateCount').value, maxDuration: +$('maxDuration').value,
-    ignoreStart: +$('ignoreStart').value, ignoreEnd: +$('ignoreEnd').value,
-    delay: +$('delay').value, cutQuality: radioValue('cutQuality'),
-    vertical: radioValue('vertical'), resolution: radioValue('resolution'),
-    seqStart: +$('seqStart').value, seqStartText: $('seqStartText').value,
-    dynamicDuration: $('dynamicDuration').checked, sourceCredit: $('sourceCredit').checked,
-    audioLanguage: chosenAudioLanguage(),
-  };
-}
 
-/* Чат сканируется только при поиске моментов на Twitch и Kick: от него
-   зависят «Точность нарезки», пропуск начала и конца и метод отбора. */
-function usesChatScan() {
-  return formUsesChatScan({ platform: radioValue('platform'), mode: radioValue('mode') });
-}
-function setRadio(name, value) {
-  const el = document.querySelector(`input[name="${name}"][value="${value}"]`);
-  if (el) el.checked = true;
-}
-function clampField(el) {
-  const min = el.min === '' ? -Infinity : +el.min;
-  const max = el.max === '' ? Infinity : +el.max;
-  el.value = Math.min(max, Math.max(min, Math.round(+el.value || 0)));
-}
-function humanSeconds(s) {
-  if (s < 60) return s + ' ' + tk('js_sec');
-  const m = Math.floor(s / 60), r = s % 60;
-  return r ? `${m} ${tk('js_min')} ${r} ${tk('js_sec')}` : `${m} ${tk('js_min')}`;
-}
 
-function renderStudio() {
-  syncPool(false);
-  // «Двумя способами» режет до 2×N клипов: и полоски, и итоговая длина
-  // считают худший случай, когда топы чата и модели не совпали ни разу.
-  const n = rerankerValue() === 'local_ml' ? 2 * (+$('top').value || 0) : (+$('top').value || 0);
-  $('tally').innerHTML = '<i></i>'.repeat(Math.max(0, Math.min(n, 20)));
 
-  const len = +$('maxDuration').value || 0;
-  $('lenFill').style.width = Math.min(100, (len / 180) * 100) + '%';
-  $('lenMetric').textContent = len <= 60
-    ? `${humanSeconds(len)}${tk('js_len_shorts')}`
-    : `${humanSeconds(len)}${tk('js_len_youtube')}`;
 
-  // Лента показывает пропорции: сколько стрима вообще не смотрим.
-  //
-  // Шкала корневая, а не линейная. Линейная с полом в 4% рисовала одинаково
-  // всё от 30 до 288 секунд, и первые десять нажатий «+30» не двигали ничего.
-  // Заметно это было только справа: слева по умолчанию уже 300 с, то есть за
-  // полом, а справа отсчёт идёт с нуля. Хвост линейная шкала тоже теряла —
-  // выше 2736 с всё упиралось в потолок, хотя вводить можно до 7200.
-  //
-  // Корень растягивает начало шкалы и поджимает конец: первый шаг даёт ~2.5%
-  // вместо нуля, а потолок достигается ровно на максимуме поля ввода. Это
-  // схема, а не измерение — настоящей длины стрима мы на этом экране ещё не
-  // знаем, поэтому видимость каждого шага важнее точности долей.
-  const st = +$('ignoreStart').value || 0, en = +$('ignoreEnd').value || 0;
-  const STRIP_REF = 7200, STRIP_MAX_PCT = 38, STRIP_MIN_PCT = 2;
-  const cut = v => (v > 0
-    ? Math.min(STRIP_MAX_PCT,
-               Math.max(STRIP_MIN_PCT, STRIP_MAX_PCT * Math.sqrt(v / STRIP_REF)))
-    : 0) + '%';
-  $('stripStart').style.width = cut(st);
-  $('stripStart').classList.toggle('is-zero', !st);
-  $('stripEnd').classList.toggle('is-zero', !en);
-  $('stripEnd').style.width = cut(en);
-  $('stripTagA').textContent = st ? humanSeconds(st) : tk('js_strip_start');
-  $('stripTagB').textContent = en ? humanSeconds(en) : tk('js_strip_end');
-  $('stripTagA').classList.toggle('is-zero', !st);
-  $('stripTagB').classList.toggle('is-zero', !en);
-  $('totalMetric').textContent = `${tk('js_total_up_to')}${humanSeconds(n * len)}${tk('js_ready_video')}`;
 
-  const d = +$('delay').value || 0;
-  $('delayBubble').textContent = d + ' ' + tk('js_sec');
-  $('delayBubble').style.left = `calc(${(d / 60) * 100}% + ${13 - (d / 60) * 26}px)`;
 
-  document.querySelectorAll('.preset').forEach(btn => {
-    const p = PRESETS[btn.dataset.preset];
-    const on = !!p && Object.entries(p).every(([k, v]) =>
-      typeof v === 'boolean' ? $(k).checked === v
-        : (k === 'vertical' || k === 'cutQuality') ? radioValue(k) === v
-        : +$(k).value === v);
-    btn.classList.toggle('is-on', on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-  });
 
-  updateResHint();
-  renderSeqTimeline();
-}
 
-/* ---------------- Метод отбора моментов ----------------
-   Человек выбирает метод карточкой (name=method), а в /api/jobs уходит
-   реранкер. Они совпадают во всём, кроме одного служебного случая: в режиме
-   разработчика «Умный отбор» можно нарезать сразу двумя способами — это
-   реранкер local_ml (топ чата ∪ топ модели, две группы в результатах). */
-const LOCAL_ML_MODES = ['local_ml', 'local_ml_only'];
-const DEFAULT_POOL = 20;
-const DEV_MODE_KEY = 'peakclip_dev_mode';
-// Что случилось + почему + что теперь: выбор поменялся не по клику человека,
-// и без объяснения это выглядело бы как сбой формы.
-const METHOD_FALLBACK_NOTE = {
-  heuristic: 'Проверочная формула скрыта вместе с режимом разработчика — ' +
-             'выбран отбор по реакции чата.',
-  local_ml_only: 'Умный отбор сейчас недоступен: в этой установке нет обученной модели. ' +
-                 'Выбран отбор по реакции чата.',
-  ollama: 'AI-редактор скрыт вместе с режимом разработчика — выбран отбор по реакции чата.',
-};
 
-function rerankerValue() {
-  return formRerankerValue({ platform: radioValue('platform'),
-    method: radioValue('method') || 'off', dualCut: $('dualCut').checked }, DEV_MODE);
-}
 
-/* Модель умного отбора — служебный выбор DEV: действующая или замороженная
-   graded v3 (поле model_track). Есть ли v3 в этой установке и пускают ли к ней
-   этого человека, говорит сервер: /api/model/status?track=staged_v3 отвечает
-   available и allowed (тот же замок, что у /api/jobs, jobs/quota.dev_options).
-   До ответа и при отказе вариант выключен: выбор, от которого запуск потом
-   откажет, хуже, чем его отсутствие. */
-let STAGED_MODEL = null;  // null — сервер ещё не ответил
-let stagedToken = 0;      // ответ на устаревший запрос не должен затирать свежий
 
-async function loadStagedModel() {
-  const token = ++stagedToken;
-  let answer = {};
-  try {
-    // Заголовок DEV обязателен: без него сервер ответит «нельзя» и админу.
-    answer = await fetchModelStatus('staged_v3', devHeaders());
-  } catch { answer = {}; }
-  if (token !== stagedToken || !$('mlModelBox')) return;
-  STAGED_MODEL = { available: answer.available === true, allowed: answer.allowed === true,
-                   reason: answer.reason || '' };
-  syncMethod();
-}
 
-function stagedModelOk() {
-  return !!(STAGED_MODEL && STAGED_MODEL.available && STAGED_MODEL.allowed);
-}
 
-function syncModelTrack() {
-  if (!$('mlModelBox')) return;
-  // Модель выбирается только для умного отбора — как и «двумя способами».
-  const mlPicked = LOCAL_ML_MODES.includes(rerankerValue());
-  const v3Ok = stagedModelOk();
-  if (radioValue('mlModel') === 'staged_v3' && !v3Ok) setRadio('mlModel', 'active');
-  document.querySelectorAll('input[name="mlModel"]').forEach(input => {
-    input.disabled = !mlPicked || (input.value === 'staged_v3' && !v3Ok);
-  });
-  $('mlModelBox').classList.toggle('is-idle', !mlPicked);
-  let why = '';
-  if (STAGED_MODEL && !STAGED_MODEL.available) {
-    why = tk('ml_model_v3_missing', 'Graded v3 нет в этой установке.') +
-          (STAGED_MODEL.reason ? ' ' + STAGED_MODEL.reason : '');
-  } else if (STAGED_MODEL && !STAGED_MODEL.allowed) {
-    why = tk('ml_model_v3_denied', 'Graded v3 выбирает администратор, а на машине разработчика — ' +
-             'любой вошедший (PEAKCLIP_DEV_UNLIMITED).');
-  }
-  $('mlModelWhy').textContent = why;
-  $('mlModelWhy').classList.toggle('hidden', !why);
-}
 
-// Пул должен быть заметно шире числа клипов (иначе методу почти нечего
-// пересортировывать), но не бесконечным: для ML каждый кандидат — отдельный
-// анализ медиа. 2–10× — тот же диапазон, что проверяет бэкенд; нижняя
-// граница 5 — минимум, который принимает /api/jobs.
-function poolBounds(reranker, top) {
-  return formPoolBounds(reranker, top);
-}
-// Тщательность умного отбора: из скольких всплесков на один клип выбирает
-// модель. Все ступени внутри 2–10×, которые принимает бэкенд.
-const ML_DEPTH = { fast: 4, standard: 6, max: 8 };
-function mlDepthFactor() {
-  return ML_DEPTH[radioValue('mlDepth')] || ML_DEPTH.standard;
-}
-function autoPool(reranker, top) {
-  return LOCAL_ML_MODES.includes(reranker)
-    ? Math.max(5, mlDepthFactor() * top)
-    : Math.max(DEFAULT_POOL, top);
-}
-
-/* Вне режима разработчика пул всегда считается сам — поля и не видно. В
-   режиме разработчика число ручное: его только держим в границах (и не
-   трогаем, пока человек его печатает), а сбрасываем к расчётному при смене
-   метода, где у пула другой смысл и другие границы. */
-function syncPool(reset) {
-  const reranker = rerankerValue();
-  const top = Math.max(1, +$('top').value || 1);
-  const [min, max] = poolBounds(reranker, top);
-  const pool = $('candidateCount');
-  pool.min = min;
-  pool.max = max;
-  if (!DEV_MODE || reset) pool.value = autoPool(reranker, top);
-  else if (document.activeElement !== pool) clampField(pool);
-
-  const isMl = LOCAL_ML_MODES.includes(reranker);
-  $('candidateCountHint').textContent = isMl
-    ? `Для «Умного отбора» — от ${min} до ${max} (2–10× числа клипов). «Тщательность» ` +
-      `ставит ×${mlDepthFactor()} = ${autoPool(reranker, top)}; здесь можно задать любое число ` +
-      'в границах — до следующей смены метода или тщательности.'
-    : `Столько самых громких всплесков метод пересматривает, прежде чем оставить ${top}. ` +
-      'Для отбора по реакции чата на результат почти не влияет — берутся первые N.';
-}
-
-function methodAvailable(value) {
-  return formMethodAvailable(value, DEV_MODE, LOCAL_ML_OK);
-}
-
-function noteMethod(text) {
-  $('methodNote').textContent = text || '';
-  $('methodNote').classList.toggle('hidden', !text);
-}
-
-function syncMethod(resetPool = false) {
-  // Выбранный вариант мог исчезнуть: выключили режим разработчика, health
-  // сообщил, что модели нет, или Ollama не запущен. Молча отправлять то, чего
-  // больше не видно, нельзя — откатываемся к чату и говорим об этом рядом.
-  const picked = radioValue('method') || 'off';
-  if (!methodAvailable(picked)) {
-    setRadio('method', 'off');
-    noteMethod(METHOD_FALLBACK_NOTE[picked]);
-    resetPool = true;
-  }
-
-  const mlOff = LOCAL_ML_OK === false;
-  document.querySelector('input[name="method"][value="local_ml_only"]').disabled = mlOff;
-  $('methodMl').classList.toggle('is-unavailable', mlOff);
-  $('methodMlWhy').classList.toggle('hidden', !mlOff);
-
-  // Тщательность есть только у умного отбора (в том числе «двумя способами»).
-  $('depthBox').classList.toggle('hidden', !LOCAL_ML_MODES.includes(rerankerValue()));
-
-  // «Двумя способами» сравнивает чат с моделью — без модели сравнивать не с чем.
-  const dualOk = radioValue('method') === 'local_ml_only';
-  $('dualCut').disabled = !dualOk;
-  $('dualCutTgl').classList.toggle('is-idle', !dualOk);
-  syncModelTrack();
-
-  // Лор (кэш фактов из публичных Telegram-каналов) читает только AI-редактор —
-  // в остальных методах кнопка ничего не даёт, поэтому не видна.
-  $('loreLine').classList.toggle('hidden', rerankerValue() !== 'ollama');
-
-  syncPool(resetPool);
-  renderStudio();
-}
-
-/* Переключатель режима живёт в шапке (DevModeToggle.jsx): он хранит выбор,
-   ставит body.is-dev, по которому CSS показывает служебное, и сообщает о
-   смене событием. Форме остаётся пересчитать метод: выбранный служебный
-   вариант при выключении режима откатывается к чату. */
-function setDevMode(on) {
-  DEV_MODE = on;
-  syncMethod();
-  // Пускают ли к graded v3, сервер решает по заголовку DEV — спросить заново.
-  if (on) loadStagedModel();
-}
-function storedDevMode() {
-  try { return localStorage.getItem(DEV_MODE_KEY) === '1'; } catch (e) { return false; }
-}
 // initLegacy запускается при каждом заходе на главную, а window живёт дольше:
 // старый слушатель снимаем, а на других страницах (формы нет) новый молчит.
 if (devModeHandler) window.removeEventListener('peakclip:devmode', devModeHandler);
-devModeHandler = LEGACY_FORM ? e => {
-  if (document.getElementById('methodList')) setDevMode(!!(e.detail && e.detail.on));
-} : null;
+devModeHandler = null;
 if (devModeHandler) window.addEventListener('peakclip:devmode', devModeHandler);
 // Вошёл другой человек — к graded v3 его могут и не пускать (или наоборот).
 if (stagedAccountHandler) window.removeEventListener('peakclip:account', stagedAccountHandler);
-stagedAccountHandler = LEGACY_FORM ? () => {
-  if (document.getElementById('mlModelBox') && DEV_MODE) loadStagedModel();
-} : null;
+stagedAccountHandler = null;
 if (stagedAccountHandler) window.addEventListener('peakclip:account', stagedAccountHandler);
 
-if (LEGACY_FORM) document.querySelectorAll('input[name="method"]').forEach(radio => {
-  radio.addEventListener('change', () => { noteMethod(''); syncMethod(true); });
-});
-if (LEGACY_FORM) $('dualCut').addEventListener('change', () => syncMethod(true));
-if (LEGACY_FORM) document.querySelectorAll('input[name="mlDepth"]').forEach(radio => {
-  radio.addEventListener('change', () => syncMethod(true));
-});
 
-/* Описание каждой ступени качества живёт в её собственном сегменте и
-   раскрывается под ним (CSS: наведение, фокус, выбор) — отдельной выноски
-   под рядом больше нет. Здесь только подставляем текст: на YouTube у 1080p
-   своя формулировка (совет «берите для YouTube» там читается странно), и
-   data-i18n переставляется вместе с текстом, чтобы смена языка переводила
-   описание сама. */
-function updateResHint() {
-  const lang = localStorage.getItem('ui_lang') || 'ru';
-  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
-  const platformSuffix = radioValue('platform') === 'youtube' ? '_youtube' : '';
-  document.querySelectorAll('#resOpts .seg__more-txt').forEach(el => {
-    const base = el.dataset.base;
-    const key = tr['hint_res_' + base + platformSuffix] ? 'hint_res_' + base + platformSuffix
-                                                         : 'hint_res_' + base;
-    el.setAttribute('data-i18n', key);
-    el.textContent = tr[key] || '';
-  });
-}
 
-function applyPreset(name) {
-  const p = PRESETS[name];
-  if (!p) return;
-  Object.entries(p).forEach(([k, v]) => {
-    if (k === 'vertical' || k === 'cutQuality') setRadio(k, v);
-    else if (typeof v === 'boolean') $(k).checked = v;
-    else $(k).value = v;
-  });
-  // Пресет решает весь блок «Как будет выглядеть» одним кликом — прогрессивные
-  // гейты внутри него тут ни при чём, открываем сразу целиком, иначе значения
-  // выставлены, а группы, где они видны, остаются скрытыми. «Точность
-  // нарезки» — исключение: на YouTube она ни на что не влияет и не
-  // показывается вовсе (см. переключатель платформы).
-  const groupsToReveal = !usesChatScan()
-    ? ['formatGroup', 'subsGroup'] : ['qualityGroup', 'formatGroup', 'subsGroup'];
-  groupsToReveal.forEach(id => $(id).classList.remove('hidden'));
-  renderStudio();
-}
 
-if (LEGACY_FORM) document.querySelectorAll('.stepper__btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const el = $(btn.dataset.target);
-    if (el.disabled) return;
-    el.value = (+el.value || 0) + (+btn.dataset.step);
-    clampField(el);
-    renderStudio();
-  });
-});
-if (LEGACY_FORM) ['top', 'candidateCount', 'maxDuration', 'ignoreStart', 'ignoreEnd'].forEach(id => {
-  $(id).addEventListener('input', renderStudio);
-  $(id).addEventListener('change', () => { clampField($(id)); renderStudio(); });
-});
-if (LEGACY_FORM) $('delay').addEventListener('input', renderStudio);
-if (LEGACY_FORM) document.querySelectorAll('input[name=vertical], input[name=resolution], input[name=cutQuality]')
-  .forEach(el => el.addEventListener('change', renderStudio));
 
-/* «Как будет выглядеть» раскрывается по шагу за реальный выбор, а не всё
-   сразу: четыре решения подряд (качество видео → точность нарезки → формат
-   кадра → субтитры) на одном экране — то самое нагромождение, из-за
-   которого терялись в форме. Ни одна карточка не подсвечена дефолтом —
-   если бы что-то уже "горело зелёным", казалось бы, что выбор уже сделан
-   за человека, и было непонятно, что вообще нужно нажать. Следующая группа
-   открывается по `change` радио этой группы: раз ничего не выбрано заранее,
-   первый же клик — это настоящий выбор, а не переклик по уже стоящей галке.
-   Если человек остановится на середине цепочки и нажмёт «Запустить», запуск
-   не начнётся: см. LOOK_GROUPS ниже. */
-if (LEGACY_FORM) $('resOpts').querySelectorAll('input[type=radio]').forEach(radio => {
-  radio.addEventListener('change', () => {
-    // На YouTube «Точность нарезки» ни на что не влияет и вообще не
-    // показывается (см. переключатель платформы) — выбор качества видео
-    // ведёт сразу к формату кадра, минуя эту группу.
-    const nextId = !usesChatScan() ? 'formatGroup' : 'qualityGroup';
-    $(nextId).classList.remove('hidden');
-  });
-});
-if (LEGACY_FORM) [['qualityOpts', 'formatGroup'], ['vertOpts', 'subsGroup']]
-  .forEach(([fromId, toId]) => {
-    $(fromId).querySelectorAll('input[type=radio]').forEach(radio => {
-      radio.addEventListener('change', () => $(toId).classList.remove('hidden'));
-    });
-  });
 
-/* Обязательные решения блока «Как будет выглядеть». Раньше незаполненная
-   группа молча получала значение при отправке: формат не выбрали — пришло
-   «Как есть», качество не выбрали — 1080p, и человек узнавал об этом, только
-   открыв готовый клип. Теперь «Запустить» останавливается и показывает, что
-   осталось выбрать.
 
-   Переключатель «Указать автора» не обязателен: у него есть осмысленное
-   «выключено». Точность нарезки обязательна только на Twitch — на YouTube
-   группы нет. Субтитров в форме нет: их настраивают у клипа после нарезки. */
-const LOOK_GROUPS = [
-  { radio: 'resolution', opts: 'resOpts', label: 'resLabel', reveal: null,
-    name: 'lbl_resolution', fallback: 'Качество видео' },
-  { radio: 'cutQuality', opts: 'qualityOpts', label: 'qualityLabel', reveal: 'qualityGroup',
-    name: 'lbl_cut_quality', fallback: 'Точность нарезки',
-    when: usesChatScan },
-  { radio: 'vertical', opts: 'vertOpts', label: 'vertLabel', reveal: 'formatGroup',
-    name: 'lbl_format', fallback: 'Формат кадра' },
-];
-let LOOKS_ERROR = false;   // под кнопкой сейчас висит именно этот отказ
 
-function missingLooks() {
-  return LOOK_GROUPS.filter(g => (!g.when || g.when()) && !radioValue(g.radio));
-}
 
-function markLooks(missing) {
-  LOOK_GROUPS.forEach(g => {
-    const off = missing.includes(g);
-    $(g.opts).classList.toggle('is-missing', off);
-    const label = $(g.label);
-    label.classList.toggle('is-missing', off);
-    if (off) label.dataset.missing = tk('err_pick_one', 'выберите вариант');
-    // Группа, в которой не хватает выбора, не может оставаться спрятанной
-    // за шагом цепочки: тогда было бы непонятно, где искать.
-    if (off && g.reveal) $(g.reveal).classList.remove('hidden');
-  });
-}
 
-function looksMessage(missing) {
-  return tk('err_looks_missing', 'Осталось выбрать: {list}.')
-    .replace('{list}', missing.map(g => tk(g.name, g.fallback)).join(', '));
-}
 
-/* Проверка перед запуском. false — запуск останавливается, всё уже показано. */
-function checkLooks() {
-  const missing = missingLooks();
-  markLooks(missing);
-  if (!missing.length) return true;
-  LOOKS_ERROR = true;
-  showStartError(looksMessage(missing));
-  const first = $(missing[0].opts);
-  first.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'center' });
-  const radio = first.querySelector('input[type=radio]:not(:disabled)');
-  if (radio) radio.focus({ preventScroll: true });
-  return false;
-}
 
-/* Подсветка снимается сразу, как только выбор сделан (или перестал быть
-   нужен — выключили вшивание, переключились на YouTube), а не при следующем
-   нажатии «Запустить». Пока подсветки нет, пересчитывать нечего. */
-function refreshLooks() {
-  if (!LOOKS_ERROR && !document.querySelector('.segs.is-missing, .opts.is-missing')) return;
-  const missing = missingLooks();
-  markLooks(missing);
-  if (!LOOKS_ERROR) return;
-  // Список под кнопкой сокращается вместе с подсветкой: «осталось выбрать
-  // качество видео» сразу после того, как его выбрали, — неправда.
-  if (missing.length) {
-    showStartError(looksMessage(missing));
-  } else {
-    LOOKS_ERROR = false;
-    clearStartError();
-  }
-}
-if (LEGACY_FORM) LOOK_GROUPS.forEach(g => {
-  document.querySelectorAll(`input[name="${g.radio}"]`)
-    .forEach(el => el.addEventListener('change', refreshLooks));
-});
-if (LEGACY_FORM) document.querySelectorAll('input[name="platform"]')
-  .forEach(el => el.addEventListener('change', refreshLooks));
 
-window.updateDynamicI18n = function() {
-  /* Смену языка объявляет весь сайт: Layout зовёт setLanguage на каждом
-     переходе между страницами. А форма запуска живёт только на главной, и
-     renderStudio читает её поля напрямую ($('top').value). Без этой проверки
-     переход на «Историю» или в профиль валил ВСЁ приложение: ошибка летела
-     из эффекта React, дерево размонтировалось, человек видел чёрный экран.
-     Полная перезагрузка при этом помогала — обработчик регистрирует этот же
-     файл, и до загрузки главной его просто нет. */
-  if (!LEGACY_FORM || !document.getElementById('top')) return;
-  renderStudio();
-  updateResHint();
-  renderDubOptions();   // названия языков — на языке интерфейса
-};
-/* Распознавание речи всегда включено — это основа качественной нарезки
-   (субтитры, названия по реплике, рез по фразам), выключать его незачем.
-   Единственный случай, когда его не будет: сборка без faster-whisper. */
-function noteSubs(html) {
-  const el = $('subsWarn');
-  el.innerHTML = html;   // только статические строки, без пользовательского ввода
-  el.classList.remove('hidden');
-}
-function lockSubtitles() {
-  noteSubs('Распознавание речи не установлено в этой сборке, поэтому субтитров не будет ни ' +
-           'файлом, ни в кадре.<br>Docker: пересоберите образ через <code>docker compose up --build</code>.<br>' +
-           'Локально: <code>py -m pip install faster-whisper</code>.');
-  renderStudio();
-}
 
-if (LEGACY_FORM) document.querySelectorAll('.preset')
-  .forEach(b => b.addEventListener('click', () => applyPreset(b.dataset.preset)));
 
-if (LEGACY_FORM) $('refreshLore').addEventListener('click', async () => {
-  const button = $('refreshLore');
-  button.disabled = true;
-  $('loreStatus').textContent = 'Лор: обновляю публичные источники…';
-  try {
-    const response = await fetch('/api/lore/refresh', {method:'POST'});
-    const data = await response.json();
-    $('loreStatus').textContent = `Лор: ${data.post_count || 0} постов, ${data.fact_count || 0} фактов`;
-  } catch (e) {
-    $('loreStatus').textContent = 'Лор: обновление не удалось, старый кэш сохранён';
-  } finally { button.disabled = false; }
-});
 
-// Вставил ссылку и нажал Enter — самый частый способ запустить, а формы здесь
-// нет, поэтому вешаем руками. Ctrl+Enter работает из любого поля панели.
-if (LEGACY_FORM) $('url').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !$('startBtn').disabled) { e.preventDefault(); startJob(); }
-});
-if (LEGACY_FORM) $('form-section').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('startBtn').disabled) {
-    e.preventDefault();
-    startJob();
-  }
-});
-
-if (LEGACY_FORM) setDevMode(storedDevMode());
 
 // Landing sections fade in once as they scroll into view. A plain scroll
 // check (not IntersectionObserver) is deliberate: the fade must never be the
@@ -1039,638 +390,49 @@ if (LEGACY_FORM) setDevMode(storedDevMode());
   check();
 })();
 
-(function initFormLogic() {
-  if (!LEGACY_FORM) return;
-  const modeRadios = document.querySelectorAll('input[name="mode"]');
-  const seqTimelineBlock = document.getElementById('seqTimelineBlock');
-  const dynTgl = document.getElementById('dynTgl');
-  if (modeRadios && seqTimelineBlock) {
-    modeRadios.forEach(radio => {
-      radio.addEventListener('change', () => {
-        if (radio.checked && radio.value === 'sequential') {
-          seqTimelineBlock.style.display = 'block';
-          if (dynTgl) dynTgl.classList.remove('hidden');
-          maybeFetchYoutubeInfo();
-          renderSeqTimeline();
-        } else if (radio.checked) {
-          seqTimelineBlock.style.display = 'none';
-          if (dynTgl) dynTgl.classList.add('hidden');
-          seqPausePlayer();
-        }
-      });
-    });
-  }
-})();
 
-/* ---------------- Таймлайн режима «Подряд» ----------------
-   Один источник истины — seqStartSeconds. Клик/драг по ленте, ручной ввод
-   времени и степперы «Клипов за прогон» / «Максимум на клип» выше в форме
-   все ведут к одной и той же перерисовке, так что оба способа ввода всегда
-   показывают одно и то же — ни один не может отстать от другого. */
-let seqVideo = { url: null, id: null, duration: null, heatmap: null };
-let seqStartSeconds = 0;
-let seqFetchToken = 0;
 
-/* Полоса на ленте — это seqCursorSeconds, не seqStartSeconds напрямую: по
-   умолчанию они совпадают (курсор стоит на точке старта), но пока плеер
-   играет, курсор идёт вместе с ним, а сама точка старта (и сегменты, и
-   сводка, и ручное поле) не дёргаются от каждого тика воспроизведения —
-   она меняется только явным действием пользователя (клик по ленте/ввод/
-   кнопка). Драг самой линии — тоже НЕ такое действие: перетаскивание за
-   маркер двигает только курсор-превью (seqScrubbing), группа из 5 клипов
-   остаётся на месте, пока её не переставят кликом по свободному месту ленты,
-   вводом времени или кнопкой «Взять текущий момент». */
-let seqCursorSeconds = 0;
-let seqDragging = false;
-let seqScrubbing = false;
 
-function seqTr() {
-  const lang = localStorage.getItem('ui_lang') || 'ru';
-  return Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
-}
 
-function formatHMS(totalSeconds) {
-  const s = Math.max(0, Math.round(totalSeconds || 0));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  return [h, m, sec].map(v => String(v).padStart(2, '0')).join(':');
-}
 
-/* Принимает "чч:мм:сс", "мм:сс" или голое число секунд — как удобнее
-   печатать, а не только канонический полный формат. */
-function parseHMS(str) {
-  const parts = String(str || '').trim().split(':').map(p => p.trim());
-  if (!parts.length || parts.some(p => p === '' || isNaN(+p))) return null;
-  let h = 0, m = 0, s = 0;
-  if (parts.length === 1) { s = +parts[0]; }
-  else if (parts.length === 2) { [m, s] = parts.map(Number); }
-  else if (parts.length === 3) { [h, m, s] = parts.map(Number); }
-  else return null;
-  if (m >= 60 || s >= 60 || m < 0 || s < 0 || h < 0) return null;
-  return h * 3600 + m * 60 + s;
-}
 
-function seqMaxDuration() {
-  return seqVideo.duration || 36000;
-}
 
-function setSeqStart(seconds, { fromText = false } = {}) {
-  seqStartSeconds = Math.max(0, Math.min(Math.round(seconds || 0), seqMaxDuration()));
-  seqCursorSeconds = seqStartSeconds;
-  $('seqStart').value = seqStartSeconds;
-  if (!fromText) $('seqStartText').value = formatHMS(seqStartSeconds);
-  renderSeqTimeline();
-}
 
-/* Двигает только полосу-курсор и её подпись — вызывается на каждый тик
-   опроса плеера во время игры, поэтому НЕ трогает seqStartSeconds/сегменты/
-   сводку (это было бы дорого и не нужно: точка старта не следует за
-   плеером, только явные действия пользователя её меняют). */
-function renderSeqCursor() {
-  if (!seqVideo.duration) return;
-  const pct = Math.max(0, Math.min(100, (seqCursorSeconds / seqMaxDuration()) * 100));
-  const marker = $('seqMarker');
-  const label = $('seqCursorTime');
-  marker.style.left = pct + '%';
-  marker.setAttribute('aria-valuenow', String(Math.round(seqCursorSeconds)));
-  label.style.left = pct + '%';
-  label.textContent = formatHMS(seqCursorSeconds);
-  seqUpdateTickCollisions();
-}
 
-/* Курсор и статичные метки шкалы делят одну строку, поэтому время от времени
-   зелёная подпись курсора встаёт ровно поверх серой — гасим ту метку, пока
-   не разойдутся, а не сдвигаем что-то местами (место в ряду сохраняется,
-   visibility, не display, чтобы соседи не прыгали). */
-function seqUpdateTickCollisions() {
-  const label = $('seqCursorTime');
-  const cRect = label.getBoundingClientRect();
-  const GAP = 6;
-  Array.from($('seqTicks').children).forEach(span => {
-    const r = span.getBoundingClientRect();
-    const overlap = r.left < cRect.right + GAP && r.right > cRect.left - GAP;
-    span.classList.toggle('is-covered', overlap);
-  });
-}
 
-/* Heatmap рисуется один раз на видео (id меняется редко), а не на каждый
-   чих — сегменты и маркер поверх неё двигаются от простых CSS-свойств. */
-function renderSeqHeatmap() {
-  const heat = $('seqHeat');
-  const hm = seqVideo.heatmap;
-  if (!hm || !hm.length || !seqVideo.duration) { heat.innerHTML = ''; return; }
-  const dur = seqVideo.duration;
-  const values = hm.map(p => +p.value || 0);
-  const max = Math.max(...values, 1e-9);
-  const min = Math.min(...values, 0);
-  const range = (max - min) || 1;
-  const W = 1000, H = 100, BASE = 96;
-  let d = `M0,${BASE} `;
-  hm.forEach(p => {
-    const cx = ((+p.start_time + +p.end_time) / 2 / dur) * W;
-    const norm = (((+p.value || 0) - min) / range);
-    const y = BASE - norm * (BASE - 8);
-    d += `L${cx.toFixed(1)},${y.toFixed(1)} `;
-  });
-  d += `L${W},${BASE} Z`;
-  heat.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
-    <path d="${d}" fill="rgba(61,169,252,.28)" stroke="#3da9fc" stroke-width="1.5" stroke-opacity=".85" vector-effect="non-scaling-stroke"/>
-  </svg>`;
-}
 
-function renderSeqTicks() {
-  const ticks = $('seqTicks');
-  const dur = seqVideo.duration;
-  if (!dur) { ticks.innerHTML = ''; return; }
-  const STEPS = 6;
-  ticks.innerHTML = '';
-  for (let i = 0; i <= STEPS; i++) {
-    const span = document.createElement('span');
-    span.textContent = formatHMS((dur * i) / STEPS);
-    ticks.appendChild(span);
-  }
-}
 
-/* Считает раскладку клипов от точки старта — та же арифметика, что
-   get_sequential_moments на сервере (см. src/youtube_analyzer.py), просто
-   заранее, для превью на ленте. */
-function seqComputeSegments() {
-  const count = Math.max(1, Math.min(20, +$('top').value || 1));
-  const len = Math.max(5, +$('maxDuration').value || 45);
-  const dur = seqVideo.duration;
-  const segs = [];
-  let cur = seqStartSeconds;
-  for (let i = 0; i < count; i++) {
-    if (dur && cur >= dur) break;
-    let end = cur + len;
-    if (dur && end > dur) end = dur;
-    segs.push({ start: cur, end, i: i + 1 });
-    cur = end;
-  }
-  return segs;
-}
 
-function renderSeqSegments(segs) {
-  const wrap = $('seqSegs');
-  const dur = seqMaxDuration();
-  wrap.innerHTML = '';
-  segs.forEach(seg => {
-    const el = document.createElement('div');
-    el.className = 'seqtl__seg';
-    el.style.left = ((seg.start / dur) * 100) + '%';
-    // Минимум по ширине — на многочасовом видео пара клипов по 45с иначе
-    // сжимается до долей пикселя и с ленты пропадает целиком. Не масштаб (за
-    // реальные пропорции отвечает renderSeqDetail), а просто "здесь что-то
-    // есть, не пусто".
-    el.style.width = Math.max(0.6, (Math.max(0, (seg.end - seg.start)) / dur) * 100) + '%';
-    const label = document.createElement('i');
-    label.textContent = seg.i;
-    el.appendChild(label);
-    wrap.appendChild(el);
-  });
-}
 
-/* Крупный план окна клипов — свой масштаб (не [0, вся длина видео], а
-   [первый клип - отступ, последний клип + отступ]), поэтому даже 45-секундный
-   клип на 2-часовом ролике получает реальную, читаемую ширину. Показывается
-   только когда клипы и так занимают заметную долю общей шкалы — незачем
-   дублировать то, что и на ней прекрасно видно. */
-const SEQ_DETAIL_MAX_SHARE = 0.12;
 
-function renderSeqDetail(segs) {
-  const wrap = $('seqDetail');
-  if (!segs.length || !seqVideo.duration) { wrap.hidden = true; return; }
 
-  const winStart0 = segs[0].start, winEnd0 = segs[segs.length - 1].end;
-  const share = (winEnd0 - winStart0) / seqMaxDuration();
-  if (share >= SEQ_DETAIL_MAX_SHARE) { wrap.hidden = true; return; }
-  wrap.hidden = false;
 
-  const pad = Math.max((winEnd0 - winStart0) * 0.08, 3);
-  const winStart = Math.max(0, winStart0 - pad);
-  const winEnd = Math.min(seqVideo.duration, winEnd0 + pad);
-  const winSpan = Math.max(1, winEnd - winStart);
 
-  const segWrap = $('seqDetailSegs');
-  segWrap.innerHTML = '';
-  segs.forEach(seg => {
-    const el = document.createElement('div');
-    el.className = 'seqtl__seg';
-    el.style.left = ((seg.start - winStart) / winSpan * 100) + '%';
-    el.style.width = (Math.max(0, seg.end - seg.start) / winSpan * 100) + '%';
-    const label = document.createElement('i');
-    label.textContent = seg.i;
-    el.appendChild(label);
-    segWrap.appendChild(el);
-  });
 
-  const ticks = $('seqDetailTicks');
-  ticks.innerHTML = '';
-  const STEPS = 4;
-  for (let i = 0; i <= STEPS; i++) {
-    const span = document.createElement('span');
-    span.textContent = formatHMS(winStart + (winSpan * i) / STEPS);
-    ticks.appendChild(span);
-  }
-}
 
-/* Компактно: "5 × 45с · 00:12:30–00:16:15" — то же самое, что уже видно на
-   ленте сегментов, без повторения слов "клипов"/"с"/"до". */
-function renderSeqSummary(segs) {
-  const summary = $('seqSummary');
-  if (!segs.length) { summary.textContent = ''; return; }
-  const len = Math.max(5, +$('maxDuration').value || 45);
-  const last = segs[segs.length - 1];
-  // Последняя часть упирается в конец видео и бывает короче: у ролика на 19 с
-  // сводка обещала «1 × 45 с». Короткий хвост пишется своей длиной.
-  const tail = Math.round(last.end - last.start);
-  const parts = tail < len
-    ? (segs.length > 1 ? `${segs.length - 1} × ${humanSeconds(len)} + ` : '1 × ') + humanSeconds(tail)
-    : `${segs.length} × ${humanSeconds(len)}`;
-  summary.textContent = `${parts} · ${formatHMS(seqStartSeconds)}–${formatHMS(last.end)}`;
-}
 
-function renderSeqTimeline() {
-  if (radioValue('mode') !== 'sequential' || radioValue('platform') !== 'youtube') return;
 
-  const track = $('seqTrack');
-  const marker = $('seqMarker');
-  const hint = $('seqHint');
-  const tr = seqTr();
 
-  const hasVideo = !!seqVideo.duration;
-  track.classList.toggle('is-empty', !hasVideo);
-  hint.classList.remove('is-error');
-  $('seqPlayerWrap').hidden = !hasVideo;
 
-  if (!hasVideo) {
-    hint.textContent = seqVideo._error ? tr['hint_seq_timeline_error']
-      : (seqVideo._loading ? tr['hint_seq_timeline_loading'] : tr['hint_seq_timeline_empty']);
-    hint.classList.toggle('is-error', !!seqVideo._error);
-    $('seqSegs').innerHTML = '';
-    $('seqHeat').innerHTML = '';
-    $('seqCursorTime').textContent = '';
-    $('seqDetail').hidden = true;
-    marker.style.left = '0%';
-    renderSeqSummary([]);
-    return;
-  }
 
-  hint.textContent = seqVideo.heatmap && seqVideo.heatmap.length ? '' : tr['hint_seq_timeline_no_heatmap'];
-  marker.setAttribute('aria-valuemax', String(seqVideo.duration));
 
-  if (seqVideo._renderedId !== seqVideo.id) {
-    renderSeqHeatmap();
-    renderSeqTicks();
-    seqSetThumbnail(seqVideo.id);
-    seqEnsurePlayerApi();
-    seqSyncPlayer();
-    seqVideo._renderedId = seqVideo.id;
-  }
 
-  renderSeqCursor();
 
-  const segs = seqComputeSegments();
-  renderSeqSegments(segs);
-  renderSeqDetail(segs);
-  renderSeqSummary(segs);
-}
 
-function seqPointToSeconds(clientX) {
-  const track = $('seqTrack');
-  const rect = track.getBoundingClientRect();
-  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  return ratio * seqMaxDuration();
-}
 
-(function initSeqTimelineInteraction() {
-  if (!LEGACY_FORM) return;
-  const track = $('seqTrack');
-  const marker = $('seqMarker');
-  if (!track || !marker) return;
 
-  function onMove(clientX) {
-    if (seqScrubbing) {
-      // Тащат саму линию — двигаем только курсор-превью, точку старта и
-      // сегменты не трогаем вовсе.
-      seqCursorSeconds = Math.max(0, Math.min(seqPointToSeconds(clientX), seqMaxDuration()));
-      renderSeqCursor();
-    } else {
-      setSeqStart(seqPointToSeconds(clientX));
-    }
-  }
 
-  track.addEventListener('pointerdown', e => {
-    if (!seqVideo.duration) return;
-    // Не отдаём жест браузеру: без этого он иногда сам решал, что тронутая
-    // линия — это прокрутка/пан, и рвал драг через pointercancel на первых
-    // же пикселях движения (см. touch-action:none у .seqtl__marker — то же
-    // самое, второй слой подстраховки).
-    e.preventDefault();
-    // Драг начался именно на линии/её остриях — двигаем только её (скраб),
-    // без переноса группы клипов. Клик по свободному месту ленты — как и
-    // раньше, сразу переносит точку старта туда.
-    seqScrubbing = e.target === marker || marker.contains(e.target);
-    seqDragging = !seqScrubbing;
-    seqStopCursorPolling(); // не спорить с живым курсором, пока человек тащит сам
-    marker.classList.add('is-dragging');
-    // preventDefault() выше в некоторых браузерах заодно гасит нативную
-    // фокусировку по клику — а без фокуса на маркере не сработают стрелки
-    // после отпускания. Ставим фокус сами, раз уж явно взаимодействуют
-    // с этим контролом.
-    marker.focus({ preventScroll: true });
-    onMove(e.clientX);
-    track.setPointerCapture && track.setPointerCapture(e.pointerId);
-  });
-  track.addEventListener('pointermove', e => { if (seqDragging || seqScrubbing) onMove(e.clientX); });
-  // Плеер синкается по отпусканию, а не на каждый pointermove — иначе драг
-  // засыпает embed десятками seekTo в секунду и превращается в дёрганое видео.
-  window.addEventListener('pointerup', () => {
-    if (seqDragging) seqSeekPlayer();
-    else if (seqScrubbing) seqSeekPlayerTo(seqCursorSeconds);
-    seqDragging = false;
-    seqScrubbing = false;
-    marker.classList.remove('is-dragging');
-  });
-  window.addEventListener('pointercancel', () => {
-    seqDragging = false;
-    seqScrubbing = false;
-    marker.classList.remove('is-dragging');
-  });
 
-  marker.addEventListener('keydown', e => {
-    if (!seqVideo.duration) return;
-    const step = e.shiftKey ? 30 : 5;
-    if (e.key === 'ArrowLeft') { setSeqStart(seqStartSeconds - step); seqSeekPlayer(); e.preventDefault(); }
-    else if (e.key === 'ArrowRight') { setSeqStart(seqStartSeconds + step); seqSeekPlayer(); e.preventDefault(); }
-  });
 
-  $('seqStartText').addEventListener('change', () => {
-    const val = parseHMS($('seqStartText').value);
-    const field = $('seqStartText');
-    if (val === null) {
-      field.classList.add('is-invalid');
-      field.value = formatHMS(seqStartSeconds);
-      return;
-    }
-    field.classList.remove('is-invalid');
-    setSeqStart(val, { fromText: true });
-    $('seqStartText').value = formatHMS(seqStartSeconds);
-    seqSeekPlayer();
-  });
-})();
 
-/* ---------------- Встроенный плеер: смотрим и слушаем, откуда начинается
-   старт, прямо на этой же странице, вместо прыжков на YouTube и обратно. ---------------- */
-let seqPlayer = null;
-let seqPlayerVideoId = null;
-let seqPlayerApiReady = false;
-let seqCursorInterval = null;
 
-/* Пока видео играет, полоса-курсор идёт вместе с ним — опрашиваем плеер,
-   потому что у IFrame API нет события "время обновилось", только смены
-   состояния (playing/paused/...). */
-function seqStartCursorPolling() {
-  if (seqCursorInterval) return;
-  seqCursorInterval = setInterval(() => {
-    if (seqDragging || !seqPlayer || typeof seqPlayer.getCurrentTime !== 'function') return;
-    seqCursorSeconds = seqPlayer.getCurrentTime();
-    renderSeqCursor();
-  }, 200);
-}
-function seqStopCursorPolling() {
-  clearInterval(seqCursorInterval);
-  seqCursorInterval = null;
-}
 
-function seqEnsurePlayerApi() {
-  if (window.YT && window.YT.Player) { seqPlayerApiReady = true; seqSyncPlayer(); return; }
-  if (document.getElementById('seqYtApiScript')) return;
-  const prevReady = window.onYouTubeIframeAPIReady;
-  window.onYouTubeIframeAPIReady = () => {
-    seqPlayerApiReady = true;
-    if (typeof prevReady === 'function') prevReady();
-    seqSyncPlayer();
-  };
-  const tag = document.createElement('script');
-  tag.id = 'seqYtApiScript';
-  tag.src = 'https://www.youtube.com/iframe_api';
-  document.head.appendChild(tag);
-}
 
-/* Статичная миниатюра ролика вместо чёрного экрана, пока грузится сам
-   IFrame API (сеть + инициализация плеера) — i.ytimg.com отдаёт её без
-   API-ключа и почти мгновенно, задолго до того, как встроенный плеер
-   вообще готов что-то показать. */
-function seqSetThumbnail(id) {
-  const img = $('seqPlayerThumb');
-  if (!img || !id) return;
-  img.src = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
-  img.classList.add('is-visible'); // виден, пока плеер не готов — см. onReady в seqSyncPlayer
-}
 
-function seqSyncPlayer() {
-  if (!seqPlayerApiReady || !seqVideo.id || !document.getElementById('seqPlayer')) return;
-  if (seqPlayer && seqPlayerVideoId === seqVideo.id) return; // тот же ролик — пересоздавать незачем
-  seqPlayerVideoId = seqVideo.id;
-  if (seqPlayer && typeof seqPlayer.cueVideoById === 'function') {
-    // cueVideoById, а не loadVideoById: у loadVideoById проигрывание
-    // начинается само — так и утекало неожиданное автовоспроизведение при
-    // смене ролика. cueVideoById грузит кадр на нужной секунде и стоит на
-    // паузе, запуск — из самого интерфейса YouTube. Плеер уже готов (мы тут
-    // только на уже существующем инстансе), так что превью можно убрать сразу.
-    seqPlayer.cueVideoById(seqVideo.id, seqStartSeconds);
-    $('seqPlayerThumb').classList.remove('is-visible');
-    return;
-  }
-  seqPlayer = new YT.Player('seqPlayer', {
-    videoId: seqVideo.id,
-    playerVars: { rel: 0, modestbranding: 1, playsinline: 1, autoplay: 0,
-                  start: Math.floor(seqStartSeconds) },
-    events: {
-      // Без ручного seekTo здесь: playerVars.start уже кладёт плеер на нужную
-      // секунду, на паузе (autoplay:0), без единого лишнего вызова — именно
-      // seekTo раньше форсировал переход через BUFFERING и мигал чёрным.
-      //
-      // Зато onReady обязателен: по умолчанию был виден только наш
-      // статичный превью-кадр, а не родной интерфейс YouTube (тайтл, кнопка
-      // play, шкала) — свежесозданный плеер не всегда шлёт onStateChange
-      // сам по себе (первое, что от него приходит, часто UNSTARTED, а не
-      // «стабильное» состояние), так что ждать состояния, чтобы убрать
-      // превью, можно было бесконечно. onReady срабатывает гарантированно и
-      // означает именно то, что нужно: плеер готов показывать свой интерфейс.
-      onReady: () => { $('seqPlayerThumb').classList.remove('is-visible'); },
-      onStateChange: e => {
-        const playing = e.data === YT.PlayerState.PLAYING;
-        if (playing) seqStartCursorPolling(); else seqStopCursorPolling();
-      },
-    },
-  });
-}
 
-function seqSeekPlayerTo(seconds) {
-  if (seqPlayer && typeof seqPlayer.seekTo === 'function') {
-    try { seqPlayer.seekTo(seconds, true); } catch (e) {}
-  }
-}
 
-function seqSeekPlayer() {
-  seqSeekPlayerTo(seqStartSeconds);
-}
 
-function seqPausePlayer() {
-  seqStopCursorPolling();
-  if (seqPlayer && typeof seqPlayer.pauseVideo === 'function') {
-    try { seqPlayer.pauseVideo(); } catch (e) {}
-  }
-}
 
-(function initSeqUseHereButton() {
-  if (!LEGACY_FORM) return;
-  const btn = $('seqUseHereBtn');
-  if (!btn) return;
-  btn.addEventListener('click', () => {
-    if (!seqPlayer || typeof seqPlayer.getCurrentTime !== 'function') return;
-    setSeqStart(seqPlayer.getCurrentTime());
-  });
-})();
-
-if (LEGACY_FORM) $('dynamicDuration').addEventListener('change', () => {
-  $('dynTgl').classList.toggle('is-on', $('dynamicDuration').checked);
-});
-
-/* Подпись автора — привычка человека, а не свойство одной записи: кто
-   подписывает клипы, делает это всегда. Поэтому выбор помнится между
-   запусками, в отличие от параметров самого прогона. */
-if (LEGACY_FORM) {
-  $('sourceCredit').checked = readSourceCredit();
-}
-if (LEGACY_FORM) $('sourceCredit').addEventListener('change', () => {
-  writeSourceCredit($('sourceCredit').checked);
-});
-
-function debounce(fn, ms) {
-  let h = null;
-  return (...args) => { clearTimeout(h); h = setTimeout(() => fn(...args), ms); };
-}
-
-function looksLikeYoutubeUrl(url) {
-  return /(youtube\.com|youtu\.be)/i.test(url || '');
-}
-
-async function fetchYoutubeInfo(url) {
-  const token = ++seqFetchToken;
-  seqVideo = { url, id: null, duration: null, heatmap: null, _loading: true, _error: false };
-  setDubTracks([]);
-  renderSeqTimeline();
-  try {
-    const res = await fetchSourceInfoResponse('youtube', url, true);
-    const data = res.data;
-    if (token !== seqFetchToken) return; // a newer request superseded this one
-    if (!res.ok || !data.duration) {
-      seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true };
-    } else {
-      seqVideo = { url, id: data.id, duration: data.duration, heatmap: data.heatmap || null,
-                   _loading: false, _error: false };
-      setDubTracks(data.audio_tracks);
-      setSeqStart(seqStartSeconds); // reclamp to the now-known duration
-    }
-  } catch (e) {
-    if (token !== seqFetchToken) return;
-    seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true };
-  }
-  renderSeqTimeline();
-}
-
-const debouncedFetchYoutubeInfo = debounce(fetchYoutubeInfo, 600);
-
-function maybeFetchYoutubeInfo() {
-  if (radioValue('platform') !== 'youtube') return;
-  const url = $('url').value.trim();
-  // Та же ссылка после сбоя спрашивается заново: раньше одна неудача
-  // (моргнула сеть) оставляла шкалу пустой, пока ссылку не поменяют.
-  if (!looksLikeYoutubeUrl(url) || (url === seqVideo.url && !seqVideo._error)) return;
-  debouncedFetchYoutubeInfo(url);
-}
-
-if (LEGACY_FORM) $('url').addEventListener('input', maybeFetchYoutubeInfo);
-if (LEGACY_FORM) $('url').addEventListener('change', maybeFetchYoutubeInfo);
-
-/* Озвучка. У видео YouTube бывает несколько дорожек — свой дубляж автора или
-   автодубляж; сервер отдаёт их в /api/youtube/info (оригинал первым, пусто,
-   если дорожка одна). Выбор меняет только звук готовых клипов: моменты
-   ищутся по оригиналу. Оригинал уходит пустым значением — сервер тогда
-   скачивает звук как раньше. */
-let dubTracks = [];
-
-function dubLanguageName(code) {
-  const ui = localStorage.getItem('ui_lang') || 'ru';
-  try {
-    const name = new Intl.DisplayNames([ui], { type: 'language' }).of(code);
-    if (name && name !== code) return name.charAt(0).toLocaleUpperCase(ui) + name.slice(1);
-  } catch { /* старый браузер или код, которого Intl не знает */ }
-  return code;
-}
-
-function renderDubOptions() {
-  const box = $('dubBox');
-  const select = $('audioLanguage');
-  if (!box || !select) return;
-  const kept = select.value;
-  select.innerHTML = '';
-  dubTracks.forEach(track => {
-    const option = document.createElement('option');
-    option.value = track.original ? '' : track.language;
-    option.textContent = `${dubLanguageName(track.language)} (${tk(track.original ? 'dub_original' : 'dub_dubbed')})`;
-    select.appendChild(option);
-  });
-  if ([...select.options].some(option => option.value === kept)) select.value = kept;
-  box.hidden = !(radioValue('platform') === 'youtube' && dubTracks.length > 1);
-}
-
-function setDubTracks(tracks) {
-  dubTracks = Array.isArray(tracks) ? tracks : [];
-  if ($('audioLanguage')) $('audioLanguage').innerHTML = '';
-  renderDubOptions();
-}
-
-/* Выбранная дорожка — только если список виден и относится к ссылке в поле:
-   сведения о прошлой ссылке к новой не применяются. */
-function chosenAudioLanguage() {
-  const box = $('dubBox');
-  if (!box || box.hidden || seqVideo.url !== $('url').value.trim()) return undefined;
-  return $('audioLanguage').value || undefined;
-}
-
-if (LEGACY_FORM) document.querySelectorAll('input[name="platform"]')
-  .forEach(el => el.addEventListener('change', renderDubOptions));
-
-/* Ссылка появилась в поле — вставкой, подсказкой браузера или вводом с
-   пустого — рамка вспыхивает, по полю проходит полоса света. Это
-   подтверждение «принято», а не украшение: вставка из буфера меняет поле
-   без единого нажатия, и без отклика её легко не заметить. Замена одной
-   ссылки другой вводом с клавиатуры не мигает — только вставка. */
-function flashUrlField() {
-  const field = $('urlField');
-  field.classList.remove('is-flash');
-  void field.offsetWidth;   // перезапуск анимации, если вставляют подряд
-  field.classList.add('is-flash');
-}
-let urlWasEmpty = LEGACY_FORM && !$('url').value.trim();
-if (LEGACY_FORM) $('url').addEventListener('paste', () => requestAnimationFrame(flashUrlField));
-if (LEGACY_FORM) $('url').addEventListener('input', e => {
-  const empty = !$('url').value.trim();
-  if (urlWasEmpty && !empty && e.inputType !== 'insertFromPaste') flashUrlField();
-  urlWasEmpty = empty;
-  // Ссылку вставили — «введите ссылку» под кнопкой больше не правда. Прочие
-  // отказы (квота, пул) от ссылки не зависят и остаются до следующего нажатия.
-  const err = $('startError');
-  if (!empty && err && err.textContent === tk('err_no_url')) clearStartError();
-});
-if (LEGACY_FORM) $('urlField').addEventListener('animationend', e => {
-  if (e.animationName === 'urlbox-sweep') $('urlField').classList.remove('is-flash');
-});
 
 // Удалять клипы есть где только у сервиса: локальный инструмент держит
 // прогон в памяти и кнопок удаления не показывает. На любой странице, а не
@@ -1682,108 +444,9 @@ void healthStore.load().then(({ data }) => {
   syncManage();
 }).catch(() => {});
 
-// Surface a broken environment immediately instead of letting the user
-// paste a link and watch nothing happen.
-if (LEGACY_FORM) (async function checkHealth() {
-  try {
-    const { data } = await healthStore.load();
-    if (!data.ok) {
-      // Список недостающих программ и команду пересборки сервер теперь
-      // показывает только владельцу машины и администратору (8.4 плана):
-      // постороннему человеку это не помощь, а рассказ об устройстве
-      // сервера. Ему — что сломалось у нас, а не у него.
-      const broken = Array.isArray(data.missing_tools)
-        ? 'Не хватает инструментов: ' + data.missing_tools.join(', ') +
-          '. Пересоберите образ: docker compose up --build'
-        : 'Сервис сейчас не может нарезать клипы. Мы уже знаем об этом — ' +
-          'попробуйте позже.';
-      showBanner(broken);
-      // Кнопка выключена — и причина должна стоять рядом с ней, а не только
-      // вверху страницы: иначе внизу формы видна просто мёртвая кнопка.
-      showStartError(broken);
-      $('startBtn').disabled = true;
-    }
-    // Без faster-whisper пайплайн доходит до конца, но молча отдаёт клипы без
-    // текста: раньше об этом знал только журнал, теперь — сама форма.
-    if (data.asr === false) {
-      lockSubtitles();
-    }
-    const ollama = data.reranker || {};
-    const ollamaOk = !!(ollama.reachable && ollama.model_available);
-    $('ollamaStatus').textContent = ollamaOk ? 'Ollama готов'
-      : ollama.reachable ? 'Ollama: нет модели' : 'Ollama не запущен';
-    $('ollamaStatus').classList.toggle('mopt__tag--warn', !ollamaOk);
-    const localMl = data.local_ml || {};
-    LOCAL_ML_OK = localMl.available === true;
-    $('methodMlReason').textContent = localMl.reason || '';
-    syncMethod();
-    try {
-      const lore = await (await fetch('/api/lore/status')).json();
-      $('loreStatus').textContent = `Лор: ${lore.post_count || 0} постов, ${lore.fact_count || 0} фактов`;
-    } catch (e) { /* lore is optional */ }
-    if (data.faces === false) noteFacesUnavailable(data.faces_status || {});
-    // Без лиц модели всё равно не за кем следить — там уже висит совет про
-    // лица, и второй поверх него только путал бы.
-    else if (data.asd === false) noteAsdUnavailable(data.asd_problems || {});
-  } catch (e) { /* server not reachable yet */ }
-})();
 
-/* Модель распознавания говорящего недоступна — чаще всего это не собранный
-   заново образ или недостающий пакет. Сервер сообщал об этом и раньше, но
-   форма поле не читала, и несколько прогонов модель молча не работала: в
-   контейнере не импортировался пакет MFCC. Показываем саму причину — по
-   «чего-то не хватает» её не найти. */
-function noteAsdUnavailable(problems) {
-  const tr = currentTr();
-  const el = $('facesWarn');
-  if (!el) return;
-  const cause = Object.entries(problems).map(([part, why]) => `${part}: ${why}`).join('; ');
-  // Причина и команда пересборки — только когда сервер их дал, то есть
-  // владельцу машины или администратору. Постороннему человеку достаточно
-  // знать, что кадрирование сейчас проще обычного: чинить установку сервиса
-  // он всё равно не будет (8.4 плана).
-  el.innerHTML = esc(tr['js_asd_unavailable'] || 'Слежение за говорящим выключено.')
-    + (cause ? ' <code>' + esc(cause) + '</code> <code>docker compose up -d --build</code>' : '');
-  el.classList.remove('hidden');
-}
 
-/* Карточку не блокируем: без лиц режим по-прежнему даёт корректный клип,
-   просто кадрирование в нём проще. Блокировать работающий вариант было бы
-   хуже, чем объяснить, чем он сейчас является. */
-function noteFacesUnavailable(status) {
-  const tr = currentTr();
-  const el = $('facesWarn');
-  if (!el) return;
-  // Половины ставятся по-разному, поэтому и совет разный. Универсальное
-  // «пересоберите образ» человеку с собранным образом и без модели не помогает.
-  const fix = status.opencv === true && status.model === false
-    ? { text: tr['js_faces_no_model'], code: 'bin/models/face_detection_yunet_2023mar.onnx' }
-    : { text: tr['js_faces_no_cv'], code: 'docker compose up -d --build' };
-  // Пусто — значит сервер не стал рассказывать постороннему, чего именно ему
-  // не хватает; совет по установке тогда тоже ни к чему (8.4 плана).
-  const known = status.opencv !== undefined || status.model !== undefined;
-  el.innerHTML = esc(fix.text || 'Слежение за лицом выключено. «Умный 9:16» сейчас '
-    + 'даёт размытые поля.') + (known ? ' <code>' + esc(fix.code) + '</code>' : '');
-  el.classList.remove('hidden');
-}
 
-/* Гость в сервисе с аккаунтами. Нарезка идёт только под аккаунтом, и раньше
-   гость узнавал об этом отказом сервера — строкой с кодом под формой. Теперь
-   его встречает окно «чтобы нарезать, войдите» (SignInPrompt в Layout.jsx).
-   У локального инструмента аккаунтов нет, и там это окно не появляется.
-
-   Спрашиваем /api/auth/me, а не /api/health: здоровье опрашивает Ollama и
-   модели и отвечает 3–4 секунды — столько после нажатия ничего бы не
-   происходило. 401 значит «сервис с аккаунтами, а вы гость»; у локального
-   инструмента маршрута нет вовсе (404), и окно там не нужно. */
-async function needsAccount() {
-  if (await loadAccount()) return false;
-  try {
-    return (await fetchMe(true)).status === 401;
-  } catch {
-    return false;   // сервер не ответил — пусть о нём скажет сам запуск
-  }
-}
 
 function askToSignIn() {
   window.dispatchEvent(new CustomEvent('peakclip:need-account'));
@@ -1795,133 +458,6 @@ function sessionExpired() {
   handleRenderSessionExpiry({ status: 401 }, { askToSignIn, refreshAccount });
 }
 
-async function startJob() {
-  // Раньше всех проверок формы: гостю исправлять в ней нечего, а строка «нет
-  // ссылки» перед окном входа только сбила бы с толку.
-  if (await needsAccount()) {
-    askToSignIn();
-    return;
-  }
-
-  const url = $('url').value.trim();
-  if (!url) {
-    showStartError(tk('err_no_url'));
-    // Фокус без прокрутки: прыжок к полю наверху утащил бы с экрана и
-    // кнопку, и объяснение рядом с ней. Поле при этом уже ждёт ввода.
-    $('url').focus({ preventScroll: true });
-    return;
-  }
-  clearStartError();
-  clearBanner();
-  LOOKS_ERROR = false;
-  if (!checkLooks()) return;
-
-  // Запись, которая заведомо не влезет в тариф, воркер всё равно отобьёт —
-  // только после очереди и ожидания. Причина уже написана под кнопкой;
-  // повторяем её там, куда человек смотрит после нажатия.
-  const blocked = quotaBlock();
-  if (blocked) {
-    showStartError(blocked);
-    return;
-  }
-
-  // Вне YouTube карточка метода видна, а пул вне режима разработчика считается
-  // сам и всегда в границах. Выйти за них можно только ручным вводом в режиме
-  // разработчика — туда и возвращаем фокус.
-  const reranker = rerankerValue();
-  if (usesChatScan()) {
-    const [min, max] = poolBounds(reranker, +$('top').value || 1);
-    const count = +$('candidateCount').value;
-    if (count < min || count > max) {
-      showStartError(tk('err_pool_range', 'Пул кандидатов для этого метода — от {min} до {max}.')
-        .replace('{min}', min).replace('{max}', max));
-      $('candidateCount').focus({ preventScroll: true });
-      return;
-    }
-  }
-
-  // Старт «Подряд» — то, что видно в поле «Старт», а не скрытое значение:
-  // поле применяется по change (уход фокуса), и запуск, не дождавшийся его
-  // (Ctrl+Enter прямо из поля), отправлял прежний старт — нарезка шла с нуля,
-  // хотя в поле стояло другое время. Неразборчивое время не отправляем вовсе.
-  if (radioValue('platform') === 'youtube' && radioValue('mode') === 'sequential') {
-    const typed = parseHMS($('seqStartText').value);
-    if (typed === null) {
-      $('seqStartText').classList.add('is-invalid');
-      showStartError(tk('err_seq_start', 'Старт указан неверно: нужно время вида чч:мм:сс.'));
-      $('seqStartText').focus({ preventScroll: true });
-      return;
-    }
-    $('seqStartText').classList.remove('is-invalid');
-    if (typed !== seqStartSeconds) setSeqStart(typed, { fromText: true });
-  }
-
-  const form = readFormState(); // setSeqStart мог обновить скрытое поле.
-  const body = buildJobBody(form, DEV_MODE, STAGED_MODEL);
-  resetRunView({ platform: body.platform, burnSubs: body.burn_subs, vertical: body.vertical });
-  $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
-  const launchEpoch = runStore.getSnapshot().epoch;
-
-  // Обрыв сети и ответ не JSON (502 от прокси, пока перезапускается API) —
-  // тоже ответ. Раньше они роняли startJob посреди дела: кнопка «Нарезать»
-  // оставалась выключенной, экран прогона — пустым, и выйти из этого можно
-  // было только перезагрузкой страницы.
-  // Запрос и разбор ответа — в shared/api/jobs, сюда приходит результат:
-  // принято, вход, отказ или «ответа нет». Бросить может только devHeaders —
-  // это, как и обрыв сети, тот же текст «нет связи».
-  let reply = null;
-  try {
-    reply = await launchJob(body, {
-      // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
-      headers: devHeaders(),
-    });
-  } catch {
-    reply = null;
-  }
-  if (launchEpoch !== runStore.getSnapshot().epoch) {
-    hide('status-section');
-    $('startBtn').disabled = false;
-    await resumeRun();
-    return;
-  }
-  if (!reply || reply.kind === 'lost') {
-    $('startBtn').disabled = false;
-    hide('status-section');
-    // 2xx без номера прогона — «не удалось начать», обрыв сети — «нет связи».
-    const decision = reply ? startFailure(reply) : { key: 'err_offline' };
-    showStartError(tk(decision.key));
-    return;
-  }
-
-  if (reply.kind !== 'accepted') {
-    const decision = startFailure(reply);
-    // Прогон у человека уже идёт (один активный на аккаунт) — показываем его,
-    // а не отказ: раньше это был тупик, прогон шёл, а увидеть его было негде.
-    if (decision.action === 'resume' && await resumeRun({ conflict: true })) return;
-    $('startBtn').disabled = false;
-    hide('status-section');
-    // 401 — сессия кончилась, пока страница была открыта: разговор тот же,
-    // что с гостем.
-    if (decision.action === 'signin') {
-      askToSignIn();
-      return;
-    }
-    // 402 — отказ тарифа: сервер прислал код и числа, слова собирает
-    // интерфейс. Коды аккаунта (адрес не подтверждён) переводит та же таблица,
-    // что и окно входа. Остальные ответы — готовая строка, как и раньше.
-    const display = decision.action === 'show' ? decision
-      : { key: '', detail: typeof reply.detail === 'string' ? reply.detail : undefined,
-          resend: reply.detail === 'email_not_verified' };
-    const translated = display.quota ? quotaRefusal(reply.detail) : errorText(tk, reply.detail);
-    const text = display.retryAfter !== undefined
-      ? tk(display.key, display.fallback || undefined).replace('{seconds}', String(display.retryAfter))
-      : translated || display.detail || tk(display.key || 'err_start', display.fallback || undefined);
-    showStartError(text, { resend: display.resend === true });
-    return;
-  }
-
-  watchRun(reply.jobId, null);
-}
 
 /* Ключ карточки ведётся от момента и может повториться в другом задании.
    Перед очисткой состояния задания снимаем карточки, включая тронутые:
@@ -2001,69 +537,10 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   syncManage();
 }
 
-/* Legacy result reset also clears the status screen. React uses only the
-   result half because its status panel has a different owner and markup. */
-function resetRunView({ platform, burnSubs, vertical }) {
-  resetResultsView({ platform, burnSubs, vertical });
-  const start = $('startBtn');
-  if (start) start.disabled = true;
-  if ($('status-section')) show('status-section');
-  resetReveal();
-  if ($('clips-section')) hide('clips-section');
-  if ($('plot-section')) hide('plot-section');
-  ['momentsTrack', 'momentsAxis', 'momentsPlot'].forEach(id => { const node = $(id); if (node) node.innerHTML = ''; });
-  const readout = $('momentsReadout');
-  if (readout) readout.textContent = '';
-  $('log').textContent = '';
-  $('stageText').textContent = tk('status_running');
-  $('stageTime').textContent = '0:00';
-  // После clearStatusFailure: под .is-failed полоса залита целиком, и снятие
-  // класса после сброса проиграло бы отъезд от 100% к нулю.
-  clearStatusFailure();
-  resetBar();
-  setRunNote(null);
-}
 
-/* Следить за прогоном: кнопка «Остановить», часы, опрос, метка «за этим
-   прогоном следили». Общая для нового запуска и для возвращения к идущему
-   прогону после перезахода (план 2026-10-07). `startedAt` — время старта по
-   серверу; у нового запуска его нет, и часы идут от ответа сервера. */
-function watchRun(jobId, startedAt) {
-  CURRENT_JOB = jobId;
-  CURRENT_RUN_ID = null;
-  const cBtn = $('cancelBtn');
-  if (cBtn) {
-    cBtn.style.display = 'inline-block';
-    cBtn.disabled = false;
-    cBtn.textContent = tk('btn_cancel', 'Остановить');
-  }
 
-  startJobClock(startedAt);
-  LOG_LINES = [];
-  LOG_AT = 0;
-  stopRunWatch();
-  runWatchStop = runStore.watch(jobId, startedAt, onWatchEvent);
-  watchOwner = runStore.getSnapshot().owner;
-  loadAccount().then(account => {
-    if (CURRENT_JOB === jobId) watchOwner = ownerTag(account);
-  });
-  if (!startedAt) setRunNote('live');
-}
 
-function stopRunWatch() {
-  runStore.stopWatching();
-  runWatchStop = null;
-}
 
-/* Метка «за этим прогоном следила страница». По ней главная, открытая
-   заново, показывает итог прогона, закончившегося в отсутствие человека, —
-   один раз, как если бы он не уходил. Аккаунт в метке: на общем компьютере
-   чужой прогон не всплывёт (сервер и так ответил бы 404). */
-let watchOwner = null;
-
-function forgetRun(jobId) {
-  runStore.forget(jobId);
-}
 
 /* Строка под полосой. live — «можно закрыть вкладку»; resumed — то же плюс
    «это тот самый прогон, начатый тогда-то»; conflict — нажали «Запустить»,
@@ -2110,102 +587,10 @@ function setRunNote(kind, startedAt) {
   note.classList.remove('hidden');
 }
 
-/* Вернуться к прогону, который не прерывался (план 2026-10-07).
 
-   Перезагрузка вкладки уносит только память страницы: прогон живёт в базе и
-   в очереди и идёт дальше. Сервер знает, есть ли у человека идущий прогон, —
-   спрашиваем его. Нет идущего, но страница следила за прогоном до ухода — он
-   закончился в отсутствие человека, и итог показывается один раз.
-   Возвращает true, если прогон показан. */
-async function resumeRun({ conflict = false } = {}) {
-  if (!LEGACY_FORM || !$('status-section')) return false;
-  if (runStore.getSnapshot().active && CURRENT_JOB && !conflict) return true;
-  const recovered = await runStore.recover({ fresh: conflict });
-  if (recovered.kind === 'stale') return false;
-  watchOwner = runStore.getSnapshot().owner;
-  const active = recovered.kind === 'active' ? recovered.job : null;
 
-  if (active && active.kind === 'extend') {
-    // Идёт дорезка готового прогона: он законченный, а ход дорезки покажет
-    // её собственный опрос (EXT_POLLER) — тот же путь, что и без перезахода.
-    return showFinishedRun(active.parent_id, { quiet: true });
-  }
-  if (active) {
-    restoreRunView(active, conflict ? 'conflict' : 'resumed');
-    return true;
-  }
-  if (conflict) return false;
-  return recovered.kind === 'finished' ? showFinishedRun(recovered.jobId) : false;
-}
 
-function restoreRunView(job, note) {
-  const params = job.params || {};
-  resetRunView({ platform: params.platform, burnSubs: params.burn_subs, vertical: params.vertical });
-  const started = job.started_at || job.queued_at;
-  watchRun(job.job_id, started);
-  setRunNote(note, started);
-  // Сразу, а не через такт интервала: человек вернулся посмотреть, а не ждать.
-  void runStore.tick();
-  if (note === 'conflict' || location.hash === '#run') {
-    $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
-  }
-}
 
-/* Итог прогона, закончившегося в отсутствие человека: тот же экран, что
-   показал бы последний опрос, — шаги, график, клипы или причина сбоя. */
-async function showFinishedRun(jobId, { quiet = false } = {}) {
-  if (!jobId) return false;
-  const { epoch, owner } = runStore.getSnapshot();
-  const reply = await fetchJob(jobId);
-  if (epoch !== runStore.getSnapshot().epoch || owner !== runStore.getSnapshot().owner) return false;
-  if (reply.kind === 'gone' || reply.kind === 'signin') {
-    forgetRun(jobId);
-    return false;
-  }
-  if (reply.kind !== 'snapshot') return false;
-  const data = reply.data;
-  const job = data.job || {};
-  if (!isTerminalJob(data.status)) {
-    restoreRunView({ ...job, job_id: jobId }, 'resumed');
-    return true;
-  }
-  const params = job.params || {};
-  resetRunView({ platform: params.platform, burnSubs: params.burn_subs, vertical: params.vertical });
-  CURRENT_JOB = jobId;
-  runStore.adopt(jobId, data);
-  LOG_LINES = [];
-  LOG_AT = 0;
-  const from = Date.parse(job.started_at || job.queued_at || '');
-  const to = Date.parse(job.finished_at || '');
-  jobStartedAt = Number.isFinite(from) ? from : 0;
-  applyJobState(jobId, data);
-  if (Number.isFinite(from) && Number.isFinite(to)) {
-    $('stageTime').textContent = humanElapsed(to - from);
-  }
-  if (!quiet) setRunNote('finished');
-  forgetRun(jobId);
-  return true;
-}
-
-function renderStats(p) {
-  const cells = progressCells(p, tk, () => localStorage.getItem('ui_lang') || 'ru');
-  $('stats').innerHTML = cells.map(([k, v]) =>
-    `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
-}
-
-function renderSteps(stage) {
-  // На ошибке сервер выставляет стадию "error", которой нет в списке шагов —
-  // без этого все чипы разом гасли и терялось единственное место, где видно,
-  // на чём именно всё встало. Держим последний настоящий этап и подсвечиваем
-  // его: под .is-failed он красный.
-  const state = stepState(stage, lastLiveStage);
-  lastLiveStage = state.lastLive;
-  document.querySelectorAll('#steps li').forEach(li => {
-    const status = stepClass(state.stage, li.dataset.stage);
-    li.classList.remove('active', 'done');
-    if (status) li.classList.add(status);
-  });
-}
 
 let _lastMoments = null;
 let _vodDuration = 0;
@@ -2734,21 +1119,6 @@ function handleMomentPointer(e) {
   showMomentReadout(Number(btn.dataset.moment));
 }
 
-/* Полка под корешками одна, и открыт бывает только один пане́ль — либо ни
-   одного. Повторный клик по открытому корешку закрывает его: состояние «всё
-   свёрнуто» здесь законное, обе полки нужны не каждому. */
-/* Новый прогон — обе полки закрыты, корешок графика спрятан до появления
-   пиков. Журнал остаётся: он полезен и пока нечего показывать. */
-function resetReveal() {
-  hide('tabPeaks');
-  document.querySelectorAll('.reveal__tab').forEach(tab => {
-    tab.setAttribute('aria-expanded', 'false');
-    const pane = document.getElementById(tab.getAttribute('aria-controls'));
-    if (pane) pane.classList.add('hidden');
-  });
-  const count = $('momentsCount');
-  if (count) count.textContent = '';
-}
 
 function handleRevealTab(e) {
   const tab = e.target.closest && e.target.closest('.reveal__tab');
@@ -4067,6 +2437,7 @@ function musicFragment(card, pick) {
   return musicFragmentOf(pick, { trackLen: trackDuration(card, pick), clipLen: clipDuration(card) });
 }
 
+
 function slipBase(card, pick) {
   return slipBaseOf(pick, { trackLen: trackDuration(card, pick), clipLen: clipDuration(card) });
 }
@@ -4083,6 +2454,7 @@ function dropTarget(card, pick) {
     get peak() { return clipPeak(card); },
   };
 }
+
 
 function dropUnderPeak(card, pick) {
   dropUnderPeakOf(pick, dropTarget(card, pick));
@@ -7256,368 +5628,16 @@ function renderPlot(url) {
   $('plotImg').src = encodeURI(url);
 }
 
-/* Опрос обязан пережить смерть сервера. Раньше упавший fetch оставлял
-   необработанный промис, интервал продолжал тикать, а статус так и стоял на
-   последнем проценте — со стороны неотличимо от идущей работы. */
-function failStatus(title, detail) {
-  show('status-section');
-  $('status-section').classList.add('is-failed');
-  $('stageText').textContent = title;
-  $('stagePct').textContent = '—';
-  if (detail) {
-    $('stageDetail').textContent = detail;
-    $('stageDetail').classList.remove('hidden');
-  } else {
-    $('stageDetail').classList.add('hidden');
-  }
-  stopJobClock();
-  $('startBtn').disabled = false;
-}
 
-function clearStatusFailure() {
-  $('status-section').classList.remove('is-failed');
-  $('stageDetail').classList.add('hidden');
-  POLL_LOST = false;
-}
 
-/* Связь с прогоном пропала, а сам прогон — нет: он идёт на сервере.
 
-   Раньше три неудачных опроса подряд (3,6 с — меньше, чем перезапуск API при
-   выкатке) останавливали опрос навсегда: на экране «Сервер недоступен», а
-   нарезка тем временем шла и заканчивалась без человека. Истёкшая сессия
-   выглядела так же — «проверьте соединение». Теперь опрос продолжается, и
-   первый удачный ответ возвращает экран к жизни (clearStatusFailure в
-   pollJobOnce). Кнопка «Нарезать» остаётся выключенной: прогон-то идёт. */
-function showPollLost(detail) {
-  POLL_LOST = true;
-  $('status-section').classList.add('is-failed');
-  $('stageText').textContent = tk('err_title');
-  $('stagePct').textContent = '—';
-  $('stageDetail').textContent = detail;
-  $('stageDetail').classList.remove('hidden');
-}
 
-async function cancelCurrentJob() {
-  const jobId = CURRENT_JOB;
-  const epoch = runStore.getSnapshot().epoch;
-  const btn = $('cancelBtn');
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = tk('status_cancelling', 'Останавливаю...');
-  }
-  // Ответ «ok» — отмена принята; исход прогона покажет опрос. 404 — прогона
-  // уже нет, об этом тоже скажет опрос. Остальное — отмена не дошла, и
-  // кнопка возвращается: раньше она оставалась навсегда выключенной на
-  // «Останавливаю…», и остановить прогон было больше нечем.
-  // Отмена адресная: раньше запрос гасил единственную задачу сервера, и
-  // любой вошедший человек мог оборвать чужой прогон. Запрос и его сбой
-  // (запись в консоль) — в shared/api/jobs; прогон «уже нет» (404) — тоже принято.
-  const reply = await cancelJob(jobId);
-  if (jobId !== CURRENT_JOB || epoch !== runStore.getSnapshot().epoch) return;
-  const accepted = reply.kind === 'accepted' || reply.kind === 'gone';
-  if (!accepted && btn) {
-    btn.disabled = false;
-    btn.textContent = tk('btn_cancel', 'Остановить');
-    showBanner(tk('err_cancel_failed', 'Остановить не получилось: сервер не ответил. Попробуйте ещё раз.'));
-  }
-}
 
-/* Стор владеет интервалом, курсором журнала и отбрасывает запоздавшие ответы.
-   Здесь остаётся только реакция старого экрана на уже проверенное событие. */
-function onWatchEvent(event) {
-  const jobId = event.jobId;
-  if (CURRENT_JOB !== jobId) return;
-  if (!$('status-section')) { stopRunWatch(); return; }
-  if (event.kind === 'gone') {
-    runStore.finish(jobId);
-    stopJobClock();
-    setRunNote(null);
-    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-    failStatus(tk('err_title'), tk('err_restarted'));
-    return;
-  }
-  if (event.kind === 'signin') {
-    if (event.first) askToSignIn();
-    showPollLost(tk('err_poll_signin',
-      'Сессия закончилась. Войдите снова — нарезка продолжается на сервере, и экран оживёт сам.'));
-    return;
-  }
-  if (event.kind === 'offline') {
-    showPollLost(tk('err_poll_offline',
-      'Нет связи с сервером. Нарезка продолжается там — переподключаюсь…'));
-    return;
-  }
-  if (POLL_LOST) clearStatusFailure();
-  applyJobState(jobId, event.data);
-}
 
-/* Прогон закончился: опрос и часы встают, метка «следили» снимается — итог
-   уже на экране, и при следующем заходе показывать его снова незачем. */
-function finishRunWatch(jobId) {
-  runStore.finish(jobId);
-  runWatchStop = null;
-  if (jobClock) stopJobClock();
-  const note = $('runNote');
-  if (note && note.dataset.kind !== 'finished') setRunNote(null);
-}
 
-/* Ответ сервера о прогоне — на экран. Отдельно от опроса: тем же путём
-   показывается итог прогона, закончившегося, пока человека не было. */
-function applyJobState(jobId, data) {
-  const p = data.progress || {};
-  if (data.run_id) CURRENT_RUN_ID = data.run_id;
 
-  const lang = localStorage.getItem('ui_lang') || 'ru';
-  // Fallback chain: ru -> en -> selected
-  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
 
-  // Map progress.stage (from Python) to translation keys in i18n.js
-  const stageMap = {
-    'idle': 'status_running',
-    'resolving': 'step_info',
-    'scanning': 'step_scan',
-    'scoring': 'step_score',
-    'refining': 'step_refine',
-    'moments': 'panel_moments',
-    'cutting': 'step_cut',
-    'done': 'step_done',
-    'error': 'err_title',
-    'cancelled': 'status_cancelled'
-  };
-  // Задача ещё в очереди — воркер её не взял и прогресса не публиковал.
-  // Раньше на этом месте стоял прочерк, и вернувшийся человек не понимал,
-  // идёт ли что-нибудь вообще.
-  let translatedStage = data.status === 'queued'
-    ? t(tr, 'status_queued', 'В очереди…')
-    : (tr[stageMap[p.stage]] || p.label || '—');
-  
-  // Try to translate the step label inside cutting
-  if (p.cutting) {
-    if (p.cutting.label && p.cutting.label.startsWith("Клип ")) {
-      p.cutting.label = (tr["js_clip"] || "Clip") + " " + p.cutting.label.substring(5);
-    }
-    if (p.cutting.step) {
-      const stepMap = {
-        "Скачиваю отрезок": "step_dl",
-        "Кодирую видео": "step_encode",
-        "Генерирую название": "step_title",
-        "Распознаю речь": "step_asr",
-        "Готово": "step_done"
-      };
-      if (stepMap[p.cutting.step] && tr[stepMap[p.cutting.step]]) {
-        p.cutting.step = tr[stepMap[p.cutting.step]];
-      }
-    }
-  }
 
-  $('stageText').textContent = translatedStage;
-  setBar(p);
-  renderSteps(p.stage);
-  renderStats(p);
-  // Длина записи — шкала полосы пиков. Приходит она отдельным полем и обычно
-  // раньше самих моментов, поэтому просто держим её актуальной.
-  if (p.vod && p.vod.duration) setVodDuration(p.vod.duration);
-  setSignal(p.signal);
-  renderMoments(p.moments);
-
-  if (Array.isArray(data.log_lines) && data.log_lines.length) {
-    LOG_LINES = LOG_LINES.concat(data.log_lines);
-  }
-  if (typeof data.log_total === 'number') LOG_AT = data.log_total;
-  $('log').textContent = LOG_LINES.join('\n');
-  $('log').scrollTop = $('log').scrollHeight;
-
-  if (data.status === 'cancelled') {
-    finishRunWatch(jobId);
-    // Отмена списала прочитанную часть записи — остаток под кнопкой другой.
-    refreshQuota();
-    $('startBtn').disabled = false;
-    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-    failStatus(tk('status_cancelled', 'Отменено'), tk('msg_cancelled', 'Задача отменена'));
-    // Клипы, успевшие нарезаться до отмены, остаются — и ими можно управлять.
-    settleRun(data);
-    return;
-  }
-
-  // Клипы показываются по мере готовности, а не после всей нарезки: сервер
-  // публикует каждый сразу, как он дописан на диск (см. on_clip в app.py).
-  // Перерисовка всего списка дешева — их единицы.
-  if (data.clips && data.clips.length && (data.status === 'running' || data.status === 'publishing')) {
-    if (data.clips.length !== RENDERED_CLIPS) {
-      RENDERED_CLIPS = data.clips.length;
-      renderClips(data.clips, true);
-    }
-  }
-
-  if (data.status === 'done' || data.status === 'error') {
-    finishRunWatch(jobId);
-    // Готово — минуты списаны; ошибка — вернулись. Остаток пересчитан сервером.
-    refreshQuota();
-    $('startBtn').disabled = false;
-    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-    settleRun(data);
-
-    if (data.status === 'error') {
-      const explanation = data.error_code === 'queue_lost'
-        ? tk('err_queue_lost') : (data.error || tk('err_unknown'));
-      failStatus(tk('err_title'), tk('err_failed') + explanation);
-      return;
-    }
-    renderPlot(data.plot_url);
-
-    if (!data.clips.length) {
-      show('clips-section');
-      clearVerdict();
-      $('clipsList').innerHTML = '<p class="muted">' + tk('msg_no_moments') + '</p>';
-      return;
-    }
-    renderClips(data.clips);
-
-    // Часть моментов не нарезалась (src/pipeline.py ставит partial): без
-    // плашки человек видел три клипа вместо пяти и не знал почему.
-    if (data.run_status === 'partial') {
-      showBanner(tk('msg_partial',
-        'Часть клипов не нарезалась: кусок записи не скачался или не обработался. Подробности — в журнале прогона.'));
-    } else if (LAST_BURN && data.clips.every(c => !c.subtitle_lines)) {
-      // Пайплайн не падает, если распознавание ничего не дало — клипы просто
-      // выходят без текста. Раньше это было видно только в журнале.
-      showBanner(tk('msg_no_subs'));
-    }
-  }
-}
-
-// Переключение интерфейса Платформы
-if (LEGACY_FORM) document.querySelectorAll('input[name="platform"]').forEach(radio => {
-  radio.addEventListener('change', function() {
-    // Первый выбор платформы открывает всю остальную форму — до этого она
-    // намеренно спрятана (см. #studio.no-platform), потому что половина
-    // контролов имеет смысл только для одной из двух платформ.
-    $('studio').classList.remove('no-platform');
-    $('runActions').classList.remove('hidden');
-
-    // Режимы у площадок разные: «Подряд» есть только у YouTube, «Готовый
-    // клип» — только у Twitch. Отмеченный режим, которого у новой площадки
-    // нет, сбрасывается на «Пики», иначе ни одна видимая карточка не горела
-    // бы, а таймлайн «Подряд» остался бы на экране.
-    const mode = radioValue('mode');
-    if ((this.value !== 'youtube' && mode === 'sequential')
-        || (this.value !== 'twitch' && mode === 'clip')) {
-      setRadio('mode', 'highlights');
-      const highlights = document.querySelector('input[name="mode"][value="highlights"]');
-      if (highlights) highlights.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-
-    if (this.value === 'youtube') maybeFetchYoutubeInfo();
-    else seqPausePlayer();
-
-    syncMethod();   // на YouTube реранкер всегда off — пул и лор считаем заново
-
-    // Первый экран рассказывает про тот же источник, что выбран в форме:
-    // рубильник, hero-график и демо нарезки читают body[data-src].
-    setPageSource(this.value, false);
-
-    // Последней: она же заново применяет словарь ко всем подписям выше.
-    syncSourceForm();
-  });
-});
-
-/* Форма под выбранные площадку и режим: какие карточки видны, что написано у
-   поля ссылки и на кнопке. Зовут её и смена площадки, и смена режима. */
-function syncSourceForm() {
-  const platform = radioValue('platform');
-  if (!platform) return;
-  const parts = visibleParts({ platform, mode: radioValue('mode') });
-  const isYoutube = parts.sequential;
-  const clip = !parts.clipLength;
-  const scan = parts.where;
-  const lblUrl = document.querySelector('label[for="url"]');
-  const inputUrl = $('url');
-  const hintUrl = document.querySelector('.urlbox .hint');
-  const urlCue = $('urlCue') || document.querySelector('.urlbox__cue span');
-
-  // Режимы есть у YouTube и Twitch; у Kick выбирать не из чего.
-  $('modeContainer').style.display = parts.mode ? 'block' : 'none';
-  $('optModeSeq').classList.toggle('hidden', !parts.sequential);
-  $('optModeClip').classList.toggle('hidden', !parts.clip);
-
-  // Пропуск начала и конца и метод отбора — про скан чата. У готового клипа
-  // нет и числа роликов с длиной: ролик один, и длину задал автор клипа.
-  $('whereCard').classList.toggle('hidden', !scan);
-  $('methodCard').classList.toggle('hidden', !scan);
-  $('whatCard').classList.toggle('is-full', !scan);
-  ['whatTitle', 'topRow', 'lenRow'].forEach(id => $(id).classList.toggle('hidden', clip));
-
-  // «Точность нарезки» (второй, уточняющий проход анализа чата) без скана
-  // чата ни на что не влияет: на YouTube нет чата (get_heatmap_moments и
-  // get_sequential_moments параметр refine не берут, см. src/pipeline.py), у
-  // готового клипа нет поиска. Держать карточку на экране означало бы дать
-  // выбор, который никак не отражается на результате.
-  if (!scan) {
-    $('qualityGroup').classList.add('hidden');
-  } else if (radioValue('resolution')) {
-    // Площадку или режим переключили туда-обратно, а качество видео уже
-    // выбрано — возвращаем группу, а не заставляем нажимать по новой.
-    $('qualityGroup').classList.remove('hidden');
-  }
-
-  $('startBtn').setAttribute('data-i18n', isYoutube ? 'btn_start_youtube' :
-    clip ? 'btn_start_clip' : platform === 'kick' ? 'hero_btn_run_kick' : 'btn_start');
-  $('optRawHint').setAttribute('data-i18n', isYoutube ? 'opt_raw_h_youtube' : 'opt_raw_h');
-  $('stepScan').setAttribute('data-i18n', isYoutube ? 'step_scan_youtube'
-    : clip ? 'step_scan_clip' : 'step_scan');
-  const creditHint = $('sourceCreditHint');
-  if (creditHint) {
-    creditHint.setAttribute('data-i18n', isYoutube ? 'tgl_credit_h_youtube' : platform === 'kick' ? 'tgl_credit_h_kick' : 'tgl_credit_h');
-  }
-  updateResHint();
-
-  const url = isYoutube
-    ? { label: 'lbl_url_youtube', hint: 'hint_url_youtube', cue: 'plc_url_youtube',
-        example: 'https://www.youtube.com/watch?v=...' }
-    : platform === 'kick'
-      ? { label: 'lbl_url', hint: 'hint_url_kick', cue: 'plc_url_kick',
-          example: 'https://kick.com/channel/videos/…',
-          placeholder: 'https://kick.com/channel/videos/00000000-0000-0000-0000-000000000000' }
-      : clip
-        ? { label: 'lbl_url_clip', hint: 'hint_url_clip', cue: 'plc_url_clip',
-            example: 'https://www.twitch.tv/channel/clip/...' }
-        : { label: 'lbl_url', hint: 'hint_url', cue: 'plc_url',
-            example: 'https://www.twitch.tv/videos/...' };
-  lblUrl.setAttribute('data-i18n', url.label);
-  inputUrl.placeholder = url.placeholder || url.example;
-  hintUrl.setAttribute('data-i18n', url.hint);
-  if (urlCue) {
-    urlCue.setAttribute('data-i18n', url.cue);
-    urlCue.textContent = url.example;
-  }
-
-  const curLang = localStorage.getItem('ui_lang') || 'ru';
-  if (typeof setLanguage === 'function') {
-    setLanguage(curLang);
-  }
-}
-
-if (LEGACY_FORM) document.querySelectorAll('input[name="mode"]').forEach(radio => {
-  radio.addEventListener('change', () => { if (radio.checked) syncSourceForm(); });
-});
-
-/* ================= РУБИЛЬНИК ИСТОЧНИКА =================
-   Один переключатель на всю страницу. Он не «фильтрует контент», а
-   выбирает, про какой сигнал сейчас идёт речь: на Twitch момент даёт
-   всплеск чата, на YouTube — пик перемоток. Меняются подписи, форма
-   дорожки на сцене и чип-доказательство под ней.
-
-   syncForm=true только для клика по рубильнику: тогда форма запуска
-   ниже уже открыта на нужной платформе и шаг не приходится повторять.
-   Обратный вызов из формы приходит с syncForm=false, иначе события
-   ходили бы по кругу. */
-function setPageSource(src, syncForm) {
-  // The PlatformProvider owns page source state. Keep this local wrapper only
-  // for legacy call sites until the remaining platform UI migrates to React.
-  if (typeof window.setPageSource === 'function' && window.setPageSource !== setPageSource) {
-    window.setPageSource(src, syncForm);
-  }
-}
 
 // Hero's React click handler owns the lever; legacy listens only to platform radios.
 
@@ -7636,13 +5656,6 @@ function setPageSource(src, syncForm) {
    гонять таймер ради невидимой декорации незачем. */
 // initHeroDeco and initHeroStage have been replaced by native React components: HeroDeco and HeroStage
 
-  // Остаток и потолки тарифа в форме (этап 5). Без аккаунта — ничего не
-  // меняет: /api/account/quota отвечает отказом, и форма остаётся прежней.
-  if (LEGACY_FORM) initQuotaForm();
-  // Перезашли посреди прогона — тот же экран прогона, а не чистая форма
-  // (план 2026-10-07). После initQuotaForm: остаток тарифа под кнопкой
-  // нужен и здесь.
-  if (LEGACY_FORM) resumeRun();
 
   /* Человек вышел или вошёл другой. На общем компьютере экран прогона
      прежнего человека — его клипы с подписанными ссылками — оставался на
@@ -7650,25 +5663,7 @@ function setPageSource(src, syncForm) {
      а у вошедшего ищется его собственный идущий прогон. Тот же человек после
      истёкшей сессии — не смена: опрос просто продолжается. */
   if (runAccountHandler) window.removeEventListener('peakclip:account', runAccountHandler);
-  runAccountHandler = LEGACY_FORM ? (event) => {
-    if (!LEGACY_FORM || !$('status-section')) return;
-    const account = event && event.detail ? event.detail.account : null;
-    const owner = ownerTag(account);
-    runStore.setOwner(account, true);
-    if (!CURRENT_JOB || owner === watchOwner) return;
-    stopRunWatch();
-    stopExtensionWatch();
-    if (jobClock) stopJobClock();
-    runStore.announce(CURRENT_JOB, false);
-    resetRunView({});
-    hide('status-section');
-    $('startBtn').disabled = false;
-    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-    CURRENT_JOB = null;
-    CURRENT_RUN_ID = null;
-    watchOwner = owner;
-    if (owner) resumeRun();
-  } : null;
+  runAccountHandler = null;
   if (runAccountHandler) window.addEventListener('peakclip:account', runAccountHandler);
 
   if (deleteAccountHandler) window.removeEventListener('peakclip:account', deleteAccountHandler);
@@ -7754,17 +5749,6 @@ function setPageSource(src, syncForm) {
   }
 
   if (typeof window !== 'undefined') {
-    if (LEGACY_FORM) {
-      window.startJob = startJob;
-      window.cancelCurrentJob = cancelCurrentJob;
-      window.applyPreset = applyPreset;
-      window.renderStudio = renderStudio;
-    } else {
-      delete window.startJob;
-      delete window.cancelCurrentJob;
-      delete window.applyPreset;
-      delete window.renderStudio;
-    }
     window.applyBurnResult = applyBurnResult;
     window.applyFramingResult = applyFramingResult;
     window.recoverClipUrl = recoverClipUrl;

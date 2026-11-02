@@ -41,7 +41,7 @@ export default function RunForm() {
   useEffect(() => {
     // The clip/editor island is needed only once a run exists. The results
     // port keeps resets and snapshots until this module registers its owner.
-    if (hasJob) void editor.start({ runForm: 'react' })
+    if (hasJob) void editor.start()
   }, [hasJob, editor])
   const onChange = useCallback((patch: Partial<RunFormState>) => {
     if (patch.url !== undefined || patch.platform !== undefined) setYoutubeDuration(null)
