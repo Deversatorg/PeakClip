@@ -7799,7 +7799,12 @@ function setPageSource(src, syncForm) {
   document.addEventListener('click', downloadClickHandler);
 
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
-  return { openRunForEditing };
+  // Страница ушла (editorHost.dispose): летящее открытие больше не её — ни
+  // окна на чужой странице, ни вшивания с «Вшить и скачать» (M03, порция 5.2).
+  // Слушатели и регистрации пока снимает следующий initLegacy (порция 5.7).
+  function dispose() { editTicket += 1; }
+
+  return { openRunForEditing, dispose };
 }
 
 /* Протухшая ссылка у открытой вкладки.

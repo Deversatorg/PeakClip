@@ -10,6 +10,7 @@ import SourceCard from './SourceCard'
 import { usePlatform } from './usePlatform'
 import { useRunController } from './useRunController'
 import { useRetryRestore } from './useRetryRestore'
+import { useEditorHost } from '../clip-editor/editorHost'
 import RunActions from './RunActions'
 import { StatusPanel } from './StatusPanel'
 import { PeaksIsland } from './PeaksIsland'
@@ -36,16 +37,12 @@ export default function RunForm() {
   }, [setPlatform])
   const retryNote = useRetryRestore(controller.run.epoch, () => stateRef.current, devMode, applyRetry)
   const hasJob = Boolean(controller.run.jobId)
+  const editor = useEditorHost()
   useEffect(() => {
-    if (!hasJob) return
-    let mounted = true
     // The clip/editor island is needed only once a run exists. The results
     // port keeps resets and snapshots until this module registers its owner.
-    void import('../../legacy').then(({ initLegacy }) => {
-      if (mounted) initLegacy({ runForm: 'react' })
-    }).catch(error => console.warn('Clip editor init:', error))
-    return () => { mounted = false }
-  }, [hasJob])
+    if (hasJob) void editor.start({ runForm: 'react' })
+  }, [hasJob, editor])
   const onChange = useCallback((patch: Partial<RunFormState>) => {
     if (patch.url !== undefined || patch.platform !== undefined) setYoutubeDuration(null)
     setState(previous => {

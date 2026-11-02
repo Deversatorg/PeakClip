@@ -1,0 +1,73 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { createEditorHost, type LegacyEditor, type LegacyModule } from './editorHost'
+
+afterEach(() => vi.restoreAllMocks())
+
+function legacy() {
+  const editor = { openRunForEditing: vi.fn(async () => {}), dispose: vi.fn() } satisfies LegacyEditor
+  const module = { initLegacy: vi.fn(() => editor) } satisfies LegacyModule
+  let release!: (value: LegacyModule) => void
+  const pending = new Promise<LegacyModule>(resolve => { release = resolve })
+  const load = vi.fn(() => pending)
+  return { editor, module, load, release: () => release(module) }
+}
+
+it('one editor per page: start and open share one initLegacy', async () => {
+  const l = legacy()
+  const host = createEditorHost(l.load)
+  const started = host.start({ runForm: 'react' })
+  const opened = host.open('run-a', 'c1', 'edit')
+  l.release()
+  expect(await started).toBe(true)
+  await opened
+  expect(l.load).toHaveBeenCalledOnce()
+  expect(l.module.initLegacy).toHaveBeenCalledOnce()
+  expect(l.module.initLegacy).toHaveBeenCalledWith({ runForm: 'react' })
+  expect(l.editor.openRunForEditing).toHaveBeenCalledWith('run-a', 'c1', 'edit')
+})
+
+it('while the module loads, the last click wins', async () => {
+  const l = legacy()
+  const host = createEditorHost(l.load)
+  const first = host.open('run-a', 'c1')
+  const second = host.open('run-b', 'c2', 'burn')
+  l.release()
+  await Promise.all([first, second])
+  expect(l.editor.openRunForEditing).toHaveBeenCalledOnce()
+  expect(l.editor.openRunForEditing).toHaveBeenCalledWith('run-b', 'c2', 'burn')
+})
+
+it('leaving the page before the module arrives starts nothing', async () => {
+  const l = legacy()
+  const host = createEditorHost(l.load)
+  const opened = host.open('run-a', 'c1', 'burn')
+  host.dispose()
+  l.release()
+  await opened
+  expect(l.module.initLegacy).not.toHaveBeenCalled()
+  expect(await host.start()).toBe(false)
+})
+
+it('leaving the page hands the pending open back to the editor to drop', async () => {
+  const l = legacy()
+  const host = createEditorHost(l.load)
+  l.release()
+  await host.open('run-a', 'c1')
+  host.dispose()
+  expect(l.editor.dispose).toHaveBeenCalledOnce()
+  await host.open('run-b', 'c2')
+  expect(l.editor.openRunForEditing).toHaveBeenCalledOnce()
+})
+
+it('a failed load is retried by the next action', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const l = legacy()
+  const load = vi.fn<() => Promise<LegacyModule>>()
+    .mockRejectedValueOnce(new Error('chunk'))
+    .mockResolvedValue(l.module)
+  const host = createEditorHost(load)
+  expect(await host.start()).toBe(false)
+  await host.open('run-a', 'c1')
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(l.editor.openRunForEditing).toHaveBeenCalledWith('run-a', 'c1', null)
+})
