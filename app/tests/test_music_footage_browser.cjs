@@ -2,7 +2,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { playwrightModule, startSite, fixture, mockHome, homeReady } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
+// Каждый сценарий запускает прогон с одним видом: 720p, без вертикали.
+const LOOKS = [['resolution', '720p'], ['vertical', 'off']];
 
 // Baseline for step 6 (music and footage) before the lane and footage
 // orchestration leave legacy.js: what the card sends to the burn request.
@@ -37,17 +39,8 @@ async function openClip(t, jobId, reply, handlers, setup) {
   });
   await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO }));
   if (setup) await setup(page);
-  await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-  await homeReady(page, state);
-  await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-  await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-  await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-  for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-    await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-  }
-  await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-  await page.locator('#startBtn').click();
-  await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 15_000 });
+  await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+  await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 15_000 });
   await page.locator('#clipDeck .cliptile').first().click();
   await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
   const card = page.locator('#clipStage .clip:not([hidden])');

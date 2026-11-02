@@ -125,4 +125,33 @@ async function homeReady(page, state) {
   }
 }
 
-module.exports = { FRONTEND, playwrightModule, startSite, fixture, mockHome, homeReady };
+/* Форма по умолчанию — React (порция 4 слияния). Сценарии результатов и
+   редактора запускают прогон через неё (этап 5, порция 5.1); homeReady выше
+   остаётся только у сценариев самой старой формы и уйдёт вместе с ней. */
+async function formReady(page, state) {
+  await page.locator('#react-run-shell').waitFor({ timeout: 10_000 });
+  const required = ['/api/health', '/api/auth/me', '/api/account/quota', '/api/jobs/active'];
+  const deadline = Date.now() + 10_000;
+  while (!required.every(path => state.seen.some(r => r.path === path))) {
+    if (Date.now() >= deadline) throw new Error(`Home requests incomplete: ${JSON.stringify(state.seen)}; ${state.errors}`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
+const pickLabel = (page, name, value) =>
+  page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).first().click();
+
+/* Открыть главную, заполнить форму и нажать «Запустить».
+   looks — пары [name, value] радиокнопок вида (качество, вертикаль). */
+async function startRun(page, base, state, { platform = 'twitch', mode = 'clip', url, looks = [], query = '' } = {}) {
+  await page.goto(`${base}/${query}`, { waitUntil: 'domcontentloaded' });
+  await formReady(page, state);
+  await pickLabel(page, 'platform', platform);
+  if (mode) await pickLabel(page, 'mode', mode);
+  await page.locator('#url').fill(url);
+  for (const [name, value] of looks) await pickLabel(page, name, value);
+  await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+  await page.locator('#startBtn').click();
+}
+
+module.exports = { FRONTEND, playwrightModule, startSite, fixture, mockHome, homeReady, formReady, startRun };
