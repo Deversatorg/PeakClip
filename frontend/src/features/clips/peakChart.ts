@@ -141,3 +141,29 @@ export function clipWindows(list: Moment[], total: number): string {
   }).join('')
   return `<defs><clipPath id="peakClipWin">${rects}</clipPath></defs>`
 }
+
+/* Раскладка номеров по рядам. Два момента в минуте друг от друга на
+   четырёхчасовой записи — это семь пикселей, и номера легли бы друг на друга.
+   Тогда соседний номер поднимается рядом выше, а ножка удлиняется до своей
+   точки. Рядов до трёх: двух не хватает на телефоне, где восемь моментов
+   делят 290 пикселей. Считается в пикселях — заново при каждой смене ширины. */
+export const PIN_GAP = 24      // ширина номера с зазором, px
+export const PIN_LANES = 3
+
+/** Ряд для каждого номера (в порядке входа) и сколько рядов занято. */
+export function pinLanes(xs: number[], gap = PIN_GAP, maxLanes = PIN_LANES): { lanes: number[]; count: number } {
+  const order = xs.map((x, i) => ({ x, i })).sort((a, b) => a.x - b.x)
+  const last = new Array<number>(maxLanes).fill(-Infinity)
+  const lanes = new Array<number>(xs.length).fill(0)
+  let count = 1
+  for (const pin of order) {
+    let lane = last.findIndex(x => pin.x - x >= gap)
+    // Не влез ни в один ряд (очень плотная запись на узком экране): кладём
+    // туда, где сосед дальше. Кольцо цветом подложки разведёт два номера.
+    if (lane < 0) lane = last.indexOf(Math.min(...last))
+    last[lane] = pin.x
+    lanes[pin.i] = lane
+    count = Math.max(count, lane + 1)
+  }
+  return { lanes, count }
+}

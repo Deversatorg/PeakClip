@@ -1,7 +1,9 @@
 /* Этап 5, порция 5.4а: вычисления графика пиков (features/clips/peakChart).
 
-   Что сверяется: девять функций, которые legacy.js теперь импортирует под
-   прежними именами. Старая сторона — те же функции в legacy.js на 26ba72a
+   Что сверяется: девять функций графика и clock (подпись времени, порция 5.4б,
+   shared/format/clock.ts). С 5.4б legacy.js графика не рисует и импортирует
+   только momentSeconds, toSeconds и clock; остальные стенд берёт из модуля
+   напрямую. Старая сторона — те же функции в legacy.js на 26ba72a
    (конец 5.3), с их константами CHART_TOP, CHART_BASE, CLIP_MIN.
 
    Входы: таймкоды числом, строкой «ч:мм:сс», «мм:сс», с мусором, пустые,
@@ -36,9 +38,9 @@ const curve = r => r.pick([null, undefined, [], [0.5],
 
 export default {
   id: 12, title: 'вычисления графика пиков (features/clips/peakChart)', base: '26ba72a',
-  modules: ['features/clips/peakChart.ts'],
+  modules: ['features/clips/peakChart.ts', 'shared/format/clock.ts'],
   functions: ['toSeconds', 'momentSeconds', 'momentLevels', 'chartY', 'chartPaths', 'chartMedian', 'chartGrid',
-    'momentWindow', 'clipWindows'],
+    'momentWindow', 'clipWindows', 'clock'],
   oldConsts: ['CHART_TOP', 'CHART_BASE', 'CLIP_MIN'],
   cases: {
     toSeconds(r) { return { args: [scalars(r)] } },
@@ -50,6 +52,7 @@ export default {
     chartGrid(r) { return { args: [r.pick([0, -1, 0.2, 0.5, 1, 1.5, NaN, null, undefined])] } },
     momentWindow(r) { return { args: [moment(r), total(r)] } },
     clipWindows(r) { return { args: [moments(r), total(r)] } },
+    clock(r) { return { args: [r.pick([scalars(r), 0, 59.6, 3600, 3661.4, 86399, -30, '1:02:03', '0:30'])] } },
   },
   mutations: [
     { id: 'peak-level-floor', file: 'features/clips/peakChart.ts',
@@ -60,6 +63,8 @@ export default {
       from: '(sorted[mid - 1]! + sorted[mid]!) / 2', to: 'sorted[mid]!' },
     { id: 'peak-timecode-base', file: 'features/clips/peakChart.ts',
       from: 'parts.reduce((acc, n) => acc * 60 + n, 0)', to: 'parts.reduce((acc, n) => acc * 100 + n, 0)' },
+    { id: 'clock-hours-padding', file: 'shared/format/clock.ts',
+      from: "const mm = h ? String(m).padStart(2, '0') : String(m)", to: 'const mm = String(m)' },
     { id: 'peak-window-clamp', file: 'features/clips/peakChart.ts',
       from: 'x: Math.max(0, Math.min(1000 - w, centre - w / 2))', to: 'x: Math.max(0, centre - w / 2)' },
   ],

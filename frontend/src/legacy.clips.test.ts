@@ -174,7 +174,6 @@ beforeEach(() => {
       'requestClipDelete',
       'commitClipDelete',
       'undoClipDelete',
-      'esc',
       'extendAllowed',
       'replaceAllowed',
       'openOps',

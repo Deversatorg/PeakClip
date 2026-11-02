@@ -140,9 +140,12 @@ test('peak chart: curve, pins, readout, steps, hover, cursor, open clip, languag
 
     // Смена языка перерисовывает подписи графика, выбор остаётся.
     await page.evaluate(() => window.setLanguage('en'));
+    // Старый график перерисовывался внутри setLanguage, React — следующим тактом.
+    await page.waitForFunction(() => document.querySelector('#momentsTitle')?.textContent !== 'Активность чата по ходу записи',
+      null, { timeout: 3000 }).catch(() => {});
     const english = await snapshot(page);
     check('english', { title: english.title, readout: english.readout, axis: english.axis });
-    if (process.env.DUMP_PEAKS) console.log('RECORDED ' + JSON.stringify(recorded));
+    if (process.env.DUMP_PEAKS) console.log('RECORDED ' + JSON.stringify(recorded) + ' ERRORS ' + JSON.stringify(state.errors));
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {

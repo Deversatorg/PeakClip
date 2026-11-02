@@ -266,7 +266,9 @@ export default {
     const cur = tools.cur
     // Настоящие t, esc и isNativeVertical из legacy.js этой стороны, но с записью вызовов.
     const rawT = tools.realFunction('t')
-    const rawEsc = tools.realFunction('esc')
+    // esc нужен только старой стороне: в новой legacy.js его нет с 5.4б
+    // (номера графика рисует React), а заготовки и раньше шли без него.
+    const rawEsc = tools.kind === 'old' ? tools.realFunction('esc') : (/** @type {unknown} */ s) => String(s)
     const rawNative = tools.realFunction('isNativeVertical')
     /** @type {Record<string, any>} */
     const sandbox = {

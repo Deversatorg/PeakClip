@@ -34,10 +34,10 @@ import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { createExportActions } from './features/clip-editor/exportActions';
 import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
-// График пиков: вычисления вынесены (этап 5, порция 5.4а), имена прежние.
-import {
-  chartGrid, chartMedian, chartPaths, chartY, clipWindows, momentLevels, momentSeconds, momentWindow, toSeconds,
-} from './features/clips/peakChart';
+// График пиков рисует React (PeaksIsland, порция 5.4б); здесь — сверка момента с карточкой.
+import { momentSeconds, toSeconds } from './features/clips/peakChart';
+import { peakChartStore } from './features/clips/peakChartStore';
+import { clock } from './shared/format/clock';
 import { momentRows } from './features/clips/moments';
 import { fetchMoments } from './shared/api/moments';
 import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
@@ -192,7 +192,6 @@ let clipClickHandlers = null; // обработчики клика по карт
 let downloadClickHandler = null; // «Скачать»: один на документ, сколько бы раз ни звали initLegacy
 let clipInputHandlers = null;
 let clipChangeHandlers = null;
-let railHoverHandlers = null;
 let clipTimeupdateHandler = null;
 let clipPauseHandler = null;
 let devModeHandler = null;    // слушатель peakclip:devmode из шапки, см. setDevMode
@@ -317,10 +316,6 @@ function showBanner(text) {
 
 
 
-function radioValue(name) {
-  const el = document.querySelector(`input[name="${name}"]:checked`);
-  return el ? el.value : '';
-}
 
 
 
@@ -486,11 +481,8 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   LAST_VERTICAL = vertical || 'off';
   CURRENT_JOB = null;
   CURRENT_RUN_ID = null;
-  _lastMoments = null;
-  _pinnedMoment = null;
-  _signal = null;
-  _momentsKey = '';
-  _peaksSource = platform || '';
+  // График пиков рисует React (порция 5.4б): новый прогон — пустой график.
+  peakChartStore.reset(platform || '');
   // Новый прогон — новые клипы: окно предыдущего закрывается до того, как из
   // него вынут карточку, иначе оно осталось бы висеть пустым.
   discardJobCards();
@@ -499,14 +491,6 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   if ($('plot-section')) hide('plot-section');
   // Скрытый график — всё ещё картинка прошлого прогона (и прошлого аккаунта).
   if ($('plotImg')) $('plotImg').removeAttribute('src');
-  if ($('tabPeaks')) hide('tabPeaks');
-  if ($('panePeaks')) hide('panePeaks');
-  ['momentsTrack', 'momentsAxis', 'momentsPlot'].forEach(id => {
-    const node = $(id);
-    if (node) node.innerHTML = '';
-  });
-  if ($('momentsCount')) $('momentsCount').textContent = '';
-  if ($('momentsReadout')) $('momentsReadout').textContent = '';
   clearVerdict();
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
@@ -588,377 +572,16 @@ function setRunNote(kind, startedAt) {
   note.classList.remove('hidden');
 }
 
-
-
-
-
-
-let _lastMoments = null;
-let _vodDuration = 0;
-let _signal = null;
-let _momentsKey = '';
-/* Источник кривой запоминается при запуске: у Twitch это активность чата, у
-   YouTube — карта повторов. Переключатель платформы в форме человек может
-   тронуть посреди прогона, и заголовок графика не должен меняться вместе с ним. */
-let _peaksSource = '';
-
-/* Кривая активности приходит одним объектом {duration, values} и меняется раз
-   за прогон, поэтому сравнение по длине и первому значению здесь достаточно,
-   а перерисовка на каждый опрос прогресса — нет. */
-function setSignal(signal) {
-  const same = (!signal && !_signal) || (signal && _signal
-    && signal.values.length === _signal.values.length
-    && signal.duration === _signal.duration
-    && signal.values[0] === _signal.values[0]);
-  if (same) return;
-  _signal = signal && signal.values && signal.values.length >= 2 ? signal : null;
-  if (_lastMoments) renderMoments(_lastMoments);
-}
-let _pinnedMoment = null;
-
-function setVodDuration(seconds) {
-  const value = Number(seconds) || 0;
-  if (value === _vodDuration) return;
-  _vodDuration = value;
-  if (_lastMoments) renderMoments(_lastMoments);
-}
-
-
-
-
-function momentReadout(m, tr) {
-  const bits = [`#${m.index}`, m.time];
-  if (m.span) bits.push(`${m.span} ${t(tr, 'js_sec', 'с')}`);
-  if (m.mode === 'sequential') {
-    bits.push(t(tr, 'hype_sequential', 'По порядку'));
-  } else {
-    // Процентиль и число отреагировавших различают моменты куда лучше, чем z:
-    // они не упираются в потолок и меряют разные вещи (место в записи и
-    // сколько живых людей откликнулось).
-    if (typeof m.percentile === 'number') {
-      bits.push(`${t(tr, 'js_stronger_than', 'сильнее')} ${Math.round(m.percentile * 100)}% ${t(tr, 'js_of_record', 'записи')}`);
-    }
-    if (typeof m.reactors === 'number' && m.reactors > 0) {
-      bits.push(`${Math.round(m.reactors)} ${t(tr, 'js_reactors', 'в реакции')}`);
-    }
-  }
-  // Без экранирования: строка уходит и в textContent (там экранирование
-  // показало бы «&amp;»), и в aria-label — но там экранируется целиком.
-  if (m.chapter_title) bits.push(m.chapter_title);
-  return bits.join(' · ');
-}
-
-/* Значение сигнала в момент времени — по нему точка пика садится на кривую. */
-function signalAt(seconds, total) {
-  const values = _signal && _signal.values;
-  if (!values || !values.length || !(total > 0)) return null;
-  const i = Math.round((seconds / total) * (values.length - 1));
-  return values[Math.max(0, Math.min(values.length - 1, i))];
-}
-
-/* Длина записи, в шкале которой нарисован график. Её же берут перекрестие и
-   подсветка выбранного момента: шкала у всех слоёв обязана быть одна. */
-let _chartTotal = 0;
-/* Момент, который сейчас показан в строке подробностей: выбранный или тот,
-   на который наведён указатель. */
-let _shownMoment = null;
-
-function selectedMoment() {
-  return _pinnedMoment != null && _lastMoments && _lastMoments[_pinnedMoment] ? _pinnedMoment : 0;
-}
-
-/* Шапка графика говорит, что за кривая перед человеком. У Twitch это
-   активность чата, у YouTube — карта повторов, у старых прогонов и
-   хронологического режима кривой нет вовсе, и тогда высота отметки — это
-   относительная сила момента. Одинаковая подпись на всё врала бы в двух
-   случаях из трёх. */
-function renderChartHead(source, hasCurve, tr) {
-  const replays = source === 'youtube';
-  const kind = !hasCurve ? 'plain' : (replays ? 'replays' : 'chat');
-  const titles = {
-    chat: ['peaks_title_chat', 'Активность чата по ходу записи'],
-    replays: ['peaks_title_replays', 'Повторные просмотры по ходу записи'],
-    plain: ['peaks_title_plain', 'Найденные моменты'],
-  };
-  const ledes = {
-    chat: ['peaks_lede_chat', 'Чем выше кривая, тем сильнее чат реагировал на происходящее.'],
-    replays: ['peaks_lede_replays', 'Чем выше кривая, тем чаще зрители пересматривали это место.'],
-    plain: ['peaks_lede_plain', 'Чем выше отметка, тем сильнее момент среди найденных.'],
-  };
-  const title = $('momentsTitle');
-  const lede = $('momentsLede');
-  const keyCurve = $('momentsKeyCurve');
-  if (title) title.textContent = t(tr, titles[kind][0], titles[kind][1]);
-  if (lede) {
-    lede.textContent = `${t(tr, ledes[kind][0], ledes[kind][1])} ${t(tr, 'peaks_lede_pins',
-      'Номерами отмечены моменты, из которых сделаны клипы, по убыванию силы. Нажмите на номер, чтобы открыть клип.')}`;
-  }
-  if (keyCurve) {
-    keyCurve.textContent = replays
-      ? t(tr, 'peaks_key_replays', 'Повторы')
-      : t(tr, 'peaks_key_chat', 'Активность чата');
-  }
-}
-
-/* Отметка момента — одна кнопка во всю высоту от номера до точки на кривой.
-   Цель нажатия поэтому крупная: попасть можно и по номеру, и по самому пику.
-   Номер — место в рейтинге, тот же, что у карточки клипа ниже. */
-function pinMarkup(m, i, total, value, tr) {
-  const at = momentSeconds(m);
-  const f = Math.min(1, Math.max(0, at / total));
-  const label = `${t(tr, 'js_rank', 'Место')} ${m.index}, ${m.time}. ${momentReadout(m, tr)}`;
-  return `<button type="button" class="peakpin${m.index === 1 ? ' peakpin--top' : ''}"
-      style="--at:${(f * 100).toFixed(3)}%; --f:${f.toFixed(4)}; --yf:${(chartY(value) / 100).toFixed(4)}"
-      data-moment="${i}" data-f="${f.toFixed(4)}" aria-label="${esc(label)}"><span
-      class="peakpin__badge" aria-hidden="true">${esc(m.index)}</span><i
-      class="peakpin__stem" aria-hidden="true"></i><i class="peakpin__dot" aria-hidden="true"></i></button>`;
-}
-
-/* Раскладка номеров по рядам. Два момента в минуте друг от друга на
-   четырёхчасовой записи — это семь пикселей, и номера легли бы друг на друга.
-   Тогда соседний номер поднимается рядом выше, а ножка удлиняется до своей
-   точки. Рядов до трёх: двух не хватает на телефоне, где восемь моментов
-   делят 290 пикселей. Считается в пикселях, поэтому заново — при каждой смене
-   ширины (watchPins); у закрытой полки ширины нет, и раскладка ждёт её
-   открытия. */
-const PIN_GAP = 24;      // ширина номера с зазором, px
-const PIN_LANES = 3;
-
-let _pinsWidth = 0;
-
-function layoutPins() {
-  const track = $('momentsTrack');
-  const frame = $('momentsFrame');
-  if (!track || !frame) return;
-  const width = track.clientWidth;
-  if (!width) return;
-  _pinsWidth = width;
-  const pins = Array.from(track.querySelectorAll('.peakpin'))
-    .map(el => ({ el, x: Number(el.dataset.f) * width }))
-    .sort((a, b) => a.x - b.x);
-  const last = new Array(PIN_LANES).fill(-Infinity);
-  let lanes = 1;
-  pins.forEach(pin => {
-    let lane = last.findIndex(x => pin.x - x >= PIN_GAP);
-    // Не влез ни в один ряд (очень плотная запись на узком экране): кладём
-    // туда, где сосед дальше. Кольцо цветом подложки разведёт два номера.
-    if (lane < 0) lane = last.indexOf(Math.min(...last));
-    last[lane] = pin.x;
-    lanes = Math.max(lanes, lane + 1);
-    pin.el.style.setProperty('--lane', lane);
-  });
-  frame.style.setProperty('--lanes', lanes);
-}
-
-let _pinsObserver = null;
-let _pinsObserved = null;
-
-function watchPins(track) {
-  if (typeof ResizeObserver === 'undefined' || _pinsObserved === track) return;
-  if (_pinsObserver) _pinsObserver.disconnect();
-  _pinsObserver = new ResizeObserver(entries => {
-    const width = Math.round(entries[0].contentRect.width);
-    if (width && width !== Math.round(_pinsWidth)) layoutPins();
-  });
-  _pinsObserver.observe(track);
-  _pinsObserved = track;
-}
-
-function renderMoments(moments) {
-  if (moments && moments.length) _lastMoments = moments;
-  else if (!_lastMoments) return;
-  const list = moments || _lastMoments;
-
-  const tr = currentTr();
-  show('tabPeaks');
-
-  const track = $('momentsTrack');
-  const axis = $('momentsAxis');
-  const plot = $('momentsPlot');
-  if (!track || !axis) return;
-
-  const source = _peaksSource || radioValue('platform') || 'twitch';
-
-  // renderMoments зовётся на каждый опрос прогресса, а меняются моменты редко.
-  // Без этой проверки разметка пересобиралась бы раз в секунду: кривая заново
-  // проигрывала бы появление, а фокус слетал бы с отметки прямо под пальцами у
-  // того, кто идёт по графику клавишей Tab.
-  const key = [
-    list.length,
-    list.map(m => `${m.index}:${momentSeconds(m)}:${m.z}`).join(','),
-    _vodDuration,
-    _signal ? `${_signal.duration}:${_signal.values.length}:${_signal.values[0]}` : '',
-    localStorage.getItem('ui_lang') || 'ru',
-    source,
-  ].join('|');
-  if (key === _momentsKey) return;
-  _momentsKey = key;
-
-  // Длину записи предпочитаем ту, что пришла вместе с сигналом: кривая
-  // нарисована ровно на ней, и отметки обязаны лежать в той же шкале.
-  const lastAt = list.reduce((max, m) => Math.max(max, momentSeconds(m)), 0);
-  const total = (_signal && _signal.duration) || (_vodDuration > lastAt ? _vodDuration : 0)
-                || lastAt * 1.04 || 1;
-  _chartTotal = total;
-
-  const values = _signal && _signal.values;
-  const paths = chartPaths(values);
-  if (plot) {
-    // Порядок слоёв снизу вверх: сетка и обычный уровень, заливка, её яркий
-    // дубль в окнах клипов, линия и её яркий дубль. Окна вырезаны из самой
-    // кривой, а не положены поверх: они размечают запись, а не заслоняют её.
-    plot.innerHTML = paths
-      ? clipWindows(list, total) + chartGrid(chartMedian(values)) + `
-      <path class="peakchart__area" d="${paths.area}"/>
-      <path class="peakchart__area peakchart__area--clip" d="${paths.area}" clip-path="url(#peakClipWin)"/>
-      <path class="peakchart__line" d="${paths.line}" vector-effect="non-scaling-stroke"/>
-      <path class="peakchart__line peakchart__line--clip" d="${paths.line}"
-        clip-path="url(#peakClipWin)" vector-effect="non-scaling-stroke"/>`
-      : chartGrid(0);
-  }
-  const root = $('momentsRail');
-  if (root) root.classList.toggle('has-curve', !!paths);
-  renderChartHead(source, !!paths, tr);
-
-  // Без кривой (старый прогон, хронологический режим) точка садится на высоту
-  // по относительной силе — график читается как леденцовый, а не ломается.
-  const levels = momentLevels(list);
-  track.innerHTML = list.map((m, i) =>
-    pinMarkup(m, i, total, paths ? signalAt(momentSeconds(m), total) : levels[i], tr)).join('');
-  watchPins(track);
-  layoutPins();
-
-  // Ось: начало, четверти, конец — те же точки, что вертикали сетки. На узком
-  // экране четверти прячутся (CSS), остаются три подписи.
-  axis.innerHTML = [0, 0.25, 0.5, 0.75, 1].map((f, i) => {
-    const edge = i === 0 ? ' peakchart__tick--start' : i === 4 ? ' peakchart__tick--end' : '';
-    const quarter = i % 2 ? ' peakchart__tick--q' : '';
-    return `<span class="peakchart__tick${edge}${quarter}" style="--f:${f}">${clock(total * f)}</span>`;
-  }).join('');
-
-  const count = $('momentsCount');
-  if (count) count.textContent = String(list.length);
-
-  showMomentReadout(selectedMoment(), tr);
-}
-
-/* Подсветка показанного момента: его номер, ножка и точка — кислотные, а
-   под окном клипа встаёт мягкий столб света. Столб гаснет к краям и шире
-   самого окна: он отмечает МЕСТО, а длительность говорит строка подробностей. */
-function markActive(idx) {
-  const track = $('momentsTrack');
-  if (track) {
-    track.querySelectorAll('.peakpin').forEach(btn => {
-      btn.classList.toggle('is-on', Number(btn.dataset.moment) === idx);
-    });
-  }
-  const spot = $('momentsSpot');
-  if (!spot) return;
-  const list = _lastMoments;
-  if (!list || !list[idx] || !(_chartTotal > 0)) {
-    spot.classList.remove('is-on');
-    return;
-  }
-  const { x, w } = momentWindow(list[idx], _chartTotal);
-  spot.style.setProperty('--f', ((x + w / 2) / 1000).toFixed(4));
-  spot.style.setProperty('--w', (w / 1000).toFixed(4));
-  spot.classList.add('is-on');
-}
-
-/* Факт строки подробностей: шаблон из словаря с {n}, число в нём выделено.
-   Порядок слов в языках разный («клип 45 с» / «45 s clip»), поэтому число
-   подставляется в шаблон, а не приклеивается спереди. */
-function momentFact(template, value) {
-  const el = document.createElement('span');
-  el.className = 'peakchart__fact';
-  const parts = String(template).split('{n}');
-  parts.forEach((part, i) => {
-    if (part) el.append(part);
-    if (i < parts.length - 1) {
-      const b = document.createElement('b');
-      b.textContent = value;
-      el.append(b);
-    }
-  });
-  return el;
-}
-
-function momentDetail(m, tr) {
-  const badge = document.createElement('span');
-  badge.className = 'peakchart__badge';
-  badge.textContent = String(m.index);
-  const time = document.createElement('span');
-  time.className = 'peakchart__time';
-  time.textContent = m.time;
-  const facts = document.createElement('span');
-  facts.className = 'peakchart__facts';
-  if (m.span) {
-    facts.append(momentFact(t(tr, 'peaks_fact_clip', 'клип {n}'), `${m.span} ${t(tr, 'js_sec', 'с')}`));
-  }
-  if (m.mode === 'sequential') {
-    facts.append(momentFact(t(tr, 'hype_sequential', 'По порядку'), ''));
-  } else {
-    // Процентиль и число отреагировавших различают моменты куда лучше, чем z:
-    // они не упираются в потолок и меряют разные вещи (место в записи и
-    // сколько живых людей откликнулось).
-    if (typeof m.percentile === 'number') {
-      facts.append(momentFact(t(tr, 'peaks_fact_stronger', 'сильнее {n} записи'),
-        `${Math.round(m.percentile * 100)}%`));
-    }
-    if (typeof m.reactors === 'number' && m.reactors > 0) {
-      facts.append(momentFact(t(tr, 'peaks_fact_reactors', '{n} в реакции'), String(Math.round(m.reactors))));
-    }
-  }
-  // Название главы — данные извне (YouTube), поэтому только textContent.
-  if (m.chapter_title) {
-    const chapter = document.createElement('span');
-    chapter.className = 'peakchart__fact peakchart__fact--chapter';
-    chapter.textContent = m.chapter_title;
-    chapter.title = m.chapter_title;
-    facts.append(chapter);
-  }
-  return [badge, time, facts];
-}
-
-function showMomentReadout(idx, tr) {
-  const out = $('momentsReadout');
-  const list = _lastMoments;
-  if (!out || !list || !list[idx]) return;
-  _shownMoment = idx;
-  out.replaceChildren(...momentDetail(list[idx], tr || currentTr()));
-  markActive(idx);
-  syncMomentNav();
-}
-
-/* Стрелки листают моменты по месту в рейтинге и выбирают их. Это путь к
-   подробностям без наведения: на телефоне наведения нет, а нажатие на номер
-   сразу открывает клип. */
-function syncMomentNav() {
-  const list = _lastMoments;
-  const sel = selectedMoment();
-  const prev = $('momentsPrev');
-  const next = $('momentsNext');
-  if (prev) prev.disabled = !list || sel <= 0;
-  if (next) next.disabled = !list || sel >= list.length - 1;
-  syncMomentOpen();
-}
-
-function stepMoment(dir) {
-  const list = _lastMoments;
-  if (!list || !list.length) return;
-  _pinnedMoment = Math.max(0, Math.min(list.length - 1, selectedMoment() + dir));
-  showMomentReadout(_pinnedMoment);
-}
+/* Состояние графика пиков — в features/clips/peakChartStore.ts (порция 5.4б). */
 
 /* Связь по времени события: единственное, что у момента и карточки клипа
    заведомо общее. Сравниваются секунды, а не строки: границы клипа по пути
    округляются, и требовать совпадения до символа значило бы не найти карточку
    почти никогда. Не нашлось в пределах трёх секунд — клипа этого момента нет
    (ещё режется или не попал в отбор). */
-function momentCard(idx) {
-  const list = _lastMoments;
-  if (!list || !list[idx]) return null;
-  const target = Math.round(momentSeconds(list[idx]));
+function momentCard(moment) {
+  if (!moment) return null;
+  const target = Math.round(momentSeconds(moment));
   let card = null;
   let best = Infinity;
   document.querySelectorAll('#clipsList .clip[data-event-sec]').forEach(node => {
@@ -968,30 +591,8 @@ function momentCard(idx) {
   return card && best <= 3 ? card : null;
 }
 
-/* Кнопка «Открыть клип» есть, только когда клип показанного момента уже готов:
-   моменты приходят раньше нарезки, и кнопка в никуда хуже её отсутствия.
-   Зовётся и из renderClips — клипы появляются по одному. */
-function syncMomentOpen() {
-  const btn = $('momentsOpen');
-  if (!btn) return;
-  const idx = _shownMoment != null ? _shownMoment : selectedMoment();
-  btn.hidden = !momentCard(idx);
-}
 
-function openMomentClip(idx) {
-  const card = momentCard(idx);
-  if (card) openStage(card.dataset.clipKey);
-}
 
-/* Наведение и фокус показывают момент в строке подробностей, клик его
-   выбирает и открывает клип. Раньше «Найденные пики» и «Готовые клипы» были
-   двумя несвязанными списками про одни и те же моменты. */
-function handleMomentPointer(e) {
-  const btn = e.target.closest && e.target.closest('.peakpin');
-  if (!btn) return;
-  hideChartCursor();
-  showMomentReadout(Number(btn.dataset.moment));
-}
 
 
 function handleRevealTab(e) {
@@ -1007,107 +608,17 @@ function handleRevealTab(e) {
     const pane = document.getElementById(other.getAttribute('aria-controls'));
     if (pane) pane.classList.toggle('hidden', !active);
   });
-
-  // Строка подробностей живёт в полке: пока она была закрыта, обновлять её
-  // было некуда, поэтому при раскрытии возвращаем в неё текущий выбор. Номера
-  // раскладываются по рядам тоже только теперь — у закрытой полки нет ширины.
-  if (!open && tab.id === 'tabPeaks' && _lastMoments) {
-    layoutPins();
-    showMomentReadout(selectedMoment());
-  }
 }
 
-/* Перекрестие по кривой: где бы ни стоял указатель, видно время и уровень
-   активности в этой секунде, а не только в отобранных пиках. Именно это и
-   отличает график от набора отметок — у него читается вся запись. Ярлык
-   сидит у точки на кривой: глазу не нужно бегать к подписи под графиком. */
-function handleChartMove(e) {
-  const rail = $('momentsRail');
-  if (!rail || !e.target.closest || !e.target.closest('#momentsRail')) return;
-  // Над номером момента показываем сам момент: он точнее произвольной секунды.
-  // Вне рамки (шапка, ось, строка подробностей) перекрестию делать нечего.
-  if (!rail.classList.contains('has-curve') || !e.target.closest('#momentsFrame')
-      || e.target.closest('.peakpin')) {
-    hideChartCursor();
-    return;
-  }
 
-  const track = $('momentsTrack');
-  const box = track && track.getBoundingClientRect();
-  if (!box || !box.width) return;
-  const ratio = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
-  const values = _signal.values;
-  const value = values[Math.round(ratio * (values.length - 1))];
 
-  const cursor = $('momentsCursor');
-  if (cursor) {
-    cursor.hidden = false;
-    cursor.style.setProperty('--f', ratio.toFixed(4));
-    cursor.style.setProperty('--yf', (chartY(value) / 100).toFixed(4));
-    // У правого края ярлык уходит влево от линии, иначе его срежет рамка.
-    cursor.classList.toggle('is-flip', ratio > 0.78);
-  }
-  const tr = currentTr();
-  const time = $('momentsCursorTime');
-  const level = $('momentsCursorLevel');
-  if (time) time.textContent = _chartTotal ? clock(ratio * _chartTotal) : '';
-  if (level) {
-    level.textContent = t(tr, 'peaks_cursor_level', '{n} от пика')
-      .replace('{n}', `${Math.round(value * 100)}%`);
-  }
 
-  // Указатель ушёл с номера на кривую — подробности возвращаются к выбранному
-  // моменту, иначе в строке застрял бы тот, мимо которого просто провели.
-  const sel = selectedMoment();
-  if (_shownMoment !== sel) showMomentReadout(sel);
-}
-
-function hideChartCursor() {
-  const cursor = $('momentsCursor');
-  if (cursor) cursor.hidden = true;
-}
-
-/* Сброс строки — только когда указатель или фокус ушли с графика целиком.
-   Переход с номера на соседний сбрасывать нечего: на нём тут же сработает
-   наведение, и строка дважды за кадр меняла бы содержимое. */
-function handleMomentLeave(e) {
-  const rail = $('momentsRail');
-  if (!rail) return;
-  if (e.type === 'pointerleave' && e.target !== rail) return;
-  if (e.type === 'focusout' && e.relatedTarget && rail.contains(e.relatedTarget)) return;
-  if (e.type === 'focusout' && !rail.contains(e.target)) return;
-  hideChartCursor();
-  showMomentReadout(selectedMoment());
-}
-
-/* Раньше отметка прокручивала страницу к карточке и подсвечивала её. Теперь
-   она открывает клип на сцене: «почему выбран этот момент» и «вот что из него
-   вышло» — один вопрос, и разрывать его прокруткой незачем. */
-function handleMomentClick(e) {
-  if (!e.target.closest) return;
-  const step = e.target.closest('.peakchart__step');
-  if (step) {
-    stepMoment(Number(step.dataset.step));
-    return;
-  }
-  if (e.target.closest('#momentsOpen')) {
-    openMomentClip(_shownMoment != null ? _shownMoment : selectedMoment());
-    return;
-  }
-  const btn = e.target.closest('.peakpin');
-  if (!btn) return;
-  const idx = Number(btn.dataset.moment);
-  _pinnedMoment = idx;
-  showMomentReadout(idx);
-  openMomentClip(idx);
-}
 const _origUpdateDynamicI18n = window.updateDynamicI18n;
 window.updateDynamicI18n = function() {
   if (typeof _origUpdateDynamicI18n === 'function') _origUpdateDynamicI18n();
   // Та же причина, что и выше: списка моментов и окна клипа нет на других
   // страницах, а смену языка они получают вместе со всеми.
   if (!document.getElementById('clipsList')) return;
-  if (_lastMoments) renderMoments(_lastMoments);
   // Строка под полосой прогона собрана из словаря со ссылкой внутри.
   if (runNoteShown) setRunNote(runNoteShown.kind, runNoteShown.startedAt);
   // Счётчик сцены собран из словаря («2 из 10»), а не из разметки: обход по
@@ -1115,10 +626,6 @@ window.updateDynamicI18n = function() {
   syncStage();
 };
 
-function esc(s) {
-  return String(s).replace(/[&<>"]/g, ch =>
-    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
-}
 
 /* ---------------- Готовые клипы ----------------
    Один прогон отдаёт до двух файлов на клип, и раньше оба шли плеерами в
@@ -1166,16 +673,6 @@ function currentTr() {
   return Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
 }
 
-/* Тайм-код момента в исходном стриме — по нему клип находится в VOD.
-   create_clips кладёт в event_time готовую метку вида "1:50:00", но CLI и
-   старые прогоны отдают секунды, поэтому принимаем оба вида. */
-function clock(value) {
-  if (typeof value === 'string' && value.indexOf(':') >= 0) return value;
-  const s = Math.max(0, Math.round(+value || 0));
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
-  const mm = h ? String(m).padStart(2, '0') : String(m);
-  return (h ? h + ':' : '') + mm + ':' + String(r).padStart(2, '0');
-}
 
 /* Число готовых клипов в шапке раздела (#clipsCount). Живёт и пока нарезка
    идёт — клипы приходят по одному, и число каждый раз коротко подпрыгивает
@@ -3477,7 +2974,7 @@ function renderClips(clips, partial) {
   syncManage();
   // Клип показанного на графике момента мог только что появиться — кнопка
   // «Открыть клип» в строке подробностей узнаёт об этом здесь.
-  syncMomentOpen();
+  peakChartStore.clipsChanged();
   observeClipPlayers();
   // Оформление заголовка применяется сразу после вставки: до этого карточка
   // показывала бы умолчания профиля вместо выбранного оформления. Уже стоящим
@@ -3768,9 +3265,9 @@ function resultSnapshot(jobId, data) {
   CURRENT_JOB = jobId;
   if (data.run_id) CURRENT_RUN_ID = data.run_id;
   const progress = data.progress || {};
-  if (progress.vod && progress.vod.duration) setVodDuration(progress.vod.duration);
-  if (progress.signal) setSignal(progress.signal);
-  if (progress.moments) renderMoments(progress.moments);
+  if (progress.vod && progress.vod.duration) peakChartStore.setVodDuration(progress.vod.duration);
+  if (progress.signal) peakChartStore.setSignal(progress.signal);
+  if (progress.moments) peakChartStore.setMoments(progress.moments);
   if (!Array.isArray(data.clips)) return;
   const terminal = isTerminalJob(data.status);
   if (!terminal && data.clips.length && data.clips.length !== RENDERED_CLIPS) {
@@ -5453,7 +4950,6 @@ async function handleBurnAllTitles(e) {
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
 clipClickHandlers = [handleBurnAllTitles, handleRestoreTitle,
-                     handleMomentClick,
                      handleRevealTab, handleTileClick,
                      handleClipManageClick,
                      handleCtaSync];
@@ -5463,22 +4959,15 @@ clipClickHandlers.forEach(h => document.addEventListener('click', h));
 // operations stay here until the editor controller is migrated.
 registerStageCommands({ close: closeStage, step: stepStage, release: releaseStage });
 
-// Наведение и фокус читают строку подробностей полосы пиков. Делегирование на
-// document — маркеры пересобираются на каждое обновление моментов.
-if (railHoverHandlers) {
-  document.removeEventListener('pointerover', railHoverHandlers[0]);
-  document.removeEventListener('focusin', railHoverHandlers[1]);
-  document.removeEventListener('pointerleave', railHoverHandlers[2], true);
-  document.removeEventListener('focusout', railHoverHandlers[3], true);
-  document.removeEventListener('pointermove', railHoverHandlers[4]);
-}
-railHoverHandlers = [handleMomentPointer, handleMomentPointer,
-                     handleMomentLeave, handleMomentLeave, handleChartMove];
-document.addEventListener('pointerover', railHoverHandlers[0]);
-document.addEventListener('focusin', railHoverHandlers[1]);
-document.addEventListener('pointerleave', railHoverHandlers[2], true);
-document.addEventListener('focusout', railHoverHandlers[3], true);
-document.addEventListener('pointermove', railHoverHandlers[4]);
+// Номер момента на графике (React, порция 5.4б) открывает клип через этот
+// порт: карточки клипов пока здесь.
+peakChartStore.setPort({
+  hasClip: moment => !!momentCard(moment),
+  openClip: moment => {
+    const card = momentCard(moment);
+    if (card) openStage(card.dataset.clipKey);
+  },
+});
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
 clipInputHandlers = [handleCtaSync];
