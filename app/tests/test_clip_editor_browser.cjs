@@ -2044,11 +2044,14 @@ test('verdict, group headings and the empty deck line', { timeout: 90_000 }, asy
     await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4, null, { timeout: 10_000 });
 
-    const deck = await page.locator('#clipDeck > *').evaluateAll(nodes => nodes.map(node =>
+    // Колода пересобирает заголовки групп при каждой отрисовке, а на форме по
+    // умолчанию после итога прогона приходят ещё метаданные оформления (своя
+    // отрисовка). Найти узлы и прочитать их — в одном такте страницы.
+    const deck = await page.evaluate(() => [...document.querySelectorAll('#clipDeck > *')].map(node =>
       node.classList.contains('clips__group')
         ? ['group', node.querySelector('h3')?.textContent, node.querySelector('p')?.textContent]
         : ['tile', node.dataset.clipKey?.replace(/-[^-]+$/, ''), node.dataset.serverKey]));
-    const verdict = await page.locator('#clipsVerdict > *').evaluateAll(nodes => nodes.map(node =>
+    const verdict = await page.evaluate(() => [...document.querySelectorAll('#clipsVerdict > *')].map(node =>
       [node.className, node.querySelector('.vfact__k')?.textContent ?? null, node.querySelector('b')?.textContent ?? null]));
     if (process.env.DUMP_VERDICT) console.log(JSON.stringify({ deck, verdict }));
     assert.deepEqual(deck, [
