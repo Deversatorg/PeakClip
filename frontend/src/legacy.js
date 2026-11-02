@@ -1672,6 +1672,16 @@ if (LEGACY_FORM) $('urlField').addEventListener('animationend', e => {
   if (e.animationName === 'urlbox-sweep') $('urlField').classList.remove('is-flash');
 });
 
+// Удалять клипы есть где только у сервиса: локальный инструмент держит
+// прогон в памяти и кнопок удаления не показывает. На любой странице, а не
+// только в старой форме: без этого колода формы по умолчанию не показывала
+// удаления, дорезки и замены (этап 5, порция 5.1). В истории колоды нет, и
+// manageAllowed там всё равно ложно.
+void healthStore.load().then(({ data }) => {
+  SERVICE_MODE = !!data && data.auth === true;
+  syncManage();
+}).catch(() => {});
+
 // Surface a broken environment immediately instead of letting the user
 // paste a link and watch nothing happen.
 if (LEGACY_FORM) (async function checkHealth() {
@@ -1693,10 +1703,6 @@ if (LEGACY_FORM) (async function checkHealth() {
       showStartError(broken);
       $('startBtn').disabled = true;
     }
-    // Удалять клипы есть где только у сервиса: локальный инструмент держит
-    // прогон в памяти и кнопок удаления не показывает.
-    SERVICE_MODE = data.auth === true;
-    syncManage();
     // Без faster-whisper пайплайн доходит до конца, но молча отдаёт клипы без
     // текста: раньше об этом знал только журнал, теперь — сама форма.
     if (data.asr === false) {
