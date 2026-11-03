@@ -1,4 +1,6 @@
-/* Color edits of a card and its pair, and the color tab summary, moved out of legacy.js. */
+/* Color edits of a card and its pair, moved out of legacy.js. The color tab summary
+   left legacy.js in 5.6.1 (features/clip-editor/tabSummary.ts): tabSummary.test.ts,
+   colorGradeActions.test.ts and test_clip_tabs_browser.cjs check it now. */
 
 const neutral = { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }
 const grades = [undefined, null, 0, '', {}, { ...neutral }, { ...neutral, brightness: 0.3 },
@@ -73,17 +75,20 @@ export default {
   id: 11, title: 'правка цвета, пара карточек и сводка вкладки', base: 'a934aa0',
   modules: ['colorGrade.js', 'features/clip-editor/colorGradeActions.ts'],
   oldModules: ['colorGrade.js'],
-  functions: ['changeColorGrade', 'resetColorGrade', 'syncTwinColor', 'tabSummary'],
+  functions: ['changeColorGrade', 'resetColorGrade', 'syncTwinColor'],
   helpers: ['colorCardEffects'],
   oldConsts: ['NEUTRAL_GRADE'],
   sameConsts: ['NEUTRAL_GRADE'],
   stubs({ cur }) {
     const note = name => item => { cur.log.push([name, item?.key]) }
+    // The tab button follows the color store by itself since 5.6.1: the old page's
+    // syncColorLabels/syncColorControls calls are not part of the contract any more.
+    const quiet = () => {}
     return {
       colorGrades: gradeStore(cur.log), titleStyleMeta: null,
       twinCards(item) { cur.log.push(['twins', item?.key]); return item?.twins ?? [] },
-      syncDownloadCta: note('cta'), syncColorLabels: note('labels'),
-      syncColorControls: note('controls'), applyColorPreview: note('preview'),
+      syncDownloadCta: note('cta'), syncColorLabels: quiet,
+      syncColorControls: quiet, applyColorPreview: note('preview'),
       t(tr, key, fallback) { cur.log.push(['t', key]); return `${tr}:${fallback}` },
     }
   },
@@ -108,13 +113,12 @@ export default {
       seed(r, env, target)
       return { args: [target, r.pick(grades)], after: () => state(env, target) }
     },
-    tabSummary(r, env) {
-      env.world.colorGrades.entries.clear()
-      const key = r.pick(keys)
-      if (r.chance(0.8)) env.world.colorGrades.entries.set(key, r.pick(grades))
-      return { args: [key, 'color', r.pick(['ru', 'en', null])], after: () => state(env, null) }
-    },
   },
+  knownDifferences: [
+    { id: 'tab-button-follows-store',
+      reason: 'с 5.6.1 кнопка вкладки «Цвет» подписана на хранилище цвета, и страница больше не зовёт syncColorLabels/syncColorControls после правки',
+      accepted: 'заглушки этих двух вызовов не пишут журнал ни на одной стороне; сводку проверяют tabSummary.test.ts и test_clip_tabs_browser.cjs' },
+  ],
   mutations: [
     { id: 'color-change-skips-own-sync', file: 'features/clip-editor/colorGradeActions.ts',
       from: '  store.change(key, name, value)\n  const next = store.get(key)\n  effects.touch(card)\n  effects.syncCard(card)',
@@ -128,8 +132,6 @@ export default {
     { id: 'color-reset-reads-defaults-first', file: 'features/clip-editor/colorGradeActions.ts',
       from: '  const key = card == null ? undefined : effects.keyOf(card)\n  const values = key && store.get(key)\n  const fresh = defaults()',
       to: '  const fresh = defaults()\n  const key = card == null ? undefined : effects.keyOf(card)\n  const values = key && store.get(key)' },
-    { id: 'color-summary-threshold', file: 'features/clip-editor/colorGradeActions.ts',
-      from: 'NEUTRAL_GRADE[name]) > 0.001', to: 'NEUTRAL_GRADE[name]) > 0.01' },
     { id: 'color-twin-sync-drops-export', file: 'legacy.js',
       from: '      applyColorPreview(twin);\n      syncDownloadCta(twin);', to: '      applyColorPreview(twin);' },
   ],

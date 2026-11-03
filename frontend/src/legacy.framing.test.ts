@@ -512,5 +512,5 @@ it('мосты window.* на месте, а проверки ссылок legacy
   }
   // Копии проверок ссылок в legacy.js не осталось: он импортирует их из shared/api.
   expect(legacySource).not.toMatch(/function (isNonEmptyString|isValidClipUrl)\(/)
-  expect(legacySource).toMatch(/import \{ isNonEmptyString, isValidClipUrl \} from '\.\/shared\/api\/clipUrls'/)
+  expect(legacySource).toMatch(/import \{ isNonEmptyString, isValidClipUrl, mediaUrl \} from '\.\/shared\/api\/clipUrls'/)
 })

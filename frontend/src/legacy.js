@@ -12,7 +12,7 @@ import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
 import { previewColorFilter } from './features/clip-editor/previewColorFilter';
 import { ensureColorGrade, versionColorGrade } from './features/clip-editor/colorGradeState';
 import {
-  NEUTRAL_GRADE, changeCardColor, colorTabSummary, copyColorToTwins, resetCardColor,
+  NEUTRAL_GRADE, changeCardColor, copyColorToTwins, resetCardColor,
 } from './features/clip-editor/colorGradeActions';
 import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
 import { isWorkRefusalCode, workRefusalMessage } from './shared/workRefusal';
@@ -35,7 +35,7 @@ import { createExportActions } from './features/clip-editor/exportActions';
 import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
 // График пиков рисует React (PeaksIsland, порция 5.4б); здесь — сверка момента с карточкой.
-import { momentSeconds, toSeconds } from './features/clips/peakChart';
+import { momentSeconds } from './features/clips/peakChart';
 import { peakChartStore } from './features/clips/peakChartStore';
 import { deckStore } from './features/clips/deckStore';
 import { clipSignature, deckEntries, deckOrientation, fileIdOf } from './features/clips/deckModel';
@@ -48,6 +48,13 @@ import { showToastIn } from './features/clips/toastHost.jsx';
 import { createClipDeletes } from './features/clips/clipDeletes';
 import { createClipExtension } from './features/clips/clipExtension';
 import { createClipRatings } from './features/clips/clipRatings';
+import {
+  RANK_SRC, VERT_KEY, clipCardModel as clipCardModelOf, clipExtrasModel as clipExtrasModelOf, isNativeVertical,
+} from './features/clip-editor/clipCardModel';
+import {
+  framingModeLabels as framingModeLabelsOf,
+  footagePositionLabel as footagePositionLabelOf, subPositionLabel, subStyleLabel, titlePositionLabel,
+} from './features/clip-editor/tabSummary';
 import { saveRating } from './shared/api/clipRatings';
 import { reconcileClips } from './features/clips/reconcileClips';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
@@ -56,7 +63,6 @@ import { clipTitleStore } from './features/clip-editor/clipTitleStore';
 import { clipTitleProfileStore } from './features/clip-editor/clipTitleProfileStore';
 import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
 import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
-import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
 import ClipMedia from './features/clip-editor/ClipMedia.jsx';
 import ClipVote from './pages/profile/ClipVote.jsx';
@@ -68,7 +74,6 @@ import {
 import {
   colorDefaults, parseColorGrade, pickColorGrade, previewFilter,
 } from './colorGrade.js';
-import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 // Шкала беты — своя, с лабораторной (clipGrades.js выше) не путать: у беты 0 — сломанный клип.
 import {
   devHeaders, quotaRefusal,
@@ -82,7 +87,7 @@ import { fetchJob } from './shared/api/jobs';
 import { runStore } from './features/run/runStore';
 import { registerResultsPort } from './features/run/resultsPort';
 import {
-  SUB_POSITIONS, SUB_FONT, SUB_STYLE_LABEL_KEYS as SUB_KEY,
+  SUB_STYLE_LABEL_KEYS as SUB_KEY,
   normalizeSubState, burnedSubtitles,
 } from './features/clip-editor/subtitleModel';
 import { subtitleSelectionStore } from './features/clip-editor/subtitleSelectionStore';
@@ -158,7 +163,7 @@ import {
 } from './shared/api/clipOps';
 // Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
 // window.isNonEmptyString и window.isValidClipUrl.
-import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls';
+import { isNonEmptyString, isValidClipUrl, mediaUrl } from './shared/api/clipUrls';
 import { runFrameRender } from './features/clip-editor/frameRender';
 import { submitRenderRequest } from './shared/api/renderRequest';
 import { waitForRender as pollRender } from './shared/api/renderPolling';
@@ -257,7 +262,6 @@ const stageMedia = new StageMedia(() => stopMusic());
    и перелистнули — у следующего открыт тот же «Цвет». null — все свёрнуты,
    так окно и открывается. Живёт вне DOM, потому что карточка может
    пересобраться на пополнении списка. */
-let STAGE_TAB = null;
 
 /* Управление набором клипов: удаление (план управления клипами, этап 2).
    Удаление навсегда, а «передумать» даёт задержка: запрос уходит через
@@ -628,30 +632,10 @@ window.updateDynamicI18n = function() {
    который у человека есть: что из этого его формат. Теперь плеер ровно
    один, тот, который заказали; второй файл остаётся ссылкой в подвале. */
 
-/* В результате приходит ступень, которая реально сработала, а не заказанный
-   режим: при «Автоматически» это asd, smart, static или blur. Без подписей
-   для них в карточке показывалось сырое техническое имя. */
-const VERT_KEY = { off:'opt_raw_n', blur:'opt_blur_n', crop:'opt_crop_n', auto:'opt_auto_n',
-                   layout:'js_rung_layout',
-                   asd:'js_rung_asd', speakers:'js_rung_speakers',
-                   static:'js_rung_static', smart:'js_rung_smart',
-                   native:'js_native' };
-const TEMPLATE_KEY = {
-  webcam_screen:'js_tpl_webcam_screen',
-  conference_speaker:'js_tpl_conference_speaker',
-  speaker_focus:'js_tpl_speaker_focus',
-  dual_people:'js_tpl_dual_people',
-  group_overview:'js_tpl_group_overview',
-  face_smart_crop:'js_tpl_face_smart_crop',
-  smart_crop:'js_tpl_smart_crop',
-  native:'js_native',
-};
-/* Источник бывает уже вертикальным — тогда второго файла нет и не должно
-   быть: сам клип и есть версия 9:16. Без этой проверки успех показывался
-   как «9:16 не вышло». */
-function isNativeVertical(c) { return c.vertical_mode === 'native'; }
-
 function t(tr, key, fallback) { return tr[key] !== undefined ? tr[key] : fallback; }
+
+// Тот же перевод функцией (key, fallback) — так его берут модули окна клипа.
+function sayIn(tr) { return (key, fallback) => t(tr, key, fallback); }
 
 /* Один и тот же словарь собирался в четырёх местах одинаковыми тремя
    строками. Цепочка запасных вариантов ru -> en -> выбранный. */
@@ -706,20 +690,6 @@ function renderVerdict(clips, tr, wantVertical) {
     trackName: track => MODEL_TRACK_NAMES[track] || track,
   }));
 }
-
-/* Ссылка на файл клипа, готовая для атрибута src или href.
-
-   Бывает двух видов. Путь /files/... — локальный инструмент: имена файлов с
-   кириллицей и пробелами, и кодировать их обязательно. Полная ссылка
-   https://... — подписанная ссылка хранилища: она уже закодирована, и
-   повторное кодирование превращает % в %25, после чего подпись не сходится и
-   хранилище отвечает 403. */
-function mediaUrl(url) {
-  if (!url) return '';
-  return /^https?:\/\//i.test(url) ? url : encodeURI(url);
-}
-
-
 
 
 /* Момент, вошедший в оба топа, — это один файл на диске, показанный дважды.
@@ -850,43 +820,8 @@ function recoverClipUrl(card) {
   return null;
 }
 
-const RANK_SRC = { chat: 'Чат', ml: 'ML' };
-
 function clipExtrasModel(c, tr, isVertical, native, vert, wide) {
-  const rows = [];
-  if (c.boundary_source) rows.push({
-    label: t(tr, 'js_bounds', 'Границы'), value: String(c.boundary_source),
-  });
-  if (c.subtitle_lines > 0 && c.subtitle_style) rows.push({
-    label: t(tr, 'js_dl_subs', 'Субтитры'),
-    value: t(tr, SUB_KEY[c.subtitle_style] || '', c.subtitle_style),
-  });
-  if (isVertical && c.vertical_mode) {
-    const confidence = c.vertical_confidence
-      ? ` · ${t(tr, 'js_conf', 'уверенность')} ${(+c.vertical_confidence).toFixed(2)}` : '';
-    rows.push({ label: t(tr, 'js_verdict_crop', 'Кадрирование'),
-      value: t(tr, VERT_KEY[c.vertical_mode] || '', c.vertical_mode) + confidence });
-  }
-  if (isVertical && c.vertical_template) rows.push({
-    label: t(tr, 'js_template', 'Шаблон'),
-    value: t(tr, TEMPLATE_KEY[c.vertical_template] || '', c.vertical_template),
-  });
-  const files = [];
-  if (vert) files.push({ url: wide, label: native ? '9:16' : '16:9' });
-  if (c.subtitle_url) files.push({
-    url: mediaUrl(c.subtitle_url), label: t(tr, 'js_dl_subs', 'Субтитры'),
-  });
-  return {
-    description: c.description || '', rows, files,
-    labels: {
-      description: t(tr, 'js_desc_label', 'Описание для публикации'),
-      copy: t(tr, 'js_desc_copy', 'Скопировать'),
-      copied: t(tr, 'js_desc_copied', '✓ Скопировано'),
-      select: t(tr, 'js_desc_select', 'Выделено — нажмите Ctrl+C'),
-      details: t(tr, 'js_details', 'детали'),
-      moreFiles: t(tr, 'js_files_more', 'ещё файлы'),
-    },
-  };
+  return clipExtrasModelOf(c, sayIn(tr), isVertical, native, vert, wide);
 }
 
 function prepareClipEditorState(c, domKey, tr) {
@@ -905,83 +840,17 @@ function prepareClipEditorState(c, domKey, tr) {
   versionStrip(domKey, c, tr);
 }
 
+/* Модель карточки — features/clip-editor/clipCardModel (порция 5.6.1); здесь
+   то, что про страницу: запуск, оценки и что делать по вкладкам. */
 function clipCardModel(c, i, tr, domKey, opts = {}) {
-  const hero = opts.hero !== undefined ? opts.hero : i === 0;
-  const wide = mediaUrl(c.url);
-  const vert = mediaUrl(c.vertical_url);
-  const native = isNativeVertical(c);
-  const vertical = !!vert || native;
-  const extras = clipExtrasModel(c, tr, vertical, native, vert, wide);
-  const versionId = c.clip_version && c.clip_version.version_id;
-  const vote = ('rating' in c) && !!clipServerKey(c);
-  const rateQuestion = t(tr, 'js_rate_q', 'Насколько хорош этот момент?');
-  const rating = versionId && !vote ? {
-    candidate: c.candidate_id || '',
-    version: versionId,
-    question: rateQuestion,
-    grades: GRADES.map(([value, label, key]) => ({ value, label: gradeLabel(value, t(tr, key, label)) })),
-    hint: t(tr, 'js_rate_hint', GRADE_HINT),
-    optional: t(tr, 'js_rate_optional', 'Необязательно: на этот прогон оценка не влияет, она учит ранжирование.'),
-    texts: {
-      saving: t(tr, 'js_rate_saving', 'Сохраняю…'),
-      saved: t(tr, 'js_rate_saved', 'Сохранено'),
-      failed: t(tr, 'js_rate_failed', 'Оценка не сохранена'),
-      retry: t(tr, 'js_rate_retry', 'попробуйте ещё раз.'),
-      noRun: t(tr, 'js_rate_no_run', 'Не удалось связать оценку с запуском.'),
-    },
+  return clipCardModelOf(c, i, domKey, {
+    say: sayIn(tr),
+    runId: CURRENT_RUN_ID || '',
+    music: MUSIC_TRENDS_ENABLED,
     ratings: clipRatings,
-  } : null;
-  const warning = c.subtitle_warning || c.subtitle_error;
-  const panelContent = {
-    title: createElement('div', { className: 'clip__title-mount', 'data-clip-seconds': c.duration_s ?? '' }),
-    subs: c.words
-      ? createElement('div', { className: 'clip__subs-mount' })
-      : warning ? createElement('div', { className: 'clip__style is-off' },
-        createElement('p', { className: 'clip__panel-hint is-warn', style: { color: '#ffaa40', padding: '12px 16px' } },
-          `⚠ ${warning}`)) : null,
-    color: createElement('div', { className: 'clip__color-mount' }),
-    frame: createElement('div', { className: 'clip__framing-mount' }),
-  };
-  const tabs = CLIP_TABS.filter(([id]) => id !== 'subs' || panelContent.subs !== null)
-    .map(([id]) => ({ id, content: panelContent[id] || null }));
-  const peak = peakInClip(c);
-  const runId = c.run_id || CURRENT_RUN_ID || '';
-  return {
-    domKey,
-    className: `clip clip--${vertical ? 'v' : 'h'}${hero ? ' clip--hero' : ''}`,
-    serverKey: clipServerKey(c) || '',
-    candidate: c.candidate_id || '',
-    runId,
-    rank: i + 1,
-    sourceName: opts.source ? t(tr, 'js_rank_src_' + opts.source, RANK_SRC[opts.source]) : '',
-    eventSeconds: Math.round(toSeconds(c.event_time)),
-    words: !!c.words,
-    mainUrl: vert || wide,
-    mainFmt: (vert || native) ? '9:16' : '16:9',
-    // P 37301d4: после открытия прогона «Вернуть» видна, если сервер так сказал.
-    restore: { visible: !!c.restorable, label: t(tr, 'js_restore_btn', 'Вернуть исходное видео') },
-    tabs,
-    activeTab: tabs.some(tab => tab.id === STAGE_TAB) ? STAGE_TAB : null,
-    missingPanelText: t(tr, 'js_panel_unavailable', 'Настройки не загрузились. Обновите страницу.'),
-    hasExtras: !!(extras.description || extras.rows.length || extras.files.length || rating),
-    rating,
-    vote,
-    music: {
-      duration: Number(c.duration_s) || 0,
-      peak,
-      peakClock: peak === null ? '' : clock(peak),
-      hint: t(tr, 'js_music_hint',
-        'Трек добавляется в приложении TikTok или Reels: так клип не заглушат за авторские права. Здесь его можно выбрать и примерить.'),
-      peakLabel: t(tr, 'js_music_peak', 'пик реакции: поставьте на него дроп трека'),
-    },
-    footage: {
-      vertical,
-      hint: t(tr, 'js_foot_hint',
-        'Второе видео или фото под клипом или над ним: держит взгляд, пока идёт речь. Попадёт в вертикальную версию после «Вшить в MP4».'),
-      noVertical: t(tr, 'js_foot_no_vertical',
-        'У этого клипа нет вертикальной версии 9:16, а вставка ложится только на неё. Сделайте её во вкладке «Кадр 9:16».'),
-    },
-  };
+    onTabSelect: selectClipTab,
+    onTabClear: (key, id, button) => clearClipTab(button.closest('.clip'), id, button),
+  }, opts);
 }
 
 /* Вкладки инспектора. Три инструмента правки не нужны одновременно: цикл
@@ -1000,101 +869,9 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
    сохранённый выбор не поднимается, серверные маршруты закрыты. В M оба флага
    по умолчанию включены; настройки развёртывания придут при слиянии с P. */
 const MUSIC_TRENDS_ENABLED = import.meta.env.VITE_MUSIC_TRENDS_ENABLED !== 'false';
-const CLIP_TABS = [
-  ['title', 'js_tab_title', 'Заголовок'],
-  // Есть только у клипов, нарезанных после переноса субтитров (у них есть
-  // слова — words.json); у остальных субтитры вшиты при нарезке.
-  ['subs', 'js_tab_subs', 'Субтитры'],
-  ['color', 'js_tab_color', 'Цвет'],
-  ['frame', 'js_tab_frame', 'Кадр 9:16'],
-  ...(MUSIC_TRENDS_ENABLED ? [['music', 'js_tab_music', 'Музыка']] : []),
-  ['footage', 'js_tab_footage', 'Вставка'],
-];
-
-/* Сводка на кнопке вкладки: мини-превью и текущее значение. Три слова со
-   стрелкой не говорили, что это настройки и зачем их нажимать; кнопка, на
-   которой видно «что меняю» (буквы заголовка, полоска цвета, рамка кадра) и
-   «что стоит сейчас», объясняет себя сама — и остаётся честной, когда
-   панель свёрнута. Обновляется из тех же мест, что и подписи ручек. */
-
-function rgbaOf(hex, alpha) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
-  if (!m) return 'transparent';
-  const n = parseInt(m[1], 16);
-  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${Math.max(0, Math.min(1, Number(alpha) || 0))})`;
-}
-
-function tabSummary(domKey, id, tr) {
-  if (id === 'title') {
-    const values = titleStyles.get(domKey);
-    if (!values) return { value: '', style: '' };
-    // Убранный заголовок — чистая кнопка: только значок и имя.
-    if (titleStyles.isOff(domKey)) return { value: '', style: '' };
-    const stroke = Number(values.outline) > 0 ? '-webkit-text-stroke:1px #000;' : '';
-    const plate = values.plate ? `background:${rgbaOf(values.plate_colour, values.plate_alpha)};` : '';
-    return {
-      value: `${positionLabel(tr, values.position)} · ×${Number(values.size).toFixed(2)}`,
-      style: `color:${values.colour};${stroke}${plate}`,
-      on: true,
-    };
-  }
-  if (id === 'subs') {
-    const st = subtitleStates.get(domKey);
-    if (!st) return { value: '', style: '' };
-    if (!st.enabled) return { value: '', style: '' };
-    return {
-      value: `${subStyleName(tr, st.style)} · ${subPositionName(tr, st.position)}`,
-      style: `font-family:${SUB_FONT[st.style] || 'inherit'}`,
-      on: true,
-    };
-  }
-  if (id === 'color') {
-    const values = colorGrades.get(domKey);
-    if (!values) return { value: '', style: '' };
-    return colorTabSummary(values, {
-      brightness: t(tr, 'js_color_brightness', 'Яркость'),
-      contrast: t(tr, 'js_color_contrast', 'Контраст'),
-      saturation: t(tr, 'js_color_saturation', 'Насыщенность'),
-      gamma: t(tr, 'js_color_gamma', 'Гамма / средние тона'),
-    });
-  }
-  if (id === 'music') {
-    const pick = musicPicks.get(domKey);
-    return {
-      value: pick ? `${pick.artist} — ${pick.title}` : '',
-      style: '',
-      on: !!pick,
-    };
-  }
-  if (id === 'footage') {
-    const pick = footageState(domKey).pick;
-    return { value: footageSummary(pick, tr), style: '', on: !!pick };
-  }
-  // Кадр 9:16 не включают и не выключают — он есть всегда, поэтому без is-on.
-  const mode = framingState(domKey).mode || 'auto';
-  const labels = framingModeLabels(tr);
-  return {
-    value: labels[mode] || t(tr, TEMPLATE_KEY[mode] || '', '') || labels.auto,
-    style: '',
-  };
-}
-
-function syncTabSummary(card, id) {
-  if (card?.querySelector(`.clip__panel[data-tab="${id}"]`)) renderClipTabs(card);
-}
-
-/* Крестик «убрать» на кнопке вкладки. Вкладка — сама кнопка, а кнопка в
-   кнопке недопустима, поэтому крестик — соседняя кнопка поверх места,
-   отведённого во вкладке (clip__tab-xslot). Виден, только пока функция
-   включена; убрал — кнопка вкладки остаётся чистой, а вернуть функцию можно
-   в её панели, тем же путём, что и включали. */
-const TAB_CLEAR = {
-  title: ['js_title_off', 'Убрать заголовок из видео'],
-  subs: ['js_subs_off', 'Убрать субтитры из видео'],
-  color: ['js_color_reset', 'Сбросить цветокор'],
-  music: ['js_music_clear', 'Убрать трек'],
-  footage: ['js_foot_remove', 'Убрать вставку'],
-};
+/* Сводки на кнопках вкладок считает ConnectedClipTabs из хранилищ карточки
+   (features/clip-editor/tabSummary, порция 5.6.1): правка в панели обновляет
+   кнопку сама. Крестик «убрать» — clearClipTab ниже. */
 
 /* Всё, что зависит от «заголовок убран», у одной карточки: превью, вкладка,
    крестик, панель. Зовётся и при переключении, и после пересборки карточки. */
@@ -1102,7 +879,6 @@ function syncTitleOff(card) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
   renderTitlePanel(card);
-  syncTabSummary(card, 'title');
 }
 
 /* Крестик на кнопке вкладки: убрать функцию из видео. Те же действия, что у
@@ -1139,7 +915,6 @@ function clearClipTab(card, id, btn) {
     colorGrades.set(key, fresh);
     card.dataset.touched = '1';
     syncDownloadCta(card);
-    syncColorControls(card);
     applyColorPreview(card);
     syncTwinColor(card, colorGrades.get(key));
   } else if (id === 'music') {
@@ -1182,12 +957,11 @@ function titleStyleForBurn(domKey) {
    (applySubtitlePreview), в файл ложится по «Вшить в MP4» вместе с
    заголовком, цветом, музыкой и вставкой. */
 function subStyleName(tr, style) {
-  return t(tr, SUB_KEY[style] || '', style);
+  return subStyleLabel(sayIn(tr), style);
 }
 
 function subPositionName(tr, position) {
-  const row = SUB_POSITIONS.find(([id]) => id === position) || SUB_POSITIONS[0];
-  return t(tr, row[1], row[2]);
+  return subPositionLabel(sayIn(tr), position);
 }
 
 /* Временный мост: разметку карточки рисует React (ClipCardShell), а панели
@@ -1280,27 +1054,6 @@ function renderClipVote(card, entry) {
   islands.mountIsland(card, 'vote', host, createElement(ClipVote, {
     runId: jobId, clipKey, rating: c.rating || null,
     t: (...args) => t(currentTr(), ...args), controller, variant: 'card',
-  }), { sync: true });
-}
-
-function renderClipTabs(card) {
-  const key = card?.dataset.clipKey;
-  const host = card?.querySelector('.clip__tabs-mount');
-  if (!key || !host) return;
-  const tr = currentTr();
-  const tabs = CLIP_TABS.filter(([id]) => card.querySelector(`.clip__panel[data-tab="${id}"]`))
-    .map(([id, labelKey, label]) => ({
-      id, labelKey, label, summary: tabSummary(key, id, tr),
-      clearLabel: TAB_CLEAR[id] ? t(tr, ...TAB_CLEAR[id]) : null,
-    }));
-  const active = card.querySelector('.clip__panel:not([hidden])')?.dataset.tab || null;
-  islands.mountIsland(card, 'tabs', host, createElement(ClipTabs, {
-    domKey: key, tabs, active,
-    onSelect: id => {
-      STAGE_TAB = STAGE_TAB === id ? null : id;
-      selectClipTab(card, STAGE_TAB);
-    },
-    onClear: (id, button) => clearClipTab(card, id, button),
   }), { sync: true });
 }
 
@@ -1489,7 +1242,6 @@ function renderFramePanel(card) {
   clipFileLinks(card);
   islands.mountIsland(card, 'frame', host, createElement(ConnectedFramePanel, {
     store: framingStore, domKey: key,
-    onModeChange: () => syncTabSummary(card, 'frame'),
     onRerender: () => rerenderSingleFraming(card, currentTr()),
   }), { afterRelease: () => { if (framingStore.has(key)) framingStore.clearUi(key); } });
 }
@@ -1565,7 +1317,6 @@ function syncSubtitlePanel(card) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
   if (card.dataset.clipKey === STAGE_KEY) renderSubtitlePanel(card);
-  syncTabSummary(card, 'subs');
 }
 
 function storeSubtitleState(card, state) {
@@ -1627,13 +1378,16 @@ function applySubtitlePreview(card) {
   return subtitlePreview.update(card);
 }
 
-/* tab === null сворачивает все панели. */
-function selectClipTab(card, tab) {
+/* Щелчок по кнопке вкладки: открыть, повторный — свернуть. Панели прячет и
+   показывает React по editorSession. */
+function selectClipTab(domKey, tab) {
+  editorSession.toggleTab(tab);
+  tabOpened(stageCard(domKey), editorSession.getSnapshot().tab);
+}
+
+/* Вкладка открыта (null — все свёрнуты): списки панели грузятся по открытию. */
+function tabOpened(card, tab) {
   if (!card) return;
-  card.querySelectorAll('.clip__panel').forEach(panel => {
-    panel.hidden = panel.dataset.tab !== tab;
-  });
-  renderClipTabs(card);
   // Чарт грузится, только когда «Музыку» открыли: большинство клипов
   // скачивают без неё, и ходить за списком на каждое окно незачем.
   if (tab === 'music') fillMusicList(card);
@@ -1731,15 +1485,6 @@ function saveMusicPick(card, pick) {
   syncDownloadCta(card);
   try { persistMusicPick(localStorage, card.dataset.runId, card.dataset.candidate, key, pick); }
   catch { /* приватный режим */ }
-}
-
-/* Где в клипе пик реакции: с него ставить дроп трека. Момент известен в
-   секундах записи, начало клипа — окно рендера из рецепта версии. */
-function peakInClip(c) {
-  const start = Number((((c && c.clip_version) || {}).render_window || {}).start);
-  const at = toSeconds(c && c.event_time) - start;
-  if (!Number.isFinite(at) || at < 0 || at > Number(c.duration_s || 0)) return null;
-  return at;
 }
 
 /* ---- Выбор фрагмента: лента под рамкой ----
@@ -1938,7 +1683,6 @@ function syncMusicPick(card) {
   }
   renderMusicSelection(card);
   renderMusicCatalog(card);
-  syncTabSummary(card, 'music');
 }
 
 /* Один плеер на всё окно: слушать один трек, пока примеряешь другой, — шум.
@@ -2159,7 +1903,7 @@ function cleanSourceUrl(card, player) {
 }
 
 function footagePositionLabel(tr, position) {
-  return position === 'top' ? t(tr, 'js_foot_top', 'Сверху') : t(tr, 'js_foot_bottom', 'Снизу');
+  return footagePositionLabelOf(sayIn(tr), position);
 }
 
 /* Сводка на кнопке вкладки. Подпись положения (footagePositionLabel с переводом
@@ -2211,7 +1955,6 @@ function syncFootagePick(card) {
         : '';
   }
   renderFootageCatalog(card);
-  syncTabSummary(card, 'footage');
   applyFootagePreview(card);
 }
 
@@ -2488,7 +2231,6 @@ function clearClipPicks(card) {
   const neutral = colorDefaults(titleStyleMeta);
   if (grade && neutral) {
     colorGrades.set(card.dataset.clipKey, neutral);
-    syncColorControls(card);
     applyColorPreview(card);
   }
   titleStyles.setOff(input.dataset.clipId, true);
@@ -2560,8 +2302,8 @@ function firstUnbakedTab(card) {
 }
 
 function openDecorTab(card, tab) {
-  STAGE_TAB = tab;
-  selectClipTab(card, tab);
+  editorSession.selectTab(tab);
+  tabOpened(card, tab);
   const btn = card.querySelector(`.clip__tab[data-tab="${tab}"]`);
   if (btn) {
     btn.scrollIntoView({ block: 'nearest', behavior: REDUCED ? 'auto' : 'smooth' });
@@ -2894,7 +2636,6 @@ function renderClips(clips, partial) {
   syncRanks(entries);
   cards.forEach(({ key }) => renderClipHeader(stageCard(key), cardEntries.get(key), wantVertical, freshKeys.has(key)));
   cards.forEach(({ key }) => renderClipMedia(stageCard(key), cardEntries.get(key)));
-  cards.forEach(({ key }) => renderClipTabs(stageCard(key)));
   cards.forEach(({ key }) => renderClipExtra(stageCard(key), cardEntries.get(key)));
   cards.forEach(({ key }) => renderClipVote(stageCard(key), cardEntries.get(key)));
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
@@ -2923,7 +2664,7 @@ function renderClips(clips, partial) {
     renderMusicSelection(card);
     renderFootageSelection(card);
     renderFootageCatalog(card);
-    if (card.dataset.clipKey === STAGE_KEY && STAGE_TAB === 'music') fillMusicList(card);
+    if (card.dataset.clipKey === STAGE_KEY && editorSession.getSnapshot().tab === 'music') fillMusicList(card);
     applyTitlePreview(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
     // карточка помнит прежнее (правки могли быть и не вшиты).
@@ -2997,9 +2738,9 @@ function openStage(key) {
 
   STAGE_KEY = key;
   editorSession.open(key);
-  // Карточки в стопке отрисованы заранее и помнят вкладку на момент отрисовки;
-  // открытая сейчас обязана показать ту, на которой человек остановился.
-  selectClipTab(card, STAGE_TAB);
+  // Открытая вкладка — одна на окно (editorSession): карточка показывает ту, на
+  // которой человек остановился, а списки панели грузятся при открытии.
+  tabOpened(card, editorSession.getSnapshot().tab);
   syncStage();
   // showModal даёт ловушку фокуса, Esc и inert для фона даром. Если его нет
   // (браузер старше поддержки <dialog>), окно открывается обычным блоком под
@@ -3669,9 +3410,7 @@ function titleStyleState(domKey, styleId, initial = null) {
 }
 
 function positionLabel(tr, id) {
-  if (id === 'top') return t(tr, 'js_title_pos_top', 'Сверху');
-  if (id === 'bottom') return t(tr, 'js_title_pos_bottom', 'Снизу');
-  return t(tr, 'js_title_pos_center', 'Центр');
+  return titlePositionLabel(sayIn(tr), id);
 }
 
 function knobBounds(name, fallbackMin, fallbackMax) {
@@ -3711,14 +3450,7 @@ function framingState(domKey, c = null) {
 
 /* Названия режимов — одни на панель «Кадр 9:16» и на сводку на её кнопке. */
 function framingModeLabels(tr) {
-  return {
-    auto: t(tr, 'js_framing_mode_auto', 'Автоматически'),
-    smart: t(tr, 'js_framing_mode_smart', 'Следить за действием'),
-    asd: t(tr, 'js_framing_mode_asd', 'По говорящему'),
-    blur: t(tr, 'js_framing_mode_blur', 'Полный кадр с размытием'),
-    layout: t(tr, 'js_framing_mode_layout', 'Вебка + экран'),
-    manual: t(tr, 'js_framing_mode_manual', 'Ручная рамка'),
-  };
+  return framingModeLabelsOf(sayIn(tr));
 }
 
 async function rerenderSingleFraming(card, tr) {
@@ -4015,7 +3747,6 @@ function restoreVersionColorGrade(card, data) {
   const defaults = colorDefaults(titleStyleMeta);
   if (!values || !defaults) return;
   colorGrades.set(key, versionColorGrade(defaults, data.color_grade));
-  syncColorControls(card);
 }
 
 function applyFramingResult(card, data, title, tr) {
@@ -4083,7 +3814,6 @@ function applyTitlePreview(card, reveal = false) {
 
 function syncKnobLabels(card) {
   renderTitlePanel(card);
-  syncTabSummary(card, 'title');
 }
 
 function changeTitleStyle(card, change) {
@@ -4161,12 +3891,6 @@ function applyColorPreview(card) {
   colorPreviewStore.setCleanBase(card.dataset.clipKey, !!player.dataset.footBase);
 }
 
-function syncColorLabels(card) {
-  syncTabSummary(card, 'color');
-}
-
-function syncColorControls(card) { syncColorLabels(card); }
-
 /* Запись цвета и порядок записей — в colorGradeActions. Здесь остаются
    отметка «тронута» и то, что страница ещё рисует сама. */
 function colorCardEffects(syncCard) {
@@ -4176,7 +3900,6 @@ function colorCardEffects(syncCard) {
     touch: card => { card.dataset.touched = '1'; },
     syncCard,
     syncTwin: twin => {
-      syncColorControls(twin);
       applyColorPreview(twin);
       syncDownloadCta(twin);
     },
@@ -4190,7 +3913,6 @@ function syncTwinColor(card, values) {
 function changeColorGrade(card, name, value) {
   changeCardColor(colorGrades, card, name, value, colorCardEffects(own => {
     syncDownloadCta(own);
-    syncColorLabels(own);
     applyColorPreview(own);
   }));
 }
@@ -4198,7 +3920,6 @@ function changeColorGrade(card, name, value) {
 function resetColorGrade(card) {
   resetCardColor(colorGrades, card, () => colorDefaults(titleStyleMeta), colorCardEffects(own => {
     syncDownloadCta(own);
-    syncColorControls(own);
     applyColorPreview(own);
   }));
 }

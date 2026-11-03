@@ -31,3 +31,15 @@ export function isValidClipUrl(url: unknown): boolean {
   }
   return true
 }
+
+/* Ссылка на файл клипа, готовая для атрибута src или href.
+
+   Бывает двух видов. Путь /files/... — локальный инструмент: имена файлов с
+   кириллицей и пробелами, и кодировать их обязательно. Полная ссылка
+   https://... — подписанная ссылка хранилища: она уже закодирована, и
+   повторное кодирование превращает % в %25, после чего подпись не сходится и
+   хранилище отвечает 403. */
+export function mediaUrl(url: unknown): string {
+  if (!url) return ''
+  return /^https?:\/\//i.test(url as string) ? url as string : encodeURI(url as string)
+}

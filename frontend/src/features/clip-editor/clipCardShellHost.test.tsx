@@ -139,11 +139,11 @@ it('moves a panel to a new host and unmounts one kind across a list', () => {
   const two = host.make({ sig: 'v1', model: { ...islandModel(), domKey: 'two' } })
   list.append(one, two)
   host.mountIsland(one, 'vote', one.querySelector('.clip__head-mount'), <Counter label="one" log={log} />, { sync: true })
-  host.mountIsland(one, 'vote', one.querySelector('.clip__tabs-mount'), <Counter label="one" log={log} />, { sync: true })
+  host.mountIsland(one, 'vote', one.querySelector('.clip__media-mount'), <Counter label="one" log={log} />, { sync: true })
   expect(one.querySelector('.clip__head-mount')!.textContent).toBe('')
-  expect(one.querySelector('.clip__tabs-mount')!.textContent).toBe('one 0')
+  expect(one.querySelector('.clip__media-mount')!.textContent).toBe('one 0')
   host.mountIsland(two, 'vote', two.querySelector('.clip__head-mount'), <Counter label="two" log={log} />, { sync: true })
-  host.mountIsland(two, 'header', two.querySelector('.clip__tabs-mount'), <Counter label="keep" log={log} />, { sync: true })
+  host.mountIsland(two, 'header', two.querySelector('.clip__media-mount'), <Counter label="keep" log={log} />, { sync: true })
 
   host.unmountIslands(list, 'vote')
   expect(log).toEqual(['mount one', 'unmount one', 'mount one', 'mount two', 'mount keep',

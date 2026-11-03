@@ -369,11 +369,14 @@ export default {
   id: 2,
   title: 'геометрия, часы и ключи вставки (shared/media/footage, shared/storage/footageStore, features/clip-editor/footageLayout)',
   base: '7a62234',
-  modules: ['shared/media/footage.ts', 'shared/storage/footageStore.ts', 'features/clip-editor/footageLayout.ts'],
+  // С 5.6.1 подпись положения — в tabSummary.ts (общая с кнопкой вкладки), а
+  // legacy.js отдаёт ей перевод через sayIn.
+  modules: ['shared/media/footage.ts', 'shared/storage/footageStore.ts', 'features/clip-editor/footageLayout.ts',
+    'features/clip-editor/tabSummary.ts'],
   functions: ['footageStoreKey', 'footageState', 'restoreFootageState', 'footageLayoutKey', 'footageClock', 'footageCleanUrl',
     'footagePositionLabel', 'footageSummary', 'footageForBurn', 'footageGeometry', 'footageBand', 'footageCover',
     'footagePlacement', 'footageDrift', 'footageCatchUp'],
-  helpers: [],
+  helpers: ['sayIn'],
   oldConsts: ['FOOTAGE_DEFAULTS'],
   sameConsts: ['FOOTAGE_DEFAULTS'],
   stubs(tools) {

@@ -269,7 +269,11 @@ export default {
     // esc нужен только старой стороне: в новой legacy.js его нет с 5.4б
     // (номера графика рисует React), а заготовки и раньше шли без него.
     const rawEsc = tools.kind === 'old' ? tools.realFunction('esc') : (/** @type {unknown} */ s) => String(s)
-    const rawNative = tools.realFunction('isNativeVertical')
+    // С 5.6.1 isNativeVertical — однострочник в features/clip-editor/clipCardModel.ts
+    // (clipCardModel.test.ts); модуль карточки срез не грузит, чтобы заглушка с
+    // журналом осталась на месте импорта. Новая сторона делает ту же проверку.
+    const rawNative = tools.kind === 'old' ? tools.realFunction('isNativeVertical')
+      : (/** @type {any} */ c) => c.vertical_mode === 'native'
     /** @type {Record<string, any>} */
     const sandbox = {
       $: (/** @type {string} */ id) => { cur.log.push(['$', id]); return cur.deck },

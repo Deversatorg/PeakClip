@@ -28,7 +28,8 @@ export default {
     const colorGrades = gradeStore(cur.log)
     return {
       colorGrades, titleStyleMeta: null,
-      syncColorControls(card) { cur.log.push(['sync', card?.key]) },
+      // С 5.6.1 кнопка вкладки «Цвет» подписана на хранилище: вызов ушёл со страницы.
+      syncColorControls() {},
     }
   },
   cases: {
@@ -51,6 +52,11 @@ export default {
       return { args: [card, data], after: () => [...env.world.colorGrades.entries] }
     },
   },
+  knownDifferences: [
+    { id: 'tab-button-follows-store',
+      reason: 'с 5.6.1 кнопка вкладки «Цвет» подписана на хранилище цвета, и restoreVersionColorGrade больше не зовёт syncColorControls',
+      accepted: 'заглушка вызова не пишет журнал ни на одной стороне; сводку проверяют tabSummary.test.ts и test_clip_tabs_browser.cjs' },
+  ],
   mutations: [
     { id: 'color-state-reinitializes-retained', file: 'features/clip-editor/colorGradeState.ts',
       from: 'if (!store.has(key))', to: 'if (store.has(key))' },
