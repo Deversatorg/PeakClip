@@ -1,7 +1,6 @@
 import { createElement } from 'react';
 import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
-import ConnectedSubtitlePanel from './features/clip-editor/ConnectedSubtitlePanel.jsx';
 import { titleStyleStore } from './features/clip-editor/titleStyleStore';
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
@@ -90,6 +89,7 @@ import {
   normalizeSubState, burnedSubtitles,
 } from './features/clip-editor/subtitleModel';
 import { subtitleSelectionStore } from './features/clip-editor/subtitleSelectionStore';
+import { subtitleNoteStore } from './features/clip-editor/subtitleNoteStore';
 import {
   activeDecorVersion, bakedDecorParts, DecorBaselineStore,
   firstUnbakedDecorPart, NO_DECOR, sameDecor,
@@ -459,7 +459,6 @@ function discardJobCards() {
   closeStage();
   STAGE_KEYS = [];
   editorSession.replaceClips([]);
-  unmountSubtitlePanel();
   clipCardShellHost.disposeAll($('clipsList'));
   clearVoteControllers();
   const clipsList = $('clipsList');
@@ -481,7 +480,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // Новый прогон — новые клипы: окно предыдущего закрывается до того, как из
   // него вынут карточку, иначе оно осталось бы висеть пустым.
   discardJobCards();
-  subtitleNotes.clear();
+  subtitleNoteStore.clear();
   if ($('clips-section')) hide('clips-section');
   if ($('plot-section')) hide('plot-section');
   // Скрытый график — всё ещё картинка прошлого прогона (и прошлого аккаунта).
@@ -836,8 +835,8 @@ function prepareClipEditorState(c, domKey, tr) {
   versionStrip(domKey, c, tr);
 }
 
-/* Правки в панелях заголовка, цвета и кадра (features/clip-editor/cardPanels,
-   порция 5.6.5а): панель знает ключ карточки, страница — что правка значит для
+/* Правки в панелях заголовка, цвета, кадра и субтитров
+   (features/clip-editor/cardPanels, порции 5.6.5а и 5.6.5б): панель знает ключ карточки, страница — что правка значит для
    пары карточек момента, вшитого и превью. */
 function withCard(key, act) {
   const card = stageCard(key);
@@ -852,6 +851,7 @@ const panelActions = {
   colorChange: (key, name, value) => withCard(key, card => changeColorGrade(card, name, value)),
   colorReset: key => withCard(key, resetColorGrade),
   frameRerender: key => withCard(key, card => framingActions.rerender(card, currentTr())),
+  subtitleChange: (key, change) => withCard(key, card => changeSubtitleSelection(card, change)),
 };
 
 /* Модель карточки — features/clip-editor/clipCardModel (порция 5.6.1); здесь
@@ -970,14 +970,13 @@ function subPositionName(tr, position) {
   return subPositionLabel(sayIn(tr), position);
 }
 
-/* Временный мост: разметку карточки рисует React (ClipCardShell), а панели
-   в ней legacy.js по-прежнему перерисовывает по своим поводам. Каждая панель —
-   остров внутри корня карточки (clipCardShellHost.mountIsland): снятие или
-   замена карточки снимает и её панели, отдельной уборки перед reconcileClips
-   больше нет. Панель субтитров — одна, на открытой карточке. */
+/* Временный мост: разметку карточки рисует React (ClipCardShell), а часть
+   панелей в ней legacy.js по-прежнему перерисовывает по своим поводам. Каждая
+   такая панель — остров внутри корня карточки (clipCardShellHost.mountIsland):
+   снятие или замена карточки снимает и её панели, отдельной уборки перед
+   reconcileClips больше нет. Заголовок, цвет, кадр и субтитры карточка рисует
+   сама (cardPanels, порции 5.6.5а и 5.6.5б). */
 const islands = clipCardShellHost;
-const subtitleNotes = new Map();
-let subtitlePanelCard = null;
 const voteControllers = new Map(); // one request queue per job and server clip key
 
 /* Карточка списка, у которой смонтирован остров name. */
@@ -1223,47 +1222,16 @@ function renderAllMusicCatalogs() {
   islandCards('musicCatalog').forEach(renderMusicCatalog);
 }
 
-function unmountSubtitlePanel() {
-  if (subtitlePanelCard) islands.unmountIsland(subtitlePanelCard, 'subtitles');
-  subtitlePanelCard = null;
-}
-
-function renderSubtitlePanel(card) {
-  const host = card && card.dataset.clipKey === STAGE_KEY && card.querySelector('.clip__subs-mount');
-  if (!host) { unmountSubtitlePanel(); return; }
-  if (card !== subtitlePanelCard) {
-    unmountSubtitlePanel();
-    subtitlePanelCard = card;
-  }
-  const input = card.querySelector('.clip__title-input');
-  if (!input) return;
-  islands.mountIsland(card, 'subtitles', host, createElement(ConnectedSubtitlePanel, {
-    store: subtitleStates, domKey: input.dataset.clipId,
-    note: subtitleNotes.get(card.dataset.clipKey) || '',
-    onChange: change => changeSubtitleSelection(card, change),
-  }));
-}
-
 function setSubtitleNote(card, text) {
   const key = card.dataset.clipKey;
   if (stageCard(key) !== card) return;
-  if (subtitleNotes.get(key) === text) return;
-  subtitleNotes.set(key, text);
-  if (key === STAGE_KEY) renderSubtitlePanel(card);
-}
-
-/* Ручки панели — по состоянию (после клика, переключения версии, у пары). */
-function syncSubtitlePanel(card) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  if (card.dataset.clipKey === STAGE_KEY) renderSubtitlePanel(card);
+  subtitleNoteStore.set(key, text);
 }
 
 function storeSubtitleState(card, state) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
   subtitleStates.save(input.dataset.clipId, state, card.dataset.runId, card.dataset.candidate);
-  syncSubtitlePanel(card);
 }
 
 function changeSubtitleSelection(card, change) {
@@ -1272,8 +1240,7 @@ function changeSubtitleSelection(card, change) {
   const next = subtitleStates.change(input.dataset.clipId, change,
     card.dataset.runId, card.dataset.candidate);
   [card, ...twinCards(card)].forEach(one => {
-    if (one === card) syncSubtitlePanel(one);
-    else storeSubtitleState(one, next);
+    if (one !== card) storeSubtitleState(one, next);
     one.dataset.touched = '1';
     syncDownloadCta(one);
   });
@@ -2640,7 +2607,6 @@ function syncStage() {
   // счётчик обязан догнать, иначе он врёт про «3 из 3».
   const tr = currentTr();
   const card = stageCard(STAGE_KEY);
-  renderSubtitlePanel(card);
   // Имя окна читалке: номер в шапке говорит «второй из десяти», а место в
   // топе и название клипа — что именно открыли.
   if (card) {
@@ -2699,7 +2665,6 @@ function closeStage() {
 function releaseStage() {
   stageMedia.close();
   subtitlePreview.close();
-  unmountSubtitlePanel();
   // Меню «Скачать» живёт, пока окно открыто.
   document.querySelectorAll('#clipsList .clip__dl-menu').forEach(menu => closeDownloadMenu(menu.closest('.clip')));
   placeClipToasts();
@@ -2838,7 +2803,7 @@ function resultSnapshot(jobId, data) {
     musicPicks.clear(); musicLaneStore.clear();
     footageSelectionStore.clearAll();
     framingStore.clear();
-    subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
+    subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
     RENDERED_CLIPS = 0;
   }
   CURRENT_JOB = jobId;
@@ -3704,10 +3669,7 @@ function applyBurnResult(card, data, newTitle, tr) {
     // Версия, в которую вшиты субтитры (или явно без них), задаёт ручки
     // вкладки; исходник после нарезки (null) оставляет выбор как есть.
     const burned = burnedSubtitles(data.versions);
-    if (burned) {
-      subtitleStates.applyVersion(field.dataset.clipId, burned);
-      syncSubtitlePanel(card);
-    }
+    if (burned) subtitleStates.applyVersion(field.dataset.clipId, burned);
   }
   // Файл сменился — теперь в нём то, что сказала версия. Отметка снимает
   // и пересчитывает плеер с наложениями (syncDownloadCta).
@@ -3933,7 +3895,7 @@ function renderPlot(url) {
       musicPicks.clear(); musicLaneStore.clear();
       footageSelectionStore.clearAll();
       framingStore.clear();
-      subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
+      subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
     }
     CURRENT_JOB = jobId;
     CURRENT_RUN_ID = data.run_id || null;

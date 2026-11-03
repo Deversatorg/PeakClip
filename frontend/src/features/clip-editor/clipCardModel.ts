@@ -76,7 +76,7 @@ export function clipExtrasModel(c: Clip, say: Say, isVertical: boolean, native: 
   }
 }
 
-/** Правки в панелях заголовка, цвета и кадра карточки (cardPanels.jsx): что
+/** Правки в панелях заголовка, цвета, кадра и субтитров (cardPanels.jsx): что
  * они значат для пары карточек, вшитого и превью, знает страница. */
 export interface PanelActions {
   titleChange(domKey: string, change: object): void
@@ -86,6 +86,7 @@ export interface PanelActions {
   colorChange(domKey: string, name: string, value: number): void
   colorReset(domKey: string): void
   frameRerender(domKey: string): void
+  subtitleChange(domKey: string, change: object): void
 }
 
 export interface CardModelContext {

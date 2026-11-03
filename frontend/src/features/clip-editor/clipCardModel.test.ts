@@ -12,7 +12,7 @@ const onTabSelect = () => {}
 const onTabClear = () => {}
 const onRestore = () => {}
 const panelActions = { titleChange() {}, titleReturn() {}, titleReset() {}, titlePreset() {}, colorChange() {},
-  colorReset() {}, frameRerender() {} }
+  colorReset() {}, frameRerender() {}, subtitleChange() {} }
 const ctx: CardModelContext = { say: (_key, fallback) => fallback, runId: 'page-run', music: true, ratings, onTabSelect,
   onTabClear, onRestore, panelActions }
 

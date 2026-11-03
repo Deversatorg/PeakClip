@@ -79,7 +79,7 @@ beforeEach(() => {
     footageSelectionStore: { clearAll: () => {} },
     framingStore: { clear: () => {} },
     subtitleStates: new Map(),
-    subtitleNotes: new Map(),
+    subtitleNoteStore: { clear: () => {} },
     bakedDecor: new Map(),
     discardJobCards: () => {},
     clearVoteControllers: () => {},

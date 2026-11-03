@@ -87,7 +87,7 @@ describe('ClipCardShell', () => {
     colorGradeStore.set('clip-a', { brightness: 0, contrast: 1, saturation: 1, gamma: 1 })
     framingStore.ensure('clip-a')
     const panelActions = { titleChange: vi.fn(), titleReturn: vi.fn(), titleReset: vi.fn(), titlePreset: vi.fn(),
-      colorChange: vi.fn(), colorReset: vi.fn(), frameRerender: vi.fn() }
+      colorChange: vi.fn(), colorReset: vi.fn(), frameRerender: vi.fn(), subtitleChange: vi.fn() }
     try {
       const { container } = render(<article><ClipCardShell {...common} tabs={tabs} panelActions={panelActions}
         panels={{ titleSeconds: 3, subsWarning: '' }} /></article>)
@@ -101,6 +101,16 @@ describe('ClipCardShell', () => {
       expect(panelActions.frameRerender).toHaveBeenCalledWith('clip-a')
     } finally {
       titleStyleStore.clear(); colorGradeStore.clear(); framingStore.clear()
+    }
+    // Субтитры — у клипа со словами, открытого в окне.
+    editorSession.replaceClips(['clip-a'])
+    editorSession.open('clip-a')
+    try {
+      const { container } = render(<article><ClipCardShell {...common} words panelActions={panelActions} /></article>)
+      fireEvent.click(container.querySelector('.clip__subs-mount .clip__subs-on')!)
+      expect(panelActions.subtitleChange).toHaveBeenCalledWith('clip-a', { kind: 'toggle' })
+    } finally {
+      editorSession.replaceClips([])
     }
   })
 

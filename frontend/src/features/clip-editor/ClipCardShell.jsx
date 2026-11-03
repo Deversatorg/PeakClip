@@ -2,18 +2,19 @@ import { useSyncExternalStore } from 'react';
 import ClipRating from './ClipRating.jsx';
 import ConnectedClipTabs from './ConnectedClipTabs.jsx';
 import RestoreButton from './RestoreButton.jsx';
-import { CardColorPanel, CardFramePanel, CardTitlePanel } from './cardPanels.jsx';
+import { CardColorPanel, CardFramePanel, CardSubtitlePanel, CardTitlePanel } from './cardPanels.jsx';
 import { editorSession } from './editorSession';
 
-/* Панели вкладок. Заголовок, цвет и кадр карточка рисует сама (cardPanels,
-   порция 5.6.5а); в остальные хозяева legacy.js пока монтирует острова.
+/* Панели вкладок. Заголовок, цвет, кадр (порция 5.6.5а) и субтитры (5.6.5б)
+   карточка рисует сама (cardPanels); в остальные хозяева legacy.js пока
+   монтирует острова.
    Субтитры — у клипа со словами; без них панель объясняет, почему их нет. */
 function panelContent(id, domKey, words, panels, actions) {
   if (id === 'title') return <div className="clip__title-mount" data-clip-seconds={panels.titleSeconds}>
     <CardTitlePanel domKey={domKey} clipSeconds={panels.titleSeconds} actions={actions} />
   </div>;
   if (id === 'subs') {
-    if (words) return <div className="clip__subs-mount" />;
+    if (words) return <div className="clip__subs-mount"><CardSubtitlePanel domKey={domKey} actions={actions} /></div>;
     return panels.subsWarning ? <div className="clip__style is-off">
       <p className="clip__panel-hint is-warn" style={{ color: '#ffaa40', padding: '12px 16px' }}>{`⚠ ${panels.subsWarning}`}</p>
     </div> : null;

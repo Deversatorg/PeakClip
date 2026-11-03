@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { deletePreset, listPresets, savePreset } from '../../titleStyle'
-import { CardColorPanel, CardFramePanel, CardTitlePanel } from './cardPanels'
+import { CardColorPanel, CardFramePanel, CardSubtitlePanel, CardTitlePanel } from './cardPanels'
 import type { PanelActions } from './clipCardModel'
 import { colorGradeStore } from './colorGradeStore'
+import { editorSession } from './editorSession'
+import { subtitleNoteStore } from './subtitleNoteStore'
 import * as framingStore from './framingStore'
 import { titleStyleMetaStore } from './titleStyleMetaStore'
 import { titleStyleStore } from './titleStyleStore'
@@ -26,7 +28,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  titleStyleStore.clear(); colorGradeStore.clear(); framingStore.clear()
+  titleStyleStore.clear(); colorGradeStore.clear(); framingStore.clear(); subtitleNoteStore.clear()
+  editorSession.replaceClips([])
   titleStyleMetaStore.set(null); titleStyleMetaStore.begin()
   for (const preset of listPresets()) deletePreset(preset.id)
   deletePreset('')
@@ -35,7 +38,7 @@ afterEach(() => {
 
 const actions = (): PanelActions & Record<string, ReturnType<typeof vi.fn>> => ({
   titleChange: vi.fn(), titleReturn: vi.fn(), titleReset: vi.fn(), titlePreset: vi.fn(),
-  colorChange: vi.fn(), colorReset: vi.fn(), frameRerender: vi.fn(),
+  colorChange: vi.fn(), colorReset: vi.fn(), frameRerender: vi.fn(), subtitleChange: vi.fn(),
 })
 
 it('title: silent while the settings load, explains when they did not come, then the panel', () => {
@@ -118,4 +121,23 @@ it('frame: rerender goes to the page; a removed card leaves no status behind', (
   const gone = render(<CardFramePanel domKey="gone" actions={page} />)
   gone.unmount()
   expect(framingStore.has('gone'), 'no state is made for a card without one').toBe(false)
+})
+
+it('subtitles: only on the clip open in the window, with its note; a choice goes to the page', () => {
+  const page = actions()
+  editorSession.replaceClips(['k', 'other'])
+  const { container } = render(<CardSubtitlePanel domKey="k" actions={page} />)
+  expect(container).toBeEmptyDOMElement()
+  act(() => { editorSession.open('other') })
+  expect(container, 'another clip is open').toBeEmptyDOMElement()
+  act(() => { editorSession.open('k') })
+  const note = container.querySelector('.clip__subs-note')!
+  expect(note).not.toBeVisible()
+  act(() => subtitleNoteStore.set('other', 'чужая'))
+  act(() => subtitleNoteStore.set('k', 'Речи нет'))
+  expect(note).toHaveTextContent('Речи нет')
+  fireEvent.click(container.querySelector('[data-sub-style="marker_box"]')!)
+  expect(page.subtitleChange).toHaveBeenCalledWith('k', { kind: 'style', value: 'marker_box' })
+  act(() => { editorSession.close() })
+  expect(container, 'the window closed').toBeEmptyDOMElement()
 })

@@ -3,14 +3,18 @@ import { deletePreset, listPresets, savePreset } from '../../titleStyle';
 import { useI18n } from '../../useI18n';
 import ConnectedColorPanel from './ConnectedColorPanel';
 import ConnectedFramePanel from './ConnectedFramePanel';
+import ConnectedSubtitlePanel from './ConnectedSubtitlePanel';
 import ConnectedTitlePanel from './ConnectedTitlePanel';
 import { colorGradeStore } from './colorGradeStore';
+import { editorSession } from './editorSession';
 import * as framingStore from './framingStore';
+import { subtitleNoteStore } from './subtitleNoteStore';
+import { subtitleSelectionStore } from './subtitleSelectionStore';
 import { titleDurationBounds } from './titlePanelBounds';
 import { titleStyleMetaStore } from './titleStyleMetaStore';
 import { titleStyleStore } from './titleStyleStore';
 
-/* Панели заголовка, цвета и кадра карточки (порция 5.6.5а). Раньше legacy.js
+/* Панели заголовка, цвета и кадра карточки (порция 5.6.5а) и субтитров (5.6.5б). Раньше legacy.js
    монтировал их островами (renderTitlePanel, renderColorPanel,
    renderFramePanel) и перерисовывал по своим поводам; теперь их рисует сама
    карточка, значения берутся из хранилищ, а правки уходят странице через
@@ -66,4 +70,16 @@ export function CardFramePanel({ domKey, actions = /** @type {PanelActions | nul
   }, [domKey]);
   return <ConnectedFramePanel store={framingStore} domKey={domKey}
     onRerender={() => actions?.frameRerender(domKey)} />;
+}
+
+/** Субтитры — только у карточки, открытой в окне: подпись о превью (речи нет,
+ * исходник не открылся) говорит про то, что видно сейчас. */
+export function CardSubtitlePanel({ domKey, actions = /** @type {PanelActions | null} */ (null) }) {
+  const open = useSyncExternalStore(editorSession.subscribe, () => editorSession.getSnapshot().selectedKey === domKey);
+  const subscribeNote = useCallback(listener => subtitleNoteStore.subscribe(domKey, listener), [domKey]);
+  const readNote = useCallback(() => subtitleNoteStore.getSnapshot(domKey), [domKey]);
+  const note = useSyncExternalStore(subscribeNote, readNote, readNote);
+  if (!open) return null;
+  return <ConnectedSubtitlePanel store={subtitleSelectionStore} domKey={domKey} note={note}
+    onChange={change => actions?.subtitleChange(domKey, change)} />;
 }
