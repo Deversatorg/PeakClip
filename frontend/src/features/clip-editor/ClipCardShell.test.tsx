@@ -7,6 +7,7 @@ import { restoreStore } from './restoreStore'
 import { colorGradeStore } from './colorGradeStore'
 import * as framingStore from './framingStore'
 import { titleStyleStore } from './titleStyleStore'
+import { footageSelectionStore } from './footageSelectionStore'
 
 const common = {
   domKey: 'clip-a', mainUrl: '/media/a.mp4', mainFmt: '16:9', onTabSelect: () => {}, onTabClear: () => {},
@@ -124,6 +125,23 @@ describe('ClipCardShell', () => {
     const { container } = render(<article><ClipCardShell {...common} musicPort={musicPort} /></article>)
     fireEvent.click(container.querySelector('.clip__panel[data-tab="music"] .clip__track-pick')!)
     expect(pick).toHaveBeenCalledWith('clip-a', 't1')
+  })
+
+  it('the footage tab gets the page port: removing the pick goes out with the card key', () => {
+    footageSelectionStore.setPick('clip-a', { id: 'f1', title: 'Loop', position: 'top', share: 0.5, focus: 0.5,
+      start: 0, volume: 0, scale: 1 })
+    const clear = vi.fn()
+    const state = { category: 'all', items: [], loading: false, error: false, data: null, uploadOpen: false, uploadStatus: null }
+    const footagePort = { catalog: { ensure: () => state, getSnapshot: () => state, subscribe: () => () => {} },
+      release: vi.fn(), added: vi.fn(), pick: vi.fn(), remove: vi.fn(), position: vi.fn(), value: vi.fn(), clear } as never
+    try {
+      const { container } = render(<article><ClipCardShell {...common} footage={{ ...common.footage, vertical: true }}
+        footagePort={footagePort} /></article>)
+      fireEvent.click(container.querySelector('.clip__panel[data-tab="footage"] .clip__foot-remove')!)
+      expect(clear).toHaveBeenCalledWith('clip-a')
+    } finally {
+      footageSelectionStore.clearAll()
+    }
   })
 
   it('adds rating and vote sections only when supplied, with optional vertical footage hosts', () => {

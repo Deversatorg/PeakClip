@@ -12,17 +12,15 @@ describe('footage upload handoff', () => {
     const oldCard: Card = { dataset: { clipKey: 'same-clip' } }
     const newCard: Card = { dataset: { clipKey: 'same-clip' } }
     let current = oldCard
-    const mounted = new Set<Card>()
-    const render = vi.fn((card: Card) => { mounted.add(card) })
-    const islands = { island: (card: Card, name: string) => name === 'footageCatalog' && mounted.has(card) ? {} : null }
+    // С 5.6.5г библиотеку рисует сама карточка: она есть, пока карточка в списке.
+    const shown = vi.fn((card: Card | null) => !!card)
     const controller = { setCategory: vi.fn(), setUploadStatus: vi.fn() }
     const fill = vi.fn(async (card: Card) => { if (card === oldCard) current = newCard })
     const pick = vi.fn()
     const scope = sliceLegacy<Scope>(['footageAdded', 'setFootageAddStatus'], {
       stageCard: () => current,
-      islands,
+      footageCatalogShown: shown,
       footageCatalogController: controller,
-      renderFootageCatalog: render,
       loadFootageCatalog: vi.fn(),
       fillFootageGrid: fill,
       pickFootage: pick,
@@ -35,6 +33,6 @@ describe('footage upload handoff', () => {
 
     scope.setFootageAddStatus('same-clip', 'Добавлено', 'success')
     expect(controller.setUploadStatus).toHaveBeenCalledWith('same-clip', { text: 'Добавлено', kind: 'success' })
-    expect(render).toHaveBeenLastCalledWith(newCard)
+    expect(shown).toHaveBeenLastCalledWith(newCard)
   })
 })

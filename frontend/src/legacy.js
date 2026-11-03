@@ -17,9 +17,7 @@ import { restoreClipTitle } from './shared/api/restoreTitle';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { musicLaneStore } from './features/clip-editor/musicLaneStore';
 import { musicPanelStore } from './features/clip-editor/musicPanelStore';
-import { ConnectedFootageSelection } from './features/clip-editor/ConnectedFootageSelection.jsx';
 import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
-import ConnectedFootageCatalog from './features/clip-editor/ConnectedFootageCatalog.jsx';
 import { FootageCatalogController } from './features/clip-editor/footageCatalogController';
 import FootageComposite from './features/clip-editor/FootageComposite.jsx';
 import * as versionStore from './features/clip-editor/versionStore';
@@ -865,6 +863,7 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
     onRestore: (key, button) => versionActions.restore(button.closest('.clip'), currentTr()),
     panelActions,
     musicPort,
+    footagePort,
   }, opts);
 }
 
@@ -974,15 +973,10 @@ function subPositionName(tr, position) {
    такая панель — остров внутри корня карточки (clipCardShellHost.mountIsland):
    снятие или замена карточки снимает и её панели, отдельной уборки перед
    reconcileClips больше нет. Заголовок, цвет, кадр и субтитры карточка рисует
-   сама (cardPanels, порции 5.6.5а и 5.6.5б), музыку — тоже (musicPanels, 5.6.5в). */
+   сама (cardPanels, порции 5.6.5а и 5.6.5б), музыку (musicPanels, 5.6.5в) и
+   вставку (footagePanels, 5.6.5г) — тоже. */
 const islands = clipCardShellHost;
 const voteControllers = new Map(); // one request queue per job and server clip key
-
-/* Карточка списка, у которой смонтирован остров name. */
-function islandCard(key, name) {
-  const card = stageCard(key);
-  return card && islands.island(card, name) ? card : null;
-}
 
 function renderClipExtra(card, entry) {
   const host = card?.querySelector('.clip__extra-mount');
@@ -1124,31 +1118,6 @@ function renderFootageComposite(card) {
     getGradeFilter: () => previewColorFilter(colorGrades.get(key), colorPreviewStore.getSnapshot(key)) || 'none',
     thumbUrl: footageThumb,
   });
-}
-
-function renderFootageCatalog(card) {
-  const key = card && card.dataset.clipKey;
-  const host = card && card.querySelector('.clip__foot-catalog-mount');
-  if (!key || !host || !card.isConnected) return;
-  footageCatalogController.ensure(key);
-  islands.mountIsland(card, 'footageCatalog', host, createElement(ConnectedFootageCatalog, {
-    controller: footageCatalogController, selectionStore: footageSelectionStore, domKey: key,
-    onAdded: item => footageAdded(key, item),
-    onPick: id => pickFootage(card, id),
-    onDelete: id => deleteFootage(card, id),
-  }), { afterRelease: () => footageCatalogController.dispose(key) });
-}
-
-function renderFootageSelection(card) {
-  const key = card && card.dataset.clipKey;
-  const host = card && card.querySelector('.clip__foot-pick-mount');
-  if (!key || !host || !card.isConnected) return;
-  islands.mountIsland(card, 'footageSelection', host, createElement(ConnectedFootageSelection, {
-    store: footageSelectionStore, domKey: key,
-    onPosition: position => changeFootagePosition(card, position),
-    onValue: (name, value) => changeFootageValue(card, name, value),
-    onRemove: () => removeFootagePick(card),
-  }), { afterRelease: () => footageSelectionStore.setStatus(key, null) });
 }
 
 function setSubtitleNote(card, text) {
@@ -1707,10 +1676,24 @@ function changeMusicVolume(card, name, value) {
 const footageCatalogController = new FootageCatalogController({
   fetchCatalog: () => fetchJson('/api/footage'),
   onLoaded: key => {
-    const card = islandCard(key, 'footageCatalog');
-    if (card) syncFootagePick(card);
+    const card = stageCard(key);
+    if (footageCatalogShown(card)) syncFootagePick(card);
   },
 });
+/* Вкладка «Вставка» карточки (features/clip-editor/footagePanels, порция
+   5.6.5г): панель знает ключ карточки, страница — подготовку ролика, память
+   выбора и кадр поверх плеера. */
+const footagePort = {
+  catalog: footageCatalogController,
+  release: key => footageCatalogController.dispose(key),
+  added: (key, item) => footageAdded(key, item),
+  pick: (key, id) => withCard(key, card => pickFootage(card, id)),
+  remove: (key, id) => withCard(key, card => deleteFootage(card, id)),
+  position: (key, position) => withCard(key, card => changeFootagePosition(card, position)),
+  value: (key, name, value) => withCard(key, card => changeFootageValue(card, name, value)),
+  clear: key => withCard(key, removeFootagePick),
+};
+
 function footageState(domKey) {
   return footageSelectionStore.ensure(domKey);
 }
@@ -1791,29 +1774,21 @@ function footageThumb(id) { return `/api/footage/${encodeURIComponent(id)}/thumb
 function fillFootageGrid(card) {
   const panel = card.querySelector('.clip__footpanel');
   if (!panel || panel.dataset.vertical !== '1') return;
-  renderFootageCatalog(card);
-  if (!islands.island(card, 'footageCatalog')) return;
+  if (!footageCatalogShown(card)) return;
   return footageCatalogController.load(card.dataset.clipKey);
 }
 
-/* Блок выбранного ролика, отметки на плитках, сводка на кнопке вкладки и
-   предпросмотр — из одного состояния. */
+/* Библиотека вставки — у карточки с вертикалью, пока та в списке
+   (CardFootagePanel рисует её вместе с панелью). */
+function footageCatalogShown(card) {
+  return !!card?.isConnected && !!card.querySelector('.clip__foot-catalog-mount');
+}
+
+/* Блок выбранного ролика, отметки на плитках, сводку на кнопке вкладки и
+   подпись о вшитом карточка рисует из footageSelectionStore сама; здесь —
+   кадр поверх плеера по тому же состоянию. */
 function syncFootagePick(card) {
-  const panel = card.querySelector('.clip__footpanel');
-  if (!panel) return;
-  const tr = currentTr();
-  const state = footageState(card.dataset.clipKey);
-  const pick = state.pick;
-  renderFootageSelection(card);
-  const note = panel.querySelector('.clip__foot-state');
-  if (note) {
-    note.textContent = pick && state.burned === footageLayoutKey(pick)
-      ? t(tr, 'js_foot_burned_same', 'Эта вставка уже вшита в файл.')
-      : !pick && state.burned
-        ? t(tr, 'js_foot_burned_gone', 'Вставка убрана, но в файле она ещё есть. Нажмите «Вшить в MP4», чтобы убрать её из видео.')
-        : '';
-  }
-  renderFootageCatalog(card);
+  if (!card.querySelector('.clip__footpanel')) return;
   applyFootagePreview(card);
 }
 
@@ -1978,9 +1953,7 @@ async function pickFootage(card, id) {
 function setFootageAddStatus(cardOrKey, text, kind) {
   const key = typeof cardOrKey === 'string' ? cardOrKey : cardOrKey?.dataset.clipKey;
   const card = stageCard(key);
-  if (!card) return;
-  renderFootageCatalog(card);
-  if (islands.island(card, 'footageCatalog')) footageCatalogController.setUploadStatus(key, text ? { text, kind } : null);
+  if (footageCatalogShown(card)) footageCatalogController.setUploadStatus(key, text ? { text, kind } : null);
 }
 
 /* Новый свой ролик в библиотеке: показать раздел «Своё» и сразу поставить
@@ -1991,8 +1964,7 @@ async function footageAdded(cardOrKey, item) {
   loadFootageCatalog(true);
   let card = stageCard(key);
   while (card) {
-    renderFootageCatalog(card);
-    if (islands.island(card, 'footageCatalog')) footageCatalogController.setCategory(key, 'own');
+    if (footageCatalogShown(card)) footageCatalogController.setCategory(key, 'own');
     await fillFootageGrid(card);
     const current = stageCard(key);
     if (current === card) break;
@@ -2516,8 +2488,6 @@ function renderClips(clips, partial) {
       const input = card.querySelector('.clip__title-input');
       if (input) input.disabled = true;
     }
-    renderFootageSelection(card);
-    renderFootageCatalog(card);
     if (card.dataset.clipKey === STAGE_KEY && editorSession.getSnapshot().tab === 'music') fillMusicList(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
     // карточка помнит прежнее (правки могли быть и не вшиты).

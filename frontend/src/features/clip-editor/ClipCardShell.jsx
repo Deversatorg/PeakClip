@@ -3,12 +3,13 @@ import ClipRating from './ClipRating.jsx';
 import ConnectedClipTabs from './ConnectedClipTabs.jsx';
 import RestoreButton from './RestoreButton.jsx';
 import { CardColorPanel, CardFramePanel, CardSubtitlePanel, CardTitlePanel } from './cardPanels.jsx';
+import { CardFootagePanel } from './footagePanels.jsx';
 import { CardMusicPanel } from './musicPanels.jsx';
 import { editorSession } from './editorSession';
 
-/* Панели вкладок. Заголовок, цвет, кадр (порция 5.6.5а), субтитры (5.6.5б)
-   и музыку (5.6.5в, musicPanels) карточка рисует сама; во вставку legacy.js
-   пока монтирует острова.
+/* Панели вкладок карточка рисует сама: заголовок, цвет, кадр (порция 5.6.5а),
+   субтитры (5.6.5б), музыку (5.6.5в, musicPanels) и вставку (5.6.5г,
+   footagePanels).
    Субтитры — у клипа со словами; без них панель объясняет, почему их нет. */
 function panelContent(id, domKey, words, panels, actions) {
   if (id === 'title') return <div className="clip__title-mount" data-clip-seconds={panels.titleSeconds}>
@@ -31,7 +32,8 @@ export default function ClipCardShell({
   onTabClear = /** @type {((domKey: string, tab: string, button: HTMLButtonElement) => void) | null} */ (null),
   onRestore = /** @type {((domKey: string, button: HTMLButtonElement) => void) | null} */ (null),
   panelActions = /** @type {import('./clipCardModel').PanelActions | null} */ (null),
-  musicPort = /** @type {import('./clipCardModel').MusicPort | null} */ (null), hasExtras, rating, vote,
+  musicPort = /** @type {import('./clipCardModel').MusicPort | null} */ (null),
+  footagePort = /** @type {import('./clipCardModel').FootagePort | null} */ (null), hasExtras, rating, vote,
   music, footage, panels = /** @type {{ titleSeconds: string | number, subsWarning: string }} */ ({ titleSeconds: '', subsWarning: '' }), missingPanelText, restore = /** @type {{ visible: boolean, label: string } | null} */ (null),
 }) {
   // Открытая вкладка — одна на окно (editorSession): у карточки её может не быть.
@@ -47,15 +49,8 @@ export default function ClipCardShell({
         {tabs.map(({ id }) => <div className="clip__panel" role="region"
           data-tab={id} id={`clippanel-${domKey}-${id}`}
           aria-labelledby={`cliptab-${domKey}-${id}`} hidden={id !== tab} key={id}>
-          {id === 'music' ? <CardMusicPanel domKey={domKey} music={music} port={musicPort} /> : id === 'footage' ? <div className="clip__style clip__footpanel"
-            data-clip-id={domKey} data-vertical={footage.vertical ? '1' : '0'}>
-            {footage.vertical ? <>
-              <div className="clip__panel-head"><p className="clip__panel-hint">{footage.hint}</p></div>
-              <div className="clip__foot-pick-mount" />
-              <p className="clip__foot-state" aria-live="polite" />
-              <div className="clip__foot-catalog-mount" />
-            </> : <p className="clip__panel-empty">{footage.noVertical}</p>}
-          </div> : panelContent(id, domKey, words, panels, panelActions) ?? <p className="clip__panel-empty">{missingPanelText}</p>}
+          {id === 'music' ? <CardMusicPanel domKey={domKey} music={music} port={musicPort} /> : id === 'footage' ? <CardFootagePanel domKey={domKey} footage={footage} port={footagePort} />
+            : panelContent(id, domKey, words, panels, panelActions) ?? <p className="clip__panel-empty">{missingPanelText}</p>}
         </div>)}
         {hasExtras || rating ? <div className="clip__extra">
           <div className="clip__extra-mount" />

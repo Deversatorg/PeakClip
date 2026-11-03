@@ -2,6 +2,7 @@ import { GRADE_HINT, GRADES, gradeLabel } from '../../clipGrades'
 import { mediaUrl } from '../../shared/api/clipUrls'
 import { clock } from '../../shared/format/clock'
 import type { ClipRatings } from '../clips/clipRatings'
+import type { FootageCatalogController } from './footageCatalogController'
 import type { MusicCatalogController } from './musicCatalogController'
 import type { MusicPick } from './musicPickStore'
 import { clipServerKey } from '../clips/clipRules'
@@ -110,6 +111,22 @@ export interface MusicPort {
   burn(domKey: string, checked: boolean): void
 }
 
+/** Вкладка «Вставка» карточки (footagePanels.jsx): библиотека — контроллер
+ * страницы, щелчки — её действия (подготовить ролик, запомнить выбор, собрать
+ * кадр поверх плеера). */
+export interface FootagePort {
+  catalog: FootageCatalogController
+  /** Карточку сняли: её раздел библиотеки больше не нужен. */
+  release(domKey: string): void
+  added(domKey: string, item: object): void
+  pick(domKey: string, id: string): void
+  remove(domKey: string, id: string): void
+  position(domKey: string, position: string): void
+  value(domKey: string, name: string, value: number): void
+  /** «Убрать вставку». */
+  clear(domKey: string): void
+}
+
 export interface CardModelContext {
   say: Say
   /** Запуск страницы — если у клипа нет своего run_id. */
@@ -123,6 +140,7 @@ export interface CardModelContext {
   onRestore: (domKey: string, button: HTMLButtonElement) => void
   panelActions: PanelActions
   musicPort: MusicPort
+  footagePort: FootagePort
 }
 
 export interface CardModelOptions {
@@ -182,6 +200,7 @@ export function clipCardModel(c: Clip, i: number, domKey: string, ctx: CardModel
     onRestore: ctx.onRestore,
     panelActions: ctx.panelActions,
     musicPort: ctx.musicPort,
+    footagePort: ctx.footagePort,
     tabs,
     onTabSelect: ctx.onTabSelect,
     onTabClear: ctx.onTabClear,
