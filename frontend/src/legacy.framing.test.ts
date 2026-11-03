@@ -3,6 +3,7 @@ import { expect, it } from 'vitest'
 import { storedClipUrl, storeClipData as storeClipDataOf } from './features/clips/clipStore'
 import * as framingStore from './features/clip-editor/framingStore'
 import { ExportUiStore } from './features/clip-editor/exportUiStore'
+import { RestoreStore, restorableOf } from './features/clip-editor/restoreStore'
 import { clipFileLinksStore, type ClipFileLinks } from './features/clip-editor/clipFileLinksStore'
 import { clipTitleStore } from './features/clip-editor/clipTitleStore'
 import legacySource from './legacy.js?raw'
@@ -68,7 +69,6 @@ interface FramingState {
 // Всё, что тест берёт у вырезанного legacy.js или подменяет в нём по ходу.
 interface Scope {
   syncRestore: unknown
-  disarmRestore: unknown
   CLIP_STORE: Map<string, { url: string }>
   CURRENT_RUN_ID?: string | null
   framingState(key: string): FramingState
@@ -88,12 +88,15 @@ function createSandbox(): Scope {
   clipFileLinksStore.clearAll()
   clipTitleStore.clearAll()
   return sliceLegacy<Scope>(
-    ['clipTitle', 'setClipTitle', 'clipFileLinks', 'updateClipFileLinks', 'recoverClipUrl', 'storeClipData', 'syncRestore', 'disarmRestore', 'applyBurnResult', 'applyFramingResult'],
+    ['clipTitle', 'setClipTitle', 'clipFileLinks', 'updateClipFileLinks', 'recoverClipUrl', 'storeClipData', 'syncRestore', 'applyBurnResult', 'applyFramingResult'],
     {
       console,
       CLIP_STORE: new Map(),
       // Export panel state is empty here; these tests exercise clip URLs and titles.
       exportUiStore: new ExportUiStore(),
+      // «Вернуть исходное видео» с 5.6.3 — restoreStore (RestoreButton); ссылкам клипа не нужна.
+      restoreStore: new RestoreStore(),
+      restorableOf,
       titleStyles: new Map(),
       colorGrades: new Map(),
       framingStore,

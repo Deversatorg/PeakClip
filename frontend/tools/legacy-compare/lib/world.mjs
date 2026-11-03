@@ -76,6 +76,14 @@ export async function buildSide(kind, slice, { reader }) {
   for (const rel of wanted) {
     if (!seen.has(rel)) throw new Error(`legacy.js (${reader.label}) не импортирует ${rel}, а срез его ждёт`)
   }
+  // Модули, которые legacy.js сам больше не импортирует (их зовут другие модули),
+  // а функции сверяются: на новой стороне — экспорт как есть, без проверки импорта.
+  if (kind === 'new') {
+    for (const rel of slice.directModules ?? []) {
+      const { exports } = await loader.load(rel)
+      for (const [name, value] of Object.entries(exports)) available.set(name, value)
+    }
+  }
 
   // Чистые константы может использовать только модуль, без прямого импорта
   // в legacy.js. Для сверки берём их из экспортов того же модуля.

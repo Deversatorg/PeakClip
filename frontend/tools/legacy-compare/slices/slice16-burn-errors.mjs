@@ -2,8 +2,10 @@
 
    Что сверяется: workRefusalText и burnErrorText. Старая сторона — legacy.js на
    5fc8b78 (конец 5.6.1): функции принимали словарь страницы и звали t(tr, …).
-   Новая — обёртки legacy.js, которые отдают модулю перевод через sayIn. Обе
-   стороны переводят настоящим t этой стороны, и журнал пишет каждый ключ.
+   Новая — функции модуля, которым перевод приходит функцией (с 5.6.3 их зовут
+   versionActions и titleBurn; обёрток в legacy.js больше нет). Случаи зовут
+   pageWorkRefusalText и pageBurnErrorText: старая сторона отдаёт словарь,
+   новая — перевод из того же словаря настоящим t этой стороны.
 
    Входы: ошибки без статуса, со статусами отказов и сбоев (в том числе строкой
    и NaN), с причинами очереди и паузы, с типом ожидания; не объекты; словари,
@@ -35,23 +37,30 @@ const dictionary = r => r.pick([
 
 export default {
   id: 16, title: 'тексты отказов работы с клипом (features/clip-editor/burnErrors)', base: '5fc8b78',
-  modules: ['features/clip-editor/burnErrors.ts'],
+  // legacy.js сам burnErrors не импортирует: тексты зовут versionActions и titleBurn.
+  modules: [],
+  directModules: ['features/clip-editor/burnErrors.ts'],
   functions: ['workRefusalText', 'burnErrorText'],
-  // Новая сторона: обёртки legacy.js переводят через sayIn.
-  helpers: ['sayIn'],
   stubs(tools) {
     const cur = tools.cur
     const realT = tools.realFunction('t')
-    return {
+    /** @type {Record<string, any>} */
+    const box = {
       t: (/** @type {any} */ tr, /** @type {string} */ key, /** @type {unknown} */ fallback) => {
         cur.log.push(['t', key])
         return realT(tr, key, fallback)
       },
     }
+    const page = (/** @type {string} */ name) => (/** @type {unknown} */ err, /** @type {unknown} */ tr) =>
+      tools.kind === 'old' ? box[name](err, tr)
+        : box[name](err, (/** @type {string} */ key, /** @type {string} */ fallback) => box.t(tr, key, fallback))
+    box.pageWorkRefusalText = page('workRefusalText')
+    box.pageBurnErrorText = page('burnErrorText')
+    return box
   },
   cases: {
-    workRefusalText(r) { return { args: [error(r), dictionary(r)] } },
-    burnErrorText(r) { return { args: [error(r), dictionary(r)] } },
+    workRefusalText(r) { return { fn: 'pageWorkRefusalText', args: [error(r), dictionary(r)] } },
+    burnErrorText(r) { return { fn: 'pageBurnErrorText', args: [error(r), dictionary(r)] } },
   },
   mutations: [
     { id: 'refusal-storage', file: 'features/clip-editor/burnErrors.ts',
@@ -70,7 +79,5 @@ export default {
       from: 'if (status === 400) return err!.message', to: "if (status === 400) return say('js_burn_err_encode', '')" },
     { id: 'burn-5xx-boundary', file: 'features/clip-editor/burnErrors.ts',
       from: 'if (status >= 500) return', to: 'if (status > 500) return' },
-    { id: 'wrapper-wrong-say', file: 'legacy.js',
-      from: 'return burnErrorTextOf(err, sayIn(tr));', to: 'return burnErrorTextOf(err, sayIn({}));' },
   ],
 }

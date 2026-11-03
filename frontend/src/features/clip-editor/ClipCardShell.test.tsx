@@ -3,6 +3,7 @@ import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import ClipCardShell from './ClipCardShell'
 import { editorSession } from './editorSession'
+import { restoreStore } from './restoreStore'
 
 const common = {
   domKey: 'clip-a', mainUrl: '/media/a.mp4', mainFmt: '16:9', onTabSelect: () => {}, onTabClear: () => {},
@@ -22,16 +23,17 @@ describe('ClipCardShell', () => {
   beforeEach(() => { editorSession.selectTab('title') })
   afterEach(() => { editorSession.selectTab(null) })
 
-  it('renders the restore control in the footer, hidden unless the clip is restorable', () => {
+  it('renders the restore control in the footer; whether it shows is the restore store', () => {
+    restoreStore.reset('clip-a', false)
     const view = render(<article><ClipCardShell {...common} restore={{ visible: false, label: 'Вернуть исходное видео' }} /></article>)
     const button = view.container.querySelector('.clip__foot .clip__restore')
     expect(button).toHaveTextContent('Вернуть исходное видео')
     expect(button).toHaveClass('hidden')
     expect(button).toHaveAttribute('data-clip-id', 'clip-a')
+    act(() => { restoreStore.setVisible('clip-a', true) })
+    expect(button).not.toHaveClass('hidden')
     view.unmount()
-    const shown = render(<article><ClipCardShell {...common} restore={{ visible: true, label: 'Вернуть' }} /></article>)
-    expect(shown.container.querySelector('.clip__restore')).not.toHaveClass('hidden')
-    shown.unmount()
+    restoreStore.clear()
     expect(render(<article><ClipCardShell {...common} /></article>).container.querySelector('.clip__restore')).toBeNull()
   })
 

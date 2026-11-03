@@ -3,14 +3,12 @@ import { beforeEach, expect, it } from 'vitest'
 import {
   footageForBurn as footageForBurnOf,
   footageLayoutKey,
-  footageSummary as footageSummaryOf,
   type FootageBurn,
 } from './features/clip-editor/footageLayout'
 import type { FootagePick } from './shared/media/footage'
 import { footageStoreKey, readFootageState } from './shared/storage/footageStore'
 import { FootageSelectionStore, type FootageSelectionSnapshot } from './features/clip-editor/footageSelectionStore'
 import { sliceLegacy } from './test/legacySlice'
-import { footagePositionLabel as footagePositionLabelOf } from './features/clip-editor/tabSummary'
 
 // Вкладка «Вставка» в legacy.js: обёртки, которые читают состояние из
 // FootageSelectionStore, карточку клипа и перевод: footageForBurn,
@@ -32,10 +30,7 @@ type Translations = Record<string, string>
 
 // Всё, что тест берёт у вырезанного legacy.js.
 interface Scope {
-  sayIn(tr: Translations): (key: string, fallback: string) => string
   footageState(domKey: string): FootageSelectionSnapshot
-  footagePositionLabel(tr: Translations, position: string): string
-  footageSummary(pick: FootagePick | null, tr: Translations): string
   footageForBurn(card: Card): FootageBurn | null
   restoreFootageState(domKey: string, runId: string, candidate: string): void
   storeFootage(card: Card): void
@@ -66,9 +61,6 @@ beforeEach(() => {
   scope = sliceLegacy<Scope>(
     [
       'footageState',
-      'sayIn',
-      'footagePositionLabel',
-      'footageSummary',
       'footageForBurn',
       'restoreFootageState',
       'storeFootage',
@@ -83,8 +75,6 @@ beforeEach(() => {
       },
       // Импорты legacy.js из модулей — под теми же именами.
       footageForBurnOf,
-      footageSummaryOf,
-      footagePositionLabelOf,
       readFootageState,
       footageStoreKey,
     },
@@ -108,15 +98,6 @@ it('без выбора и без вертикали вставки нет', () 
   expect(scope.footageForBurn(card('empty'))).toBeNull()
   selectionStore.setPick('wide', { ...pick })
   expect(scope.footageForBurn(card('wide', false)), 'горизонтальный клип').toBeNull()
-})
-
-it('сводка на кнопке вкладки', () => {
-  // Без вставки кнопка вкладки чистая — ни «без вставки», ни других надписей.
-  expect(scope.footageSummary(null, {})).toBe('')
-  expect(scope.footageSummary(pick, {})).toBe('GTA 5 · снизу 45%')
-  expect(scope.footageSummary({ ...pick, position: 'top', share: 0.3 }, {})).toBe(
-    'GTA 5 · сверху 30%',
-  )
 })
 
 it('выбор и отметка «вшито» возвращаются после перезагрузки', () => {

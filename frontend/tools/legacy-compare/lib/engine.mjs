@@ -48,6 +48,7 @@ import { canon, canonErr, caseSeed, decode, isMeaningful, makeRng } from './obse
  * @property {string} base                    коммит перед срезом: от него берётся старый legacy.js
  * @property {string[]} modules               модули новой стороны (от frontend/src), которые legacy.js импортирует
  * @property {string[]} [oldModules]          модули старой стороны, нужные старому коду (берутся на базовом коммите)
+ * @property {string[]} [directModules]       модули новой стороны, которые legacy.js сам не импортирует: их функции сверяются напрямую
  * @property {string[]} functions             имена функций: в старом legacy.js это функции, в новом — импорт или обёртка
  * @property {string[]} [helpers]             ещё функции нового legacy.js, нужные обёрткам
  * @property {string[]} [oldHelpers]          ещё функции старого legacy.js, нужные старому коду

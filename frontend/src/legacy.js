@@ -49,15 +49,13 @@ import { createClipDeletes } from './features/clips/clipDeletes';
 import { createClipExtension } from './features/clips/clipExtension';
 import { createClipRatings } from './features/clips/clipRatings';
 import { createTitleBurn } from './features/clip-editor/titleBurn';
-import { burnErrorText as burnErrorTextOf, workRefusalText as workRefusalTextOf } from './features/clip-editor/burnErrors';
+import { createVersionActions } from './features/clip-editor/versionActions';
+import { restorableOf, restoreStore } from './features/clip-editor/restoreStore';
 import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
   RANK_SRC, VERT_KEY, clipCardModel as clipCardModelOf, clipExtrasModel as clipExtrasModelOf, isNativeVertical,
 } from './features/clip-editor/clipCardModel';
-import {
-  framingModeLabels as framingModeLabelsOf,
-  footagePositionLabel as footagePositionLabelOf, subPositionLabel, subStyleLabel, titlePositionLabel,
-} from './features/clip-editor/tabSummary';
+import { subPositionLabel, subStyleLabel } from './features/clip-editor/tabSummary';
 import { saveRating } from './shared/api/clipRatings';
 import { reconcileClips } from './features/clips/reconcileClips';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
@@ -134,7 +132,6 @@ import { footageStoreKey, readFootageState } from './shared/storage/footageStore
 import {
   footageLayoutKey,
   footageForBurn as footageForBurnOf,
-  footageSummary as footageSummaryOf,
 } from './features/clip-editor/footageLayout';
 // Правила набора клипов — чистые функции: ключи клипов, что можно делать с
 // набором, заготовки дорезки. Те, что читают состояние страницы (clipHidden,
@@ -292,6 +289,7 @@ const EXT_POLL_MS = 2000;
 const clipExtension = clipExtensionOfPage();
 const clipRatings = clipRatingsOfPage();
 const titleBurn = titleBurnOfPage();
+const versionActions = versionActionsOfPage();
 
 
 
@@ -521,6 +519,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   RUN_UNION = false;
   clipExtension.reset();
   clipRatings.reset();
+  restoreStore.clear();
   closeMoments();
   syncManage();
 }
@@ -854,6 +853,7 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
     ratings: clipRatings,
     onTabSelect: selectClipTab,
     onTabClear: (key, id, button) => clearClipTab(button.closest('.clip'), id, button),
+    onRestore: (key, button) => versionActions.restore(button.closest('.clip'), currentTr()),
   }, opts);
 }
 
@@ -1903,16 +1903,6 @@ function cleanSourceUrl(card, player) {
   }).toString();
 }
 
-function footagePositionLabel(tr, position) {
-  return footagePositionLabelOf(sayIn(tr), position);
-}
-
-/* Сводка на кнопке вкладки. Подпись положения (footagePositionLabel с переводом
-   страницы) уходит в ядро функцией: без вставки её не зовут. */
-function footageSummary(pick, tr) {
-  return footageSummaryOf(pick, position => footagePositionLabel(tr, position));
-}
-
 /* Что уходит в прожиг: выбранный ролик и раскладка. null — кадр как есть.
    Вставка ложится только на вертикальную версию: класс карточки читается,
    лишь когда выбор есть. */
@@ -2625,6 +2615,8 @@ function renderClips(clips, partial) {
     versionStore.reset(key, seed.versions, seed.activeVersion);
   });
   fresh.forEach(card => titleOverlayViewStore.reset(card.dataset.clipKey));
+  // «Вернуть исходное видео» новой карточки — как сказал сервер (restorable).
+  fresh.forEach(card => restoreStore.reset(card.dataset.clipKey, !!cardEntries.get(card.dataset.clipKey)?.clip.restorable));
   // Колоду рисует React (ClipDeck, порция 5.5б): модели плиток и порядок — сюда.
   deckStore.setItems(tiles.map(entry => entry.group ? { kind: 'group', group: entry.group }
     : entry.empty != null ? { kind: 'empty', text: entry.empty }
@@ -3410,10 +3402,6 @@ function titleStyleState(domKey, styleId, initial = null) {
   return titleStyles.get(domKey);
 }
 
-function positionLabel(tr, id) {
-  return titlePositionLabel(sayIn(tr), id);
-}
-
 function knobBounds(name, fallbackMin, fallbackMax) {
   const bounds = (titleStyleMeta && titleStyleMeta.bounds && titleStyleMeta.bounds[name]) || {};
   return {
@@ -3447,11 +3435,6 @@ function colorGradeState(domKey, initial = null) {
 
 function framingState(domKey, c = null) {
   return framingStore.ensure(domKey, c);
-}
-
-/* Названия режимов — одни на панель «Кадр 9:16» и на сводку на её кнопке. */
-function framingModeLabels(tr) {
-  return framingModeLabelsOf(sayIn(tr));
 }
 
 async function rerenderSingleFraming(card, tr) {
@@ -3526,195 +3509,43 @@ function setClipVersions(card, versions, active) {
   versionStore.setVersions(key, versions, current);
 }
 
-async function switchCardVersion(card, verId, tr) {
-  const key = card.dataset.clipKey;
-  if (!key) return;
-  // Пока идёт прожиг или другой запрос переключения, выбранный файл менять нельзя.
-  if (card.dataset.burning || versionStore.getSnapshot(key)?.busy) return;
-
-  let clipUrl = clipFileLinks(card)?.wideUrl;
-  if (!isValidClipUrl(clipUrl)) {
-    clipUrl = recoverClipUrl(card);
-  }
-  if (!isValidClipUrl(clipUrl)) {
-    versionStore.setUi(key, { busy: false, status: null,
-      error: t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).') });
-    return;
-  }
-
-  const epoch = versionStore.generation();
-  const keyEpoch = versionStore.keyGeneration(key);
-  const jobId = CURRENT_JOB;
-  const currentRun = () => versionStore.generation() === epoch
-    && versionStore.keyGeneration(key) === keyEpoch;
-  const currentCard = () => currentRun() && card.isConnected !== false;
-  versionStore.setUi(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…'), error: null });
-  let failure = '';
-  let note = '';
-  try {
-    const reply = await switchClipVersion(clipUrl, verId);
-    if (!currentCard()) return;
-    // Ответа нет (обрыв, 5xx, нечитаемое тело): сервер мог успеть переключить.
-    // Сверяемся с прогоном и ничего не повторяем сами (P08).
-    if (reply.kind === 'lost') {
-      const recovered = await reconcileClipVersion(card, verId, jobId, currentCard, tr);
-      // P 20e58ec: сервер успел переключить — так и сказать, а не промолчать.
-      if (recovered.matched) note = `✓ ${t(tr, 'js_framing_active_version', 'Активна версия')} ${verId}`;
-      if (recovered.stale || recovered.authExpired || recovered.matched) return;
-      failure = recovered.checked
-        ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (reply.status !== null ? `: HTTP ${reply.status}` : '')
-        : t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.');
-      return;
-    }
-    if (reply.kind === 'refused') throw Object.assign(
-      new Error(reply.detail ? String(reply.detail) : `HTTP ${reply.status}`), { status: reply.status });
-    const data = reply.data;
-
-    // Название — той версии, на которую переключились (сервер уже записал его
-    // в прогон), а не то, что набрано в поле: после «Исходника» поле
-    // показывало вшитый в другую версию заголовок, а история — прежний.
-    const versionTitle = typeof data.title === 'string' && data.title.trim()
-      ? data.title.trim() : clipTitle(card).trim();
-    [card].concat(twinCards(card)).forEach(target => {
+/* Переключение версии, «Вернуть исходное видео» и сверка потерянного ответа —
+   features/clip-editor/versionActions (порция 5.6.3). Здесь то, что про
+   страницу: как новая версия ложится на карточку и откуда брать прогон. */
+function versionActionsOfPage() {
+  return createVersionActions({
+    job: () => CURRENT_JOB,
+    versions: versionStore,
+    restores: restoreStore,
+    links: clipFileLinks,
+    recover: recoverClipUrl,
+    validUrl: isValidClipUrl,
+    switchVersion: switchClipVersion,
+    restoreTitle: restoreClipTitle,
+    fetchJob: jobId => fetchJob(jobId, null, { timeoutMs: 8000 }),
+    serverKey: clipServerKey,
+    twins: twinCards,
+    title: clipTitle,
+    applySwitched: (target, data, title, tr) => {
       restoreVersionTitleStyle(target, data.title_style, tr);
       restoreVersionColorGrade(target, data);
-      applyFramingResult(target, data, versionTitle, tr);
-    });
-
-  } catch (err) {
-    if (err.status === 401) sessionExpired();
-    failure = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: ${workRefusalText(err, tr) || err.message || String(err)}`;
-  } finally {
-    if (currentRun()) versionStore.setUi(key, { busy: false, status: failure ? null : note, error: failure || null });
-  }
-}
-
-/* «Вернуть исходное видео» (P 37301d4, 20e58ec, 6478259; перенос 7д). Видна,
-   когда у клипа есть исходник v1 и активна другая версия; сервер говорит это
-   полем restorable, а без него решают версии из ответа. */
-function syncRestore(card, data) {
-  const btn = card.querySelector('.clip__restore');
-  if (!btn) return;
-  const active = data.active_version || data.version_id;
-  const original = Array.isArray(data.versions)
-    && data.versions.some(version => (version.version_id || version.id) === 'v1');
-  const restorable = typeof data.restorable === 'boolean' ? data.restorable : original && active !== 'v1';
-  btn.classList.toggle('hidden', !restorable);
-  disarmRestore(card);
-}
-
-function disarmRestore(card) {
-  const btn = card.querySelector('.clip__restore');
-  if (!btn || btn.dataset.armed !== '1') return;
-  btn.dataset.armed = '';
-  btn.textContent = btn.dataset.idleText || btn.textContent;
-  btn.classList.remove('is-armed');
-}
-
-/* Возврат заменяет файл, как прожиг, и подтверждается так же: первый клик
-   говорит, что произойдёт, второй делает. Потерянный ответ сверяется с
-   прогоном (P08): успех — только если на сервере активна v1. */
-async function handleRestoreTitle(e) {
-  const btn = e.target.closest('.clip__restore');
-  if (!btn) return;
-  const card = btn.closest('.clip');
-  const key = card && card.dataset.clipKey;
-  if (!key || btn.disabled) return;
-  const tr = currentTr();
-  if (btn.dataset.armed !== '1') {
-    btn.dataset.armed = '1';
-    if (!btn.dataset.idleText) btn.dataset.idleText = btn.textContent.trim();
-    btn.textContent = t(tr, 'js_restore_confirm', 'Вернуть? Вшитый заголовок пропадёт, название станет прежним');
-    btn.classList.add('is-armed');
-    return;
-  }
-  if (card.dataset.burning || versionStore.getSnapshot(key)?.busy) return;
-  const statusEl = card.querySelector('.clip__title-status');
-  const show = (text, kind) => {
-    if (!statusEl) return;
-    statusEl.textContent = text;
-    statusEl.className = 'clip__title-status' + (kind ? ' is-' + kind : '');
-  };
-  const idle = () => {
-    btn.disabled = false;
-    btn.dataset.armed = '';
-    btn.classList.remove('is-armed');
-    btn.textContent = btn.dataset.idleText || t(tr, 'js_restore_btn', 'Вернуть исходное видео');
-  };
-  const links = clipFileLinks(card);
-  let clipUrl = links?.wideUrl;
-  if (!isValidClipUrl(clipUrl)) clipUrl = recoverClipUrl(card);
-  if (!isValidClipUrl(clipUrl)) {
-    show(t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).'), 'error');
-    idle();
-    return;
-  }
-
-  const epoch = versionStore.generation();
-  const keyEpoch = versionStore.keyGeneration(key);
-  const jobId = CURRENT_JOB;
-  const currentCard = () => versionStore.generation() === epoch
-    && versionStore.keyGeneration(key) === keyEpoch && card.isConnected !== false;
-  btn.disabled = true;
-  btn.textContent = t(tr, 'js_restoring', 'Возвращаю…');
-  try {
-    const vertical = clipFileLinks(card)?.verticalUrl;
-    const reply = await restoreClipTitle(clipUrl, isValidClipUrl(vertical) ? vertical : null);
-    if (!currentCard()) return;
-    if (reply.kind === 'restored') {
-      const data = reply.data;
-      const title = typeof data.title === 'string' ? data.title : '';
-      [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, title, tr));
-      show(t(tr, 'js_restored_ok', '✓ Возвращено исходное видео'), 'success');
-      return;
-    }
-    if (reply.kind === 'lost') {
-      const recovered = await reconcileClipVersion(card, 'v1', jobId, currentCard, tr);
-      if (recovered.stale) return;
-      if (recovered.authExpired) { show('', null); return; }
-      if (recovered.matched) { show(t(tr, 'js_restored_ok', '✓ Возвращено исходное видео'), 'success'); return; }
-      if (!recovered.checked) {
-        show(t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.'), 'error');
-        return;
-      }
-    }
-    const err = Object.assign(new Error(reply.kind === 'refused' && reply.detail ? String(reply.detail)
-      : `HTTP ${reply.status ?? 0}`), { status: reply.status });
-    if (err.status === 401) sessionExpired();
-    // 409 — точки возврата нет: это уже осмысленный текст сервера.
-    show(`${t(tr, 'js_restore_err', 'Не удалось вернуть')}: ` + (err.status === 409 ? err.message : burnErrorText(err, tr)), 'error');
-    if (statusEl) statusEl.title = err.message;
-    if (err.status === 409) btn.classList.add('hidden');
-  } finally {
-    if (card.isConnected !== false) idle();
-  }
-}
-
-/* Ответ переключения потерян. Перечитываем прогон и показываем версию, которая
-   на сервере действительно активна: успех — только если это выбранная.
-   stale — пока ждали, сменились прогон, аккаунт или карточка; checked: false —
-   проверить не удалось. */
-async function reconcileClipVersion(card, expected, jobId, currentCard, tr) {
-  if (!jobId || !card.dataset.serverKey) return { checked: false };
-  const reply = await fetchJob(jobId, null, { timeoutMs: 8000 });
-  if (!currentCard() || CURRENT_JOB !== jobId) return { stale: true };
-  if (reply.kind === 'signin') { sessionExpired(); return { authExpired: true }; }
-  const clips = reply.kind === 'snapshot' && Array.isArray(reply.data.clips) ? reply.data.clips : [];
-  const clip = clips.find(item => clipServerKey(item) === card.dataset.serverKey);
-  if (!clip || !clip.active_version) return { checked: false };
-  const shown = versionStore.getSnapshot(card.dataset.clipKey)?.activeVersion;
-  if (clip.active_version !== shown) {
-    const active = (clip.versions || []).find(v => (v.version_id || v.id) === clip.active_version);
-    const data = { ...clip, version_id: clip.active_version, restored: active?.kind === 'original' };
-    const title = typeof clip.title === 'string' && clip.title.trim()
-      ? clip.title.trim() : clipTitle(card).trim();
-    [card].concat(twinCards(card)).forEach(target => {
-      restoreVersionTitleStyle(target, clip.title_style, tr);
-      restoreVersionColorGrade(target, clip);
       applyFramingResult(target, data, title, tr);
-    });
-  }
-  return { checked: true, matched: clip.active_version === expected };
+    },
+    applyRestored: applyBurnResult,
+    sessionExpired,
+    t,
+  });
+}
+
+function switchCardVersion(card, verId, tr) {
+  return versionActions.switchTo(card, verId, tr);
+}
+
+/* «Вернуть исходное видео» видна, когда у клипа есть исходник v1 и активна
+   другая версия (restoreStore, RestoreButton). */
+function syncRestore(card, data) {
+  const key = card?.dataset.clipKey;
+  if (key) restoreStore.setVisible(key, restorableOf(data));
 }
 
 /* The active version carries the title styling baked into its MP4. Restore
@@ -4010,16 +3841,6 @@ function handlePlayerPause(e) {
   if (card) titleOverlayViewStore.setHidden(card.dataset.clipKey, false);
 }
 
-/* Тексты отказов работы с клипом — features/clip-editor/burnErrors (порция
-   5.6.2); здесь перевод страницы. */
-function workRefusalText(err, tr) {
-  return workRefusalTextOf(err, sayIn(tr));
-}
-
-function burnErrorText(err, tr) {
-  return burnErrorTextOf(err, sayIn(tr));
-}
-
 /* Разложить итог прожига по одной карточке: ссылки, кадр в плеере, поле.
    Вынесено из обработчика, потому что применять это нужно и ко второй карточке
    того же момента — файл-то один. */
@@ -4166,8 +3987,7 @@ function burnSingleCard(card, tr) {
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleRestoreTitle,
-                     handleRevealTab, handleTileClick,
+clipClickHandlers = [handleRevealTab, handleTileClick,
                      handleClipManageClick,
                      handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));

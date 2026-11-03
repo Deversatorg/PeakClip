@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import ClipRating from './ClipRating.jsx';
 import ConnectedClipTabs from './ConnectedClipTabs.jsx';
+import RestoreButton from './RestoreButton.jsx';
 import { editorSession } from './editorSession';
 
 /* Хозяева панелей, в которые legacy.js монтирует острова. Субтитры — у клипа
@@ -21,7 +22,8 @@ function panelContent(id, words, panels) {
 /** Render the stable DOM hosts owned by the legacy clip editor. */
 export default function ClipCardShell({
   domKey, mainUrl, mainFmt, words = false, tabs, onTabSelect = /** @type {((domKey: string, tab: string) => void) | null} */ (null),
-  onTabClear = /** @type {((domKey: string, tab: string, button: HTMLButtonElement) => void) | null} */ (null), hasExtras, rating, vote,
+  onTabClear = /** @type {((domKey: string, tab: string, button: HTMLButtonElement) => void) | null} */ (null),
+  onRestore = /** @type {((domKey: string, button: HTMLButtonElement) => void) | null} */ (null), hasExtras, rating, vote,
   music, footage, panels = /** @type {{ titleSeconds: string | number, subsWarning: string }} */ ({ titleSeconds: '', subsWarning: '' }), missingPanelText, restore = /** @type {{ visible: boolean, label: string } | null} */ (null),
 }) {
   // Открытая вкладка — одна на окно (editorSession): у карточки её может не быть.
@@ -66,9 +68,8 @@ export default function ClipCardShell({
         <footer className="clip__foot">
           <div className="clip__title-status" aria-live="polite" />
           <div className="clip__export-mount" data-href={mainUrl} data-fmt={mainFmt} />
-          {/* legacy.js показывает и прячет её по версиям клипа (syncRestore). */}
-          {restore ? <button type="button" className={`btn btn--sm btn--ghost clip__restore${restore.visible ? '' : ' hidden'}`}
-            data-clip-id={domKey}>{restore.label}</button> : null}
+          {/* Видна по версиям клипа (restoreStore): первый щелчок спрашивает, второй возвращает. */}
+          {restore ? <RestoreButton domKey={domKey} label={restore.label} onRestore={onRestore} /> : null}
         </footer>
       </div>
     </div>

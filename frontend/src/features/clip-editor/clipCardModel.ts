@@ -85,6 +85,8 @@ export interface CardModelContext {
   ratings: ClipRatings
   onTabSelect: (domKey: string, tab: TabId) => void
   onTabClear: (domKey: string, tab: TabId, button: HTMLButtonElement) => void
+  /** Второй щелчок по взведённой «Вернуть исходное видео». */
+  onRestore: (domKey: string, button: HTMLButtonElement) => void
 }
 
 export interface CardModelOptions {
@@ -141,6 +143,7 @@ export function clipCardModel(c: Clip, i: number, domKey: string, ctx: CardModel
     mainFmt: (vert || native) ? '9:16' : '16:9',
     // P 37301d4: после открытия прогона «Вернуть» видна, если сервер так сказал.
     restore: { visible: !!c.restorable, label: say('js_restore_btn', 'Вернуть исходное видео') },
+    onRestore: ctx.onRestore,
     tabs,
     onTabSelect: ctx.onTabSelect,
     onTabClear: ctx.onTabClear,
