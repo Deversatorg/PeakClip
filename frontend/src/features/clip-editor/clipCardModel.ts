@@ -2,6 +2,8 @@ import { GRADE_HINT, GRADES, gradeLabel } from '../../clipGrades'
 import { mediaUrl } from '../../shared/api/clipUrls'
 import { clock } from '../../shared/format/clock'
 import type { ClipRatings } from '../clips/clipRatings'
+import type { MusicCatalogController } from './musicCatalogController'
+import type { MusicPick } from './musicPickStore'
 import { clipServerKey } from '../clips/clipRules'
 import { toSeconds } from '../clips/peakChart'
 import { SUB_STYLE_LABEL_KEYS } from './subtitleModel'
@@ -89,6 +91,25 @@ export interface PanelActions {
   subtitleChange(domKey: string, change: object): void
 }
 
+/** Вкладка «Музыка» карточки (musicPanels.jsx): каталог — контроллер страницы,
+ * щелчки — её действия (плеер один на окно, выбор помнится, фрагмент
+ * рассаживается по форме звука). */
+export interface MusicPort {
+  catalog: MusicCatalogController
+  /** Карточку сняли: её поиск и отложенный запрос больше не нужны. */
+  release(domKey: string): void
+  query(domKey: string, query: string): void
+  more(domKey: string): void
+  pick(domKey: string, trackId: string): void
+  listen(domKey: string, trackId: string): void
+  volume(domKey: string, name: string, value: number): void
+  fragment(domKey: string, pick: MusicPick, commit: boolean): void
+  solo(domKey: string): void
+  tryOn(domKey: string): void
+  copy(domKey: string): Promise<boolean>
+  burn(domKey: string, checked: boolean): void
+}
+
 export interface CardModelContext {
   say: Say
   /** Запуск страницы — если у клипа нет своего run_id. */
@@ -101,6 +122,7 @@ export interface CardModelContext {
   /** Второй щелчок по взведённой «Вернуть исходное видео». */
   onRestore: (domKey: string, button: HTMLButtonElement) => void
   panelActions: PanelActions
+  musicPort: MusicPort
 }
 
 export interface CardModelOptions {
@@ -159,6 +181,7 @@ export function clipCardModel(c: Clip, i: number, domKey: string, ctx: CardModel
     restore: { visible: !!c.restorable, label: say('js_restore_btn', 'Вернуть исходное видео') },
     onRestore: ctx.onRestore,
     panelActions: ctx.panelActions,
+    musicPort: ctx.musicPort,
     tabs,
     onTabSelect: ctx.onTabSelect,
     onTabClear: ctx.onTabClear,

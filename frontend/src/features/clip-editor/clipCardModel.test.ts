@@ -14,7 +14,7 @@ const onRestore = () => {}
 const panelActions = { titleChange() {}, titleReturn() {}, titleReset() {}, titlePreset() {}, colorChange() {},
   colorReset() {}, frameRerender() {}, subtitleChange() {} }
 const ctx: CardModelContext = { say: (_key, fallback) => fallback, runId: 'page-run', music: true, ratings, onTabSelect,
-  onTabClear, onRestore, panelActions }
+  onTabClear, onRestore, panelActions, musicPort: {} as CardModelContext['musicPort'] }
 
 const clip = {
   uid: 'uid-1', candidate_id: 'c1', url: '/files/j/клип 1.mp4', vertical_url: null, duration_s: 30,
@@ -37,6 +37,7 @@ it('a plain clip: wide, hero first, rating asked, subtitles tab only with words'
   expect(model.onTabClear).toBe(onTabClear)
   expect(model.onRestore).toBe(onRestore)
   expect(model.panelActions).toBe(panelActions)
+  expect(model.musicPort).toBe(ctx.musicPort)
   expect(model.rating).toMatchObject({ candidate: 'c1', version: 'v1', ratings })
   expect(model.rating!.grades.map(g => g.label)).toEqual(['0 · Мимо', '1 · Слабый', '2 · Хороший', '3 · Очень сильный',
     'Invalid · видео / звук сломаны'])

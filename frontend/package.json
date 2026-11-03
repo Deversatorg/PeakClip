@@ -12,7 +12,7 @@
     "test:unit": "vitest run",
     "compare:legacy": "node --disable-warning=ExperimentalWarning tools/legacy-compare/run.mjs",
     "preview": "vite preview",
-    "test:browser": "node --test --test-concurrency=1 ../app/tests/test_run_form_browser.cjs ../app/tests/test_clip_editor_browser.cjs ../app/tests/test_music_footage_browser.cjs ../app/tests/test_export_browser.cjs ../app/tests/test_history_editor_browser.cjs ../app/tests/test_peak_chart_browser.cjs ../app/tests/test_clip_deck_browser.cjs ../app/tests/test_clip_extension_browser.cjs ../app/tests/test_clip_rating_browser.cjs ../app/tests/test_clip_tabs_browser.cjs ../app/tests/test_title_burn_browser.cjs ../app/tests/test_versions_restore_browser.cjs ../app/tests/test_frame_render_browser.cjs ../app/tests/test_clip_panels_browser.cjs ../app/tests/test_subtitle_panel_browser.cjs",
+    "test:browser": "node --test --test-concurrency=1 ../app/tests/test_run_form_browser.cjs ../app/tests/test_clip_editor_browser.cjs ../app/tests/test_music_footage_browser.cjs ../app/tests/test_export_browser.cjs ../app/tests/test_history_editor_browser.cjs ../app/tests/test_peak_chart_browser.cjs ../app/tests/test_clip_deck_browser.cjs ../app/tests/test_clip_extension_browser.cjs ../app/tests/test_clip_rating_browser.cjs ../app/tests/test_clip_tabs_browser.cjs ../app/tests/test_title_burn_browser.cjs ../app/tests/test_versions_restore_browser.cjs ../app/tests/test_frame_render_browser.cjs ../app/tests/test_clip_panels_browser.cjs ../app/tests/test_subtitle_panel_browser.cjs ../app/tests/test_music_panel_browser.cjs",
     "measure:home": "node tools/measure-home.cjs",
     "test:legacy-node": "node --test tests/*.test.js"
   },

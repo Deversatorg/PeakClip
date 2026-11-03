@@ -114,6 +114,18 @@ describe('ClipCardShell', () => {
     }
   })
 
+  it('the music tab gets the page port: picking a track goes out with the card key', () => {
+    const state = { query: '', tracks: [{ id: 't1', artist: 'Mira', title: 'One', position: 1 }], loadedQuery: '',
+      filled: true, loading: false, error: null, heading: '', source: null, showAll: false }
+    const pick = vi.fn()
+    const musicPort = { catalog: { ensure: () => state, getSnapshot: () => state, subscribe: () => () => {} },
+      release: vi.fn(), query: vi.fn(), more: vi.fn(), pick, listen: vi.fn(), volume: vi.fn(), fragment: vi.fn(),
+      solo: vi.fn(), tryOn: vi.fn(), copy: vi.fn(), burn: vi.fn() } as never
+    const { container } = render(<article><ClipCardShell {...common} musicPort={musicPort} /></article>)
+    fireEvent.click(container.querySelector('.clip__panel[data-tab="music"] .clip__track-pick')!)
+    expect(pick).toHaveBeenCalledWith('clip-a', 't1')
+  })
+
   it('adds rating and vote sections only when supplied, with optional vertical footage hosts', () => {
     const rating = {
       candidate: 'candidate-2', version: 'version-3', question: 'Rate it', hint: 'Rating hint',

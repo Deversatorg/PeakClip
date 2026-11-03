@@ -14,11 +14,9 @@ import { deleteFootageItem, prepareFootageItem } from './shared/api/footageReque
 import { isWorkRefusalCode, workRefusalMessage } from './shared/workRefusal';
 import { switchClipVersion } from './shared/api/versionSwitch';
 import { restoreClipTitle } from './shared/api/restoreTitle';
-import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
-import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
-import MusicLane from './features/clip-editor/MusicLane.jsx';
 import { musicLaneStore } from './features/clip-editor/musicLaneStore';
+import { musicPanelStore } from './features/clip-editor/musicPanelStore';
 import { ConnectedFootageSelection } from './features/clip-editor/ConnectedFootageSelection.jsx';
 import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
 import ConnectedFootageCatalog from './features/clip-editor/ConnectedFootageCatalog.jsx';
@@ -866,6 +864,7 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
     onTabClear: (key, id, button) => clearClipTab(button.closest('.clip'), id, button),
     onRestore: (key, button) => versionActions.restore(button.closest('.clip'), currentTr()),
     panelActions,
+    musicPort,
   }, opts);
 }
 
@@ -975,7 +974,7 @@ function subPositionName(tr, position) {
    такая панель — остров внутри корня карточки (clipCardShellHost.mountIsland):
    снятие или замена карточки снимает и её панели, отдельной уборки перед
    reconcileClips больше нет. Заголовок, цвет, кадр и субтитры карточка рисует
-   сама (cardPanels, порции 5.6.5а и 5.6.5б). */
+   сама (cardPanels, порции 5.6.5а и 5.6.5б), музыку — тоже (musicPanels, 5.6.5в). */
 const islands = clipCardShellHost;
 const voteControllers = new Map(); // one request queue per job and server clip key
 
@@ -983,11 +982,6 @@ const voteControllers = new Map(); // one request queue per job and server clip 
 function islandCard(key, name) {
   const card = stageCard(key);
   return card && islands.island(card, name) ? card : null;
-}
-
-function islandCards(name) {
-  return Array.from(document.querySelectorAll('#clipsList .clip'))
-    .filter(card => islands.island(card, name));
 }
 
 function renderClipExtra(card, entry) {
@@ -1157,71 +1151,6 @@ function renderFootageSelection(card) {
   }), { afterRelease: () => footageSelectionStore.setStatus(key, null) });
 }
 
-function renderMusicLane(card) {
-  const key = card?.dataset.clipKey;
-  const host = card?.querySelector('.clip__music-lane-mount');
-  if (!key || !host) return;
-  if (islands.island(card, 'musicLane')?.host === host) return;
-  islands.mountIsland(card, 'musicLane', host, createElement(MusicLane, {
-    domKey: key, picks: musicPicks, lanes: musicLaneStore,
-    clipLen: clipDuration(card), peak: clipPeak(card),
-    onChange: (pick, commit) => applyFragment(card, pick, commit),
-    onSolo: () => soloFragment(card),
-  }), { sync: true });
-}
-
-function renderMusicSelection(card) {
-  const key = card && card.dataset.clipKey;
-  const header = card && card.querySelector('.clip__music-pick-header-mount');
-  const actions = card && card.querySelector('.clip__music-pick-actions-mount');
-  if (!key || !header || !actions) return;
-  islands.mountIsland(card, 'musicPickHeader', header, createElement(ConnectedMusicPickHeader, {
-    store: musicPicks, domKey: key,
-    onVolumeChange: (name, value) => changeMusicVolume(card, name, value),
-  }));
-  islands.mountIsland(card, 'musicPickActions', actions, createElement(ConnectedMusicPickActions, {
-    store: musicPicks, domKey: key, burnAllowed: musicBurnFlag === true,
-    trying: musicPlay.mode === 'try' && musicPlay.card === card,
-    onTry: () => tryOnClip(card), onCopy: () => copyMusicName(card),
-    onBurnChange: checked => changeMusicBurn(card, checked),
-  }));
-}
-
-function renderAllMusicSelections() {
-  islandCards('musicPickHeader').forEach(renderMusicSelection);
-}
-
-function renderMusicCatalog(card) {
-  const host = card && card.querySelector('.clip__music-catalog-mount');
-  const key = card && card.dataset.clipKey;
-  if (!host || !key) return;
-  musicCatalog.ensure(key);
-  islands.mountIsland(card, 'musicCatalog', host, createElement(ConnectedMusicCatalog, {
-    controller: musicCatalog, domKey: key,
-    onQueryChange: query => {
-      musicCatalog.setQuery(key, query);
-      clearTimeout(musicCatalogTimers.get(key));
-      musicCatalogTimers.set(key, setTimeout(() => fillMusicList(card), 350));
-    },
-    pickedId: musicPicks.get(key)?.id || null,
-    playingId: musicPlay.mode === 'listen' ? musicPlay.trackId : null,
-    onShowMore: () => fillMusicList(card, true),
-    onPick: trackId => pickMusicTrack(card, trackId),
-    onListen: trackId => listenTrack(card, trackId),
-  }), {
-    afterRelease: () => {
-      const timer = musicCatalogTimers.get(key);
-      if (timer) clearTimeout(timer);
-      musicCatalogTimers.delete(key);
-      musicCatalog.dispose(key);
-    },
-  });
-}
-
-function renderAllMusicCatalogs() {
-  islandCards('musicCatalog').forEach(renderMusicCatalog);
-}
-
 function setSubtitleNote(card, text) {
   const key = card.dataset.clipKey;
   if (stageCard(key) !== card) return;
@@ -1320,17 +1249,20 @@ function tabOpened(card, tab) {
    режут для себя (PEAKCLIP_MUSIC_FULL), — из всего трека: сервер находит его
    сам (music_full.py). От какого звука считана секунда начала, помнит
    pick.source, длину этого звука — pick.duration. */
-const musicCatalogTimers = new Map();  // clip key -> delayed search
 const musicTracks = new Map();         // id -> трек из чарта или поиска
 const musicCatalog = new MusicCatalogController({
   fetchTrends: () => fetchJson('/api/music/trends'),
   search: query => fetchJson('/api/music/search?q=' + encodeURIComponent(query)),
   onTracks: tracks => tracks.forEach(track => musicTracks.set(track.id, track)),
   onSyncSelection: key => {
-    const card = islandCard(key, 'musicCatalog');
-    if (card) syncMusicPick(card);
+    const card = stageCard(key);
+    if (card && card.querySelector('.clip__music')) syncMusicPick(card);
   },
-  onFlags: flags => { musicBurnFlag = flags.burn; musicFullFlag = flags.full; },
+  onFlags: flags => {
+    musicBurnFlag = flags.burn;
+    musicFullFlag = flags.full;
+    musicPanelStore.setBurn(flags.burn);
+  },
   chartHeading: () => t(currentTr(), 'js_music_chart', 'Сейчас популярно'),
   searchHeading: count => t(currentTr(), 'js_music_found', 'Найдено: {n}').replace('{n}', count),
 });
@@ -1339,8 +1271,7 @@ const musicPlay = new MusicPlaybackAdapter({
     if (card) {
       musicLaneStore.set(card.dataset.clipKey, { solo: false, clipAt: null, trackAt: null });
     }
-    renderAllMusicSelections();
-    renderAllMusicCatalogs();
+    publishMusicPlay();
   },
   onFrame: syncLaneHead,
   onPreviewError: retryMusicPreview,
@@ -1352,6 +1283,43 @@ const musicPlay = new MusicPlaybackAdapter({
    первом открытии «Музыки». */
 let musicBurnFlag = null;
 let musicFullFlag = null;
+
+/* Что сейчас играет — панелям «Музыка» (musicPanelStore): «Слушать» в
+   каталоге, «Примерить на клип». Сообщается, когда плеер заводится и
+   останавливается. */
+function publishMusicPlay() {
+  musicPanelStore.setPlaying(musicPlay.mode, musicPlay.card?.dataset.clipKey ?? null, musicPlay.trackId);
+}
+
+const musicCatalogTimers = new Map();  // clip key -> delayed search
+
+/* Вкладка «Музыка» карточки (features/clip-editor/musicPanels, порция 5.6.5в):
+   панель знает ключ карточки, страница — плеер, память выбора и ленту. */
+const musicPort = {
+  catalog: musicCatalog,
+  release: key => {
+    clearTimeout(musicCatalogTimers.get(key));
+    musicCatalogTimers.delete(key);
+    musicCatalog.dispose(key);
+  },
+  query: (key, query) => {
+    musicCatalog.setQuery(key, query);
+    clearTimeout(musicCatalogTimers.get(key));
+    musicCatalogTimers.set(key, setTimeout(() => musicCatalog.fill(key), 350));
+  },
+  more: key => { musicCatalog.fill(key, true); },
+  pick: (key, trackId) => withCard(key, card => pickMusicTrack(card, trackId)),
+  listen: (key, trackId) => withCard(key, card => listenTrack(card, trackId)),
+  volume: (key, name, value) => withCard(key, card => changeMusicVolume(card, name, value)),
+  fragment: (key, pick, commit) => withCard(key, card => applyFragment(card, pick, commit)),
+  solo: key => withCard(key, soloFragment),
+  tryOn: key => withCard(key, tryOnClip),
+  copy: key => {
+    const card = stageCard(key);
+    return card ? copyMusicName(card) : Promise.resolve(false);
+  },
+  burn: (key, checked) => withCard(key, card => changeMusicBurn(card, checked)),
+};
 
 function musicBurnAllowed() {
   if (musicBurnFlag !== null) return Promise.resolve(musicBurnFlag);
@@ -1580,7 +1548,6 @@ function syncMusicPick(card) {
   const box = card.querySelector('.clip__music-pick');
   const pick = musicPicks.get(card.dataset.clipKey);
   if (box) {
-    box.hidden = !pick;
     if (pick) {
       loadLaneAudio(card, pick);
     } else {
@@ -1588,8 +1555,6 @@ function syncMusicPick(card) {
       musicLaneStore.reset(card.dataset.clipKey);
     }
   }
-  renderMusicSelection(card);
-  renderMusicCatalog(card);
 }
 
 /* Один плеер на всё окно: слушать один трек, пока примеряешь другой, — шум.
@@ -1623,7 +1588,7 @@ async function retryMusicPreview() {
 function listenTrack(card, trackId) {
   const track = musicTracks.get(trackId);
   musicPlay.listen({ card, trackId, url: track?.preview || '' });
-  renderAllMusicCatalogs();
+  publishMusicPlay();
 }
 
 /* Звук, от которого считан фрагмент: полный трек с нашего сервера или превью
@@ -1640,10 +1605,8 @@ function cueFragment(card, pick, mode, url, volume) {
   const f = musicFragment(card, pick);
   const audio = musicPlay.cue({ card, trackId: pick.id, mode, url,
     start: f.start, stopAt: f.start + f.length, volume, full: pick.source === 'full' });
-  if (mode === 'try') renderMusicSelection(card);
-  else {
-    musicLaneStore.set(card.dataset.clipKey, { solo: true });
-  }
+  publishMusicPlay();
+  if (mode !== 'try') musicLaneStore.set(card.dataset.clipKey, { solo: true });
   return { audio, f };
 }
 
@@ -1708,7 +1671,6 @@ function changeMusicBurn(card, checked) {
   if (!pick) return;
   pick.burn = checked;
   saveMusicPick(card, pick);
-  renderMusicSelection(card);
 }
 
 function changeMusicVolume(card, name, value) {
@@ -2554,9 +2516,6 @@ function renderClips(clips, partial) {
       const input = card.querySelector('.clip__title-input');
       if (input) input.disabled = true;
     }
-    renderMusicLane(card);
-    renderMusicCatalog(card);
-    renderMusicSelection(card);
     renderFootageSelection(card);
     renderFootageCatalog(card);
     if (card.dataset.clipKey === STAGE_KEY && editorSession.getSnapshot().tab === 'music') fillMusicList(card);
