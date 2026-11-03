@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import * as versionStore from './features/clip-editor/versionStore'
 import { restoreClipTitle } from './shared/api/restoreTitle'
 import { sliceLegacy } from './test/legacySlice'
+import { burnErrorText as burnErrorTextOf, workRefusalText as workRefusalTextOf } from './features/clip-editor/burnErrors'
 
 // «Вернуть исходное видео» (P 37301d4, 20e58ec, 6478259; перенос 7д): два
 // клика, один POST, успех применяется к карточке и её двойнику, потерянный
@@ -11,6 +12,7 @@ interface Scope {
   handleRestoreTitle: (event: { target: Element }) => Promise<void>
   syncRestore: (card: HTMLElement, data: Record<string, unknown>) => void
   disarmRestore: unknown
+  sayIn: unknown
   workRefusalText: unknown
   burnErrorText: unknown
 }
@@ -33,7 +35,8 @@ function setup(reconcile: Record<string, unknown> = { checked: true, matched: fa
   const apply = vi.fn()
   const reconcileClipVersion = vi.fn(async () => reconcile)
   const askToSignIn = vi.fn()
-  const scope = sliceLegacy<Scope>(['syncRestore', 'disarmRestore', 'workRefusalText', 'burnErrorText', 'handleRestoreTitle'], {
+  const scope = sliceLegacy<Scope>(['syncRestore', 'disarmRestore', 'sayIn', 'workRefusalText', 'burnErrorText', 'handleRestoreTitle'], {
+    workRefusalTextOf, burnErrorTextOf,
     versionStore, restoreClipTitle, CURRENT_JOB: 'job-a', currentTr: () => ({}),
     t: (_tr: object, _key: string, fallback: string) => fallback,
     clipFileLinks: () => ({ wideUrl: '/files/job-a/a.mp4', verticalUrl: '/files/job-a/a_vertical.mp4' }),

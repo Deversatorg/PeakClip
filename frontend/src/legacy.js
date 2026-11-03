@@ -48,6 +48,9 @@ import { showToastIn } from './features/clips/toastHost.jsx';
 import { createClipDeletes } from './features/clips/clipDeletes';
 import { createClipExtension } from './features/clips/clipExtension';
 import { createClipRatings } from './features/clips/clipRatings';
+import { createTitleBurn } from './features/clip-editor/titleBurn';
+import { burnErrorText as burnErrorTextOf, workRefusalText as workRefusalTextOf } from './features/clip-editor/burnErrors';
+import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
   RANK_SRC, VERT_KEY, clipCardModel as clipCardModelOf, clipExtrasModel as clipExtrasModelOf, isNativeVertical,
 } from './features/clip-editor/clipCardModel';
@@ -288,6 +291,7 @@ const LOCAL_OP_HOLD = 15000;  // сколько держать принятую 
 const EXT_POLL_MS = 2000;
 const clipExtension = clipExtensionOfPage();
 const clipRatings = clipRatingsOfPage();
+const titleBurn = titleBurnOfPage();
 
 
 
@@ -973,9 +977,6 @@ const islands = clipCardShellHost;
 const subtitleNotes = new Map();
 let subtitlePanelCard = null;
 const voteControllers = new Map(); // one request queue per job and server clip key
-// A render belongs to a job and logical clip, not to the DOM node that started it.
-const pendingTitleBurns = new Set();
-const titleBurnKey = (jobId, clipKey) => `${jobId}\0${clipKey}`;
 
 /* Карточка списка, у которой смонтирован остров name. */
 function islandCard(key, name) {
@@ -2651,7 +2652,7 @@ function renderClips(clips, partial) {
   // карточкам оно применено при их появлении — повторять нечего.
   fresh.forEach(card => {
     renderExportControls(card);
-    if (pendingTitleBurns.has(titleBurnKey(CURRENT_JOB, card.dataset.clipKey))) {
+    if (titleBurn.pending(CURRENT_JOB, card.dataset.clipKey)) {
       setDownloadBusy(card, true);
       const input = card.querySelector('.clip__title-input');
       if (input) input.disabled = true;
@@ -4009,91 +4010,14 @@ function handlePlayerPause(e) {
   if (card) titleOverlayViewStore.setHidden(card.dataset.clipKey, false);
 }
 
-/* Прожиг заменяет mp4 на диске (app.py: os.replace поверх исходного файла), и
-   вернуть прежний файл из интерфейса нельзя. Поэтому между намерением и
-   записью стоит явный шаг: один клик подтверждает, соседняя кнопка отменяет.
-   Это единственная точка, где отказ ещё что-то меняет — после старта ffmpeg
-   на сервере остановить его нечем. */
-/* Прожиг длинного клипа идёт десятками секунд. Неподвижное «Вшиваю…» за это
-   время читается как зависшая страница, поэтому рядом идут часы.
-
-   Строка статуса — живая область, и тикающие часы читалка объявляла бы раз в
-   секунду поверх осмысленного. На время хода часов область замолкает, а
-   итог — «вшито» или ошибка — озвучивается уже после их остановки. */
-function burnTicker(statusEl, label) {
-  if (!statusEl) return () => {};
-  const wasLive = statusEl.getAttribute('aria-live') || 'polite';
-  statusEl.setAttribute('aria-live', 'off');
-  const started = Date.now();
-  const paint = () => {
-    const s = Math.floor((Date.now() - started) / 1000);
-    statusEl.textContent = `${label} ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-  };
-  paint();
-  const id = setInterval(paint, 1000);
-  let stopped = false;
-  return () => {
-    if (stopped) return;
-    stopped = true;
-    clearInterval(id);
-    statusEl.setAttribute('aria-live', wasLive);
-  };
-}
-
-/* «Ошибка вшивания: HTTP 500» человеку, который правил название, не говорит
-   ничего и не подсказывает, что делать. Код ответа переводится в понятную
-   причину и понятное следующее действие; исходная строка остаётся в title. */
-/* Отказы работы с клипом, которые не зависят от действия (P fee811e, e929ede):
-   лимит хранения, частые запросы, пауза пилота, мало места на сервере. */
+/* Тексты отказов работы с клипом — features/clip-editor/burnErrors (порция
+   5.6.2); здесь перевод страницы. */
 function workRefusalText(err, tr) {
-  const status = err && err.status;
-  if (status === 402) return t(tr, 'quota_storage_empty',
-    'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.');
-  if (status === 429) return t(tr, 'js_ops_err_rate', 'Слишком часто — попробуйте через несколько минут.');
-  if (status === 503 && err.message === 'pilot_paused') return t(tr, 'js_pilot_paused',
-    'Новые задачи временно приостановлены. Готовые клипы и история доступны.');
-  if (status === 503 && err.message === 'disk_space_low') return t(tr, 'js_disk_space_low',
-    'На сервере мало свободного места. Новые задачи временно недоступны. Повторите позже.');
-  return null;
+  return workRefusalTextOf(err, sayIn(tr));
 }
 
 function burnErrorText(err, tr) {
-  const status = err && err.status;
-  const refusal = workRefusalText(err, tr);
-  if (refusal) return refusal;
-  // Ожидание упёрлось в предел (waitForRender): текст уже готов и переведён.
-  if (err && err.errorType === 'stuck') return err.message;
-  if (err && err.errorType === 'busy' && status === 404) {
-    return t(tr, 'js_render_result_unavailable',
-      'Не удалось найти результат перерисовки. Обновите страницу и проверьте, сохранился ли клип, прежде чем повторить запрос.');
-  }
-  if (err && status === 503 && (err.errorType === 'busy' || err.errorType === 'admission-busy')) {
-    if (err.message === 'render_queue_full') return t(tr, 'js_render_queue_full',
-      'Очередь обработки клипов заполнена. Повторите через несколько минут.');
-    if (err.message === 'render_already_queued') return t(tr, 'js_render_already_queued',
-      'У вас уже ожидает перерисовка клипа. Дождитесь её начала и повторите.');
-    return t(tr, 'js_render_queue_unavailable',
-      'Очередь обработки клипов временно недоступна. Повторите позже.');
-  }
-  if (status === 401) return t(tr, 'auth_err_session_expired', 'Сессия закончилась — войдите заново');
-  if (!status) {
-    return t(tr, 'js_burn_err_net',
-             'не удалось связаться с сервером — проверьте, что он запущен.');
-  }
-  if (status === 400) {
-    // 400 приходит из проверок самого эндпоинта («название пустое», «путь
-    // за пределами папки») — это уже осмысленный текст, пересказывать нечего.
-    return err.message;
-  }
-  if (status === 404) {
-    return t(tr, 'js_burn_err_gone',
-             'файл клипа не найден — похоже, папку прогона уже очистили. Запустите нарезку заново.');
-  }
-  if (status >= 500) {
-    return t(tr, 'js_burn_err_encode',
-             'сервер не смог перекодировать видео. Подробности — в журнале сервера.');
-  }
-  return err.message;
+  return burnErrorTextOf(err, sayIn(tr));
 }
 
 /* Разложить итог прожига по одной карточке: ссылки, кадр в плеере, поле.
@@ -4190,45 +4114,36 @@ async function waitForRender(renderId, onStatus) {
     'перерисовка не началась: очередь не движется. Попробуйте позже.'), onStatus });
 }
 
-async function burnSingleCard(card, tr) {
+/* Вшить название в видео одной карточки — features/clip-editor/titleBurn
+   (порция 5.6.2). Здесь то, что про страницу: что уходит в запрос из панелей,
+   куда ложится ответ и как ждать очередь сервиса. */
+function titleBurnOfPage() {
+  return createTitleBurn({
+    job: () => CURRENT_JOB,
+    card: stageCard,
+    twins: twinCards,
+    title: clipTitle,
+    links: clipFileLinks,
+    recover: recoverClipUrl,
+    validUrl: isValidClipUrl,
+    payload: titleBurnPayload,
+    submit: (payload, { onAccepted, onStatus }) => submitRenderRequest('title', '/api/clips/rerender-title', payload,
+      { onAccepted, waitForRender: id => waitForRender(id, onStatus) }),
+    busy: setDownloadBusy,
+    apply: applyBurnResult,
+    sessionExpired,
+    t,
+  });
+}
+
+/* Тело запроса прожига: ссылки, название и всё, что выбрано в панелях. */
+async function titleBurnPayload(card, { clipUrl, links, title }) {
   const input = card.querySelector('.clip__title-input');
-  if (!input) return { ok: false, error: new Error('no_input') };
-  const statusEl = card.querySelector('.clip__title-status');
-  const newTitle = clipTitle(card).trim();
-  const jobId = CURRENT_JOB;
-  const clipKey = card.dataset.clipKey;
-  const pendingKey = titleBurnKey(jobId, clipKey);
-  if (card.dataset.burning || pendingTitleBurns.has(pendingKey)) return { ok: false, error: new Error('busy') };
-  const currentCard = () => CURRENT_JOB === jobId ? stageCard(clipKey) : null;
-  const current = () => !!currentCard();
-
-  if (!newTitle) {
-    if (statusEl) {
-      statusEl.textContent = t(tr, 'js_burn_err_empty', 'Название не может быть пустым');
-      statusEl.className = 'clip__title-status is-error';
-    }
-    return { ok: false, error: new Error('empty_title') };
-  }
-
-  let links = clipFileLinks(card);
-  let clipUrl = links?.wideUrl;
-  if (!isValidClipUrl(clipUrl)) {
-    clipUrl = recoverClipUrl(card);
-    links = clipFileLinks(card);
-  }
-  if (!isValidClipUrl(clipUrl)) {
-    if (statusEl) {
-      statusEl.textContent = t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).');
-      statusEl.className = 'clip__title-status is-error';
-    }
-    return { ok: false, error: new Error('invalid_clip_url') };
-  }
-
-  const payload = {
+  return {
     clip_url: decodeURI(clipUrl),
     vertical_url: isValidClipUrl(links?.verticalUrl) ? decodeURI(links.verticalUrl) : null,
     subtitle_url: isValidClipUrl(links?.subtitleUrl) ? decodeURI(links.subtitleUrl) : null,
-    new_title: newTitle,
+    new_title: title,
     subtitle_style: clipTitleProfile(card) || 'tiktok_classic',
     title_style: titleStyleForBurn(input.dataset.clipId),
     color_grade: pickColorGrade(colorGrades.get(card.dataset.clipKey)),
@@ -4241,127 +4156,17 @@ async function burnSingleCard(card, tr) {
     subtitles: subtitlesForBurn(card),
     title_profile: clipTitleProfile(card) || null,
   };
-
-  if (!current()) return { ok: false, error: new Error('stale_card') };
-
-  card.dataset.touched = '1';
-  pendingTitleBurns.add(pendingKey);
-  setDownloadBusy(card, true, tr);
-  input.disabled = true;
-  const stopTicker = burnTicker(statusEl, t(tr, 'js_burning', 'Вшиваю…'));
-  if (statusEl) statusEl.className = 'clip__title-status';
-
-  try {
-    // One transport gives both local 200 and service 202 the same result and
-    // keeps the request key when the server may already have accepted work.
-    const showRenderStatus = state => {
-      if (!current()) return;
-      const liveStatus = currentCard().querySelector('.clip__title-status');
-      if (!liveStatus) return;
-      if (state === 'queued') liveStatus.textContent = t(tr, 'js_render_queued', 'Ожидает свободного GPU…');
-      else if (state === 'running') liveStatus.textContent = t(tr, 'js_burning', 'Вшиваю…');
-      else if (state === 'unavailable') liveStatus.textContent = t(tr, 'js_render_queue_unavailable',
-        'Очередь обработки клипов временно недоступна. Повторите позже.');
-    };
-    const data = await submitRenderRequest('title', '/api/clips/rerender-title', payload,
-      { onAccepted: () => { stopTicker(); showRenderStatus('queued'); },
-        waitForRender: id => waitForRender(id, showRenderStatus) });
-    if (!current()) return { ok: false, error: new Error('stale_card') };
-
-    const target = currentCard();
-    [target].concat(twinCards(target)).forEach(one => applyBurnResult(one, data, newTitle, tr));
-    stopTicker();
-    const liveStatus = target.querySelector('.clip__title-status');
-    if (liveStatus) {
-      liveStatus.textContent = data.music && data.footage
-        ? t(tr, 'js_foot_burned_music', '✓ Вшито в видео с треком и вставкой')
-        : data.footage ? t(tr, 'js_foot_burned', '✓ Вшито в видео вместе со вставкой')
-        : data.music ? t(tr, 'js_music_burned', '✓ Вшито в видео вместе с треком')
-        : t(tr, 'js_burned_ok', '✓ Вшито в видео');
-      liveStatus.className = 'clip__title-status is-success';
-    }
-    return { ok: true, data };
-  } catch (err) {
-    stopTicker();
-    if (!current()) return { ok: false, error: err };
-    if (err.status === 401) sessionExpired();
-    const liveStatus = currentCard().querySelector('.clip__title-status');
-    if (liveStatus) {
-      liveStatus.textContent = `${t(tr, 'js_burn_err', 'Ошибка вшивания')}: ${burnErrorText(err, tr)}`;
-      liveStatus.className = 'clip__title-status is-error';
-      liveStatus.title = err.message || String(err);
-    }
-    return { ok: false, error: err };
-  } finally {
-    stopTicker();
-    input.disabled = false;
-    pendingTitleBurns.delete(pendingKey);
-    const target = currentCard();
-    if (target) {
-      const liveInput = target.querySelector('.clip__title-input');
-      if (liveInput) liveInput.disabled = false;
-      setDownloadBusy(target, false, tr);
-    }
-    if (target !== card) delete card.dataset.burning;
-  }
 }
 
-function disarmBurnAll(allBtns, restoreText = true) {
-  allBtns.forEach(b => {
-    b.dataset.armed = '';
-    b.classList.remove('is-armed');
-    if (restoreText && b.dataset.idleText) {
-      b.textContent = b.dataset.idleText;
-    }
-    const cancel = b.parentElement && b.parentElement.querySelector('.btn--burn-all-cancel');
-    if (cancel) cancel.remove();
-  });
-}
-
-async function handleBurnAllTitles(e) {
-  const cancelBtn = e.target.closest('.btn--burn-all-cancel');
-  if (cancelBtn) {
-    const allBtns = document.querySelectorAll('.btn--burn-all');
-    disarmBurnAll(allBtns, true);
-    return;
-  }
-
-  const btn = e.target.closest('.btn--burn-all');
-  if (!btn) return;
-  if (exportActions.isBatchBurning) return;
-
-  const tr = currentTr();
-  const allBtns = Array.from(document.querySelectorAll('.btn--burn-all'));
-
-  // Первый клик взводит подтверждение
-  if (btn.dataset.armed !== '1') {
-    allBtns.forEach(b => {
-      b.dataset.armed = '1';
-      if (!b.dataset.idleText) b.dataset.idleText = b.textContent.trim();
-      b.textContent = t(tr, 'js_burn_all_confirm', 'Точно вшить во все видео?');
-      b.classList.add('is-armed');
-    });
-
-    if (!btn.parentElement.querySelector('.btn--burn-all-cancel')) {
-      const cancel = document.createElement('button');
-      cancel.type = 'button';
-      cancel.className = 'btn--burn-all-cancel';
-      cancel.textContent = t(tr, 'js_burn_cancel', 'Отмена');
-      btn.after(cancel);
-    }
-    return;
-  }
-
-  // Второй клик запускает пакетный прожиг
-  disarmBurnAll(allBtns, false);
-  await exportActions.burnAllCards(tr, null);
+function burnSingleCard(card, tr) {
+  return titleBurn.burn(card, tr);
 }
 
 // initLegacy запускается при каждом заходе на главную, а document живёт
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleBurnAllTitles, handleRestoreTitle,
+clipClickHandlers = [handleRestoreTitle,
                      handleRevealTab, handleTileClick,
                      handleClipManageClick,
                      handleCtaSync];
@@ -4370,6 +4175,10 @@ clipClickHandlers.forEach(h => document.addEventListener('click', h));
 // React owns the dialog controls and native close event. The card and media
 // operations stay here until the editor controller is migrated.
 registerStageCommands({ close: closeStage, step: stepStage, release: releaseStage });
+
+// «Вшить во все клипы» в шапке колоды — React (BurnAllButton, порция 5.6.2):
+// подтверждённый щелчок запускает тот же пакет, что и меню карточки.
+batchBurnStore.setPort({ burnAll: () => exportActions.burnAllCards(currentTr(), null) });
 
 // Плитки колоды рисует React (ClipDeck) следующим тактом: ленивую подгрузку
 // их кадров ставим, когда они на месте.

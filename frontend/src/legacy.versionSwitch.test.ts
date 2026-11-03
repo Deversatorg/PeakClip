@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import * as versionStore from './features/clip-editor/versionStore'
 import { switchClipVersion } from './shared/api/versionSwitch'
 import { sliceLegacy } from './test/legacySlice'
+import { workRefusalText as workRefusalTextOf } from './features/clip-editor/burnErrors'
 
 afterEach(() => {
   versionStore.clearAll()
@@ -32,8 +33,9 @@ function setup() {
   const input = { dataset: { clipId: 'clip-a', url: '/files/original.mp4' }, value: 'Draft title' }
   // The card key and the title field id are the same domKey (clipCardShellHost).
   const card: Card = { dataset: { burning: '', clipKey: 'clip-a' }, isConnected: true, querySelector: () => input }
-  const scope = sliceLegacy<{ switchCardVersion: (card: Card, id: string, tr: object) => Promise<void>; workRefusalText: unknown }>(
-    ['workRefusalText', 'switchCardVersion'], {
+  const scope = sliceLegacy<{ switchCardVersion: (card: Card, id: string, tr: object) => Promise<void>; sayIn: unknown; workRefusalText: unknown }>(
+    ['sayIn', 'workRefusalText', 'switchCardVersion'], {
+      workRefusalTextOf,
       versionStore, switchClipVersion, isValidClipUrl: () => true, CURRENT_JOB: 'job-a',
       clipFileLinks: (current: Card) => ({ wideUrl: current.querySelector().dataset.url }),
       recoverClipUrl: () => '', t: (_tr: object, _key: string, fallback: string) => fallback,

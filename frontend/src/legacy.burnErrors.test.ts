@@ -1,14 +1,17 @@
 // @vitest-environment node
 import { expect, it } from 'vitest'
 import { sliceLegacy } from './test/legacySlice'
+import { burnErrorText as burnErrorTextOf, workRefusalText as workRefusalTextOf } from './features/clip-editor/burnErrors'
 
 interface BurnErrorScope {
+  sayIn: unknown
   workRefusalText: unknown
   burnErrorText: (error: { status: number; errorType: string; message: string }, tr: object) => string
 }
 
-const scope = sliceLegacy<BurnErrorScope>(['workRefusalText', 'burnErrorText'], {
-  t: (_tr: object, key: string) => key,
+// С 5.6.2 тексты — features/clip-editor/burnErrors, legacy.js переводит через sayIn.
+const scope = sliceLegacy<BurnErrorScope>(['sayIn', 'workRefusalText', 'burnErrorText'], {
+  t: (_tr: object, key: string) => key, workRefusalTextOf, burnErrorTextOf,
 })
 
 it.each([

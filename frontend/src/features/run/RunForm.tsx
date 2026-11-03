@@ -15,6 +15,7 @@ import RunActions from './RunActions'
 import { StatusPanel } from './StatusPanel'
 import { PeaksIsland } from './PeaksIsland'
 import ClipDeck from '../clips/ClipDeck'
+import BurnAllButton from '../clip-editor/BurnAllButton'
 import type { SourceInfo } from '../../shared/api/sourceInfo'
 
 /** Opt-in controlled form. Job actions and status are connected in g4. */
@@ -122,10 +123,7 @@ export default function RunForm() {
             <div className="verdict" id="clipsVerdict" />
           </div>
           <div className="panel__title-group clipshead__acts">
-            <button type="button" className="btn btn--burn-all" id="burnAllTitlesBtn"
-              title={t('js_burn_all_title', 'Вшить оформление во все клипы, где оно ещё не вшито. Прежние версии сохранятся')}>
-              {t('js_burn_all_btn', 'Вшить во все клипы')}
-            </button>
+            <BurnAllButton />
           </div>
         </div>
         <div className="clipbar" id="clipManageBar" hidden>
