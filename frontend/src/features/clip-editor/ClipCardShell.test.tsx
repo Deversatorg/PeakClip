@@ -1,9 +1,12 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { act } from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ClipCardShell from './ClipCardShell'
 import { editorSession } from './editorSession'
 import { restoreStore } from './restoreStore'
+import { colorGradeStore } from './colorGradeStore'
+import * as framingStore from './framingStore'
+import { titleStyleStore } from './titleStyleStore'
 
 const common = {
   domKey: 'clip-a', mainUrl: '/media/a.mp4', mainFmt: '16:9', onTabSelect: () => {}, onTabClear: () => {},
@@ -74,6 +77,31 @@ describe('ClipCardShell', () => {
     const warned = render(<article><ClipCardShell {...common} panels={{ titleSeconds: '', subsWarning: 'нет речи' }} /></article>)
     expect(warned.container.querySelector('.clip__subs-mount')).toBeNull()
     expect(warned.container.querySelector('.clip__panel[data-tab="subs"] .is-warn')).toHaveTextContent('⚠ нет речи')
+  })
+
+  it('title, colour and frame panels of this card send their edits with its key', () => {
+    const tabs = [{ id: 'title', labelKey: 'js_tab_title', label: 'Title' },
+      { id: 'color', labelKey: 'js_tab_color', label: 'Colour' }, { id: 'frame', labelKey: 'js_tab_frame', label: 'Frame' }]
+    titleStyleStore.ensure('clip-a', { colour: '#ffffff', size: 1, outline: 4, shadow: 2, plate: false,
+      plate_colour: '#000000', plate_alpha: 0.5, plate_radius: 16, duration: 2.5, mode: 'intro', position: 'center' }, null)
+    colorGradeStore.set('clip-a', { brightness: 0, contrast: 1, saturation: 1, gamma: 1 })
+    framingStore.ensure('clip-a')
+    const panelActions = { titleChange: vi.fn(), titleReturn: vi.fn(), titleReset: vi.fn(), titlePreset: vi.fn(),
+      colorChange: vi.fn(), colorReset: vi.fn(), frameRerender: vi.fn() }
+    try {
+      const { container } = render(<article><ClipCardShell {...common} tabs={tabs} panelActions={panelActions}
+        panels={{ titleSeconds: 3, subsWarning: '' }} /></article>)
+      const duration = container.querySelector<HTMLInputElement>('.clip__title-mount [data-knob="duration"]')!
+      expect(duration.max, 'the clip length bounds the title duration').toBe('3')
+      fireEvent.change(duration, { target: { value: '2' } })
+      expect(panelActions.titleChange).toHaveBeenCalledWith('clip-a', { kind: 'knob', name: 'duration', value: 2 })
+      fireEvent.change(container.querySelector('.clip__color-mount [data-grade="brightness"]')!, { target: { value: '0.1' } })
+      expect(panelActions.colorChange).toHaveBeenCalledWith('clip-a', 'brightness', 0.1)
+      fireEvent.click(container.querySelector('.clip__framing-mount .btn--rerender-framing')!)
+      expect(panelActions.frameRerender).toHaveBeenCalledWith('clip-a')
+    } finally {
+      titleStyleStore.clear(); colorGradeStore.clear(); framingStore.clear()
+    }
   })
 
   it('adds rating and vote sections only when supplied, with optional vertical footage hosts', () => {

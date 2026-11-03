@@ -2,11 +2,8 @@ import { createElement } from 'react';
 import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import ConnectedSubtitlePanel from './features/clip-editor/ConnectedSubtitlePanel.jsx';
-import ConnectedTitlePanel from './features/clip-editor/ConnectedTitlePanel.jsx';
 import { titleStyleStore } from './features/clip-editor/titleStyleStore';
-import ConnectedFramePanel from './features/clip-editor/ConnectedFramePanel.jsx';
 import * as framingStore from './features/clip-editor/framingStore';
-import ConnectedColorPanel from './features/clip-editor/ConnectedColorPanel.jsx';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
 import { previewColorFilter } from './features/clip-editor/previewColorFilter';
@@ -71,7 +68,7 @@ import ClipVote from './pages/profile/ClipVote.jsx';
 import { ClipVoteController } from './features/clip-editor/ClipVoteController';
 import {
   loadTitleStyleMeta, defaultsFor,
-  rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
+  rememberStyle, recallStyle, pickStyle,
 } from './titleStyle.js';
 import {
   colorDefaults, parseColorGrade, pickColorGrade, previewFilter,
@@ -226,22 +223,17 @@ export function initLegacy() {
   if (runWatchStop) { runWatchStop(); runWatchStop = null; }
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
-  let titleMetaSettled = false;
+  // Панели карточки подписаны на titleStyleMetaStore: пока грузится — молчат,
+  // не загрузилось — панель заголовка объясняет это сама.
+  titleStyleMetaStore.begin();
   const titleMetaReady = loadTitleStyleMeta().then(meta => {
-    titleMetaSettled = true;
     titleStyleMeta = meta;
     titleStyleMetaStore.set(meta);
     if (meta && LAST_CLIPS.length && $('clipsList')?.querySelector('.clip')) {
       // Cards can arrive while metadata is still loading. Populate editor
-      // state and controls without replacing the video or losing local edits.
+      // state without replacing the video or losing local edits.
       renderClips(LAST_CLIPS, LAST_PARTIAL);
-      document.querySelectorAll('#clipsList .clip').forEach(card => {
-        renderTitlePanel(card);
-        renderColorPanel(card);
-        applyColorPreview(card);
-      });
-    } else if (!meta) {
-      document.querySelectorAll('#clipsList .clip').forEach(renderTitlePanel);
+      document.querySelectorAll('#clipsList .clip').forEach(applyColorPreview);
     }
   });
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
@@ -844,6 +836,24 @@ function prepareClipEditorState(c, domKey, tr) {
   versionStrip(domKey, c, tr);
 }
 
+/* Правки в панелях заголовка, цвета и кадра (features/clip-editor/cardPanels,
+   порция 5.6.5а): панель знает ключ карточки, страница — что правка значит для
+   пары карточек момента, вшитого и превью. */
+function withCard(key, act) {
+  const card = stageCard(key);
+  if (card) act(card);
+}
+
+const panelActions = {
+  titleChange: (key, change) => withCard(key, card => changeTitleStyle(card, change)),
+  titleReturn: key => withCard(key, returnTitle),
+  titleReset: key => withCard(key, resetTitleStyle),
+  titlePreset: (key, values) => withCard(key, card => applyPresetValues(card, values)),
+  colorChange: (key, name, value) => withCard(key, card => changeColorGrade(card, name, value)),
+  colorReset: key => withCard(key, resetColorGrade),
+  frameRerender: key => withCard(key, card => framingActions.rerender(card, currentTr())),
+};
+
 /* Модель карточки — features/clip-editor/clipCardModel (порция 5.6.1); здесь
    то, что про страницу: запуск, оценки и что делать по вкладкам. */
 function clipCardModel(c, i, tr, domKey, opts = {}) {
@@ -855,6 +865,7 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
     onTabSelect: selectClipTab,
     onTabClear: (key, id, button) => clearClipTab(button.closest('.clip'), id, button),
     onRestore: (key, button) => versionActions.restore(button.closest('.clip'), currentTr()),
+    panelActions,
   }, opts);
 }
 
@@ -878,14 +889,6 @@ const MUSIC_TRENDS_ENABLED = import.meta.env.VITE_MUSIC_TRENDS_ENABLED !== 'fals
    (features/clip-editor/tabSummary, порция 5.6.1): правка в панели обновляет
    кнопку сама. Крестик «убрать» — clearClipTab ниже. */
 
-/* Всё, что зависит от «заголовок убран», у одной карточки: превью, вкладка,
-   крестик, панель. Зовётся и при переключении, и после пересборки карточки. */
-function syncTitleOff(card) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  renderTitlePanel(card);
-}
-
 /* Крестик на кнопке вкладки: убрать функцию из видео. Те же действия, что у
    «Убрать заголовок», выключателя субтитров, «Сбросить цветокор», снятия
    трека и «Убрать вставку» в панелях. Решения, общие у пары карточек одного
@@ -901,7 +904,6 @@ function clearClipTab(card, id, btn) {
       titleStyles.setOff(field.dataset.clipId, true);
       one.dataset.touched = '1';
       syncDownloadCta(one);
-      syncTitleOff(one);
     });
   } else if (id === 'subs') {
     const prev = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
@@ -944,7 +946,6 @@ function returnTitle(card) {
     titleStyles.setOff(field.dataset.clipId, false);
     one.dataset.touched = '1';
     syncDownloadCta(one);
-    syncTitleOff(one);
   });
   // Вернули заголовок — показываем его сразу, а не только до конца интро.
   revealTitle(card);
@@ -1220,63 +1221,6 @@ function renderMusicCatalog(card) {
 
 function renderAllMusicCatalogs() {
   islandCards('musicCatalog').forEach(renderMusicCatalog);
-}
-
-function renderColorPanel(card) {
-  const host = card && card.querySelector('.clip__color-mount');
-  const key = card?.dataset.clipKey;
-  const values = key && colorGrades.get(key);
-  if (!host || !values) return;
-  islands.mountIsland(card, 'color', host, createElement(ConnectedColorPanel, {
-    store: colorGrades, domKey: key,
-    bounds: titleStyleMeta?.color_grade?.bounds || {},
-    onChange: (name, value) => changeColorGrade(card, name, value),
-    onReset: () => resetColorGrade(card),
-  }));
-}
-
-function renderFramePanel(card) {
-  const host = card && card.querySelector('.clip__framing-mount');
-  const key = card?.dataset?.clipKey;
-  if (!host || !key) return;
-  framingState(key);
-  // The panel derives the clean master from the card's links and follows them.
-  clipFileLinks(card);
-  islands.mountIsland(card, 'frame', host, createElement(ConnectedFramePanel, {
-    store: framingStore, domKey: key,
-    onRerender: () => framingActions.rerender(card, currentTr()),
-  }), { afterRelease: () => { if (framingStore.has(key)) framingStore.clearUi(key); } });
-}
-
-function renderTitlePanel(card) {
-  const host = card && card.querySelector('.clip__title-mount');
-  const input = card && card.querySelector('.clip__title-input');
-  const key = input && input.dataset.clipId;
-  const values = key && titleStyles.get(key);
-  if (!host) return;
-  if (!values) {
-    if (titleMetaSettled) islands.mountIsland(card, 'title', host,
-      createElement('p', { className: 'clip__panel-empty' },
-        t(currentTr(), 'js_panel_unavailable', 'Настройки не загрузились. Обновите страницу.')));
-    return;
-  }
-  islands.mountIsland(card, 'title', host, createElement(ConnectedTitlePanel, {
-    store: titleStyles, domKey: key, bounds: titleStyleMeta?.bounds || {},
-    durationBounds: titleDurationBounds(host.dataset.clipSeconds),
-    onChange: change => changeTitleStyle(card, change),
-    onReturn: () => returnTitle(card),
-    onReset: () => resetTitleStyle(card),
-    onPresetApply: id => {
-      const preset = listPresets().find(p => p.id === id);
-      if (preset) applyPresetValues(card, preset.values);
-    },
-    onPresetDelete: id => { deletePreset(id); },
-    onPresetSave: name => {
-      const valuesToSave = titleStyles.get(key);
-      if (!valuesToSave) return;
-      savePreset(name, valuesToSave);
-    },
-  }));
 }
 
 function unmountSubtitlePanel() {
@@ -2220,7 +2164,6 @@ function clearClipPicks(card) {
     applyColorPreview(card);
   }
   titleStyles.setOff(input.dataset.clipId, true);
-  syncTitleOff(card);
 }
 
 /* --- Скачать то, что видно в окне (план субтитров, этап 6) -----------------
@@ -2645,9 +2588,6 @@ function renderClips(clips, partial) {
       if (input) input.disabled = true;
     }
     renderMusicLane(card);
-    renderTitlePanel(card);
-    renderFramePanel(card);
-    renderColorPanel(card);
     renderMusicCatalog(card);
     renderMusicSelection(card);
     renderFootageSelection(card);
@@ -2657,8 +2597,6 @@ function renderClips(clips, partial) {
     // карточка помнит прежнее (правки могли быть и не вшиты).
     const input = card.querySelector('.clip__title-input');
     if (input && !bakedDecor.has(input.dataset.clipId)) markBaked(card);
-    // Заголовок, убранный крестиком, остаётся убранным и в новой разметке.
-    syncTitleOff(card);
     applyColorPreview(card);
     // Вставка, выбранная для клипа раньше, видна в плеере сразу, а не после
     // открытия вкладки: «Вшить в MP4» вшил бы её, и человек должен это видеть.
@@ -3393,26 +3331,6 @@ function titleStyleState(domKey, styleId, initial = null) {
   return titleStyles.get(domKey);
 }
 
-function knobBounds(name, fallbackMin, fallbackMax) {
-  const bounds = (titleStyleMeta && titleStyleMeta.bounds && titleStyleMeta.bounds[name]) || {};
-  return {
-    min: bounds.min !== undefined ? bounds.min : fallbackMin,
-    max: bounds.max !== undefined ? bounds.max : fallbackMax,
-  };
-}
-
-/* Потолок «Держится в кадре» — длина самого клипа: заголовок может провисеть
-   весь ролик. Длина неизвестна — прежние 8 с. Шаг ползунка 0.5, поэтому
-   длина округляется вверх; лишнюю долю секунды сервер срежет по концу клипа. */
-function titleDurationBounds(clipSeconds) {
-  const bounds = knobBounds('duration', 0.5, 8);
-  const length = Number(clipSeconds);
-  const max = Number.isFinite(length) && length > bounds.min
-    ? Math.min(bounds.max, Math.ceil(length * 2) / 2)
-    : Math.min(bounds.max, 8);
-  return { min: bounds.min, max };
-}
-
 /* Цветокор живёт отдельно по каждому файлу. В отличие от оформления
    заголовка он не запоминается как глобальный пресет: случайно перенести
    экспозицию одного фрагмента на весь прогон было бы слишком легко. */
@@ -3487,7 +3405,7 @@ function versionActionsOfPage() {
     twins: twinCards,
     title: clipTitle,
     applySwitched: (target, data, title, tr) => {
-      restoreVersionTitleStyle(target, data.title_style, tr);
+      restoreVersionTitleStyle(target, data.title_style);
       restoreVersionColorGrade(target, data);
       applyFramingResult(target, data, title, tr);
     },
@@ -3510,7 +3428,7 @@ function syncRestore(card, data) {
 
 /* The active version carries the title styling baked into its MP4. Restore
    those controls before markBaked snapshots the newly selected file. */
-function restoreVersionTitleStyle(card, style, tr) {
+function restoreVersionTitleStyle(card, style) {
   if (!style || typeof style !== 'object' || Array.isArray(style)) return;
   const input = card.querySelector('.clip__title-input');
   const values = input && titleStyles.get(input.dataset.clipId);
@@ -3523,10 +3441,7 @@ function restoreVersionTitleStyle(card, style, tr) {
   } else {
     titleStyles.setOff(input.dataset.clipId, false);
   }
-  const restored = titleStyles.merge(input.dataset.clipId, next);
-  syncKnobControls(card, restored);
-  syncKnobLabels(card, restored, tr);
-  syncTitleOff(card);
+  titleStyles.merge(input.dataset.clipId, next);
 }
 
 /* The selected MP4 determines the neutral point for the live color preview.
@@ -3553,10 +3468,6 @@ function revealTitle(card) {
   titleOverlayViewStore.setHidden(key, false);
 }
 
-function syncKnobLabels(card) {
-  renderTitlePanel(card);
-}
-
 function changeTitleStyle(card, change) {
   const input = card.querySelector('.clip__title-input');
   const values = input && titleStyles.get(input.dataset.clipId);
@@ -3564,15 +3475,11 @@ function changeTitleStyle(card, change) {
   const next = titleStyles.change(input.dataset.clipId, change);
   if (!next) return;
   card.dataset.touched = '1';
-  const tr = currentTr();
-  syncKnobLabels(card, next, tr);
   revealTitle(card);
-  syncAllStyles(card, next, tr);
+  syncAllStyles(card, next);
   syncDownloadCta(card);
   rememberStyle(next);
 }
-
-function syncKnobControls(card) { renderTitlePanel(card); }
 
 /* Оформление заголовка одно на весь прогон: правка на одной карточке сразу
    переносится на все остальные. Подбирать одни и те же кегль, цвет и подложку
@@ -3581,7 +3488,7 @@ function syncKnobControls(card) { renderTitlePanel(card); }
    Каждая карточка хранит собственный снимок: у карточек бывают разные
    профили, и «Вернуть как в профиле» должно вернуть каждой её умолчания.
    Пары одного момента получают одинаковые значения. */
-function syncAllStyles(card, values, tr) {
+function syncAllStyles(card, values) {
   const twins = new Set(twinCards(card));
   document.querySelectorAll('.clip').forEach(other => {
     if (other === card) return;
@@ -3600,9 +3507,6 @@ function syncAllStyles(card, values, tr) {
     // пересобирать на пополнении списка: значения живут в titleStyles, и
     // новая разметка возьмёт их оттуда же.
     if (twins.has(other)) other.dataset.touched = '1';
-    const current = titleStyles.get(key);
-    syncKnobControls(other, current);
-    syncKnobLabels(other, current, tr);
     if (twins.has(other)) revealTitle(other);
     syncDownloadCta(other);
   });
@@ -3615,13 +3519,10 @@ function applyPresetValues(card, values) {
   const own = input && titleStyles.get(input.dataset.clipId);
   if (!own) return;
   const next = titleStyles.merge(input.dataset.clipId, values);
-  const tr = currentTr();
   card.dataset.touched = '1';
   syncDownloadCta(card);
-  syncKnobControls(card, next);
-  syncKnobLabels(card, next, tr);
   revealTitle(card);
-  syncAllStyles(card, next, tr);
+  syncAllStyles(card, next);
   rememberStyle(next);
 }
 
@@ -3672,11 +3573,8 @@ function resetTitleStyle(card) {
   if (!values || !fresh) return;
   const next = titleStyles.merge(input.dataset.clipId, fresh);
   card.dataset.touched = '1';
-  const tr = currentTr();
-  syncKnobControls(card, next);
-  syncKnobLabels(card, next, tr);
   revealTitle(card);
-  syncAllStyles(card, next, tr);
+  syncAllStyles(card, next);
   syncDownloadCta(card);
   rememberStyle(next);
 }

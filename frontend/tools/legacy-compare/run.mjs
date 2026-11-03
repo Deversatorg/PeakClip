@@ -15,19 +15,20 @@ import slice13 from './slices/slice13-deck-model.mjs'
 import slice14 from './slices/slice14-clip-deletes.mjs'
 import slice15 from './slices/slice15-clip-extension.mjs'
 import slice16 from './slices/slice16-burn-errors.mjs'
+import slice17 from './slices/slice17-title-duration.mjs'
 
 // 6b, 7 и 8 сверяли функции старой формы запуска; она удалена в этапе 5
 // (порция 5.3), последний полный отчёт с ними — на 50bc558. 5 и 6 сверяли
 // запросы дорезки и опрос по одной функции с состоянием страницы снаружи; с
 // порции 5.5г это состояние в features/clips/clipExtension, и дорезку целиком
 // сверяет срез 15 (последний отчёт с 5 и 6 — на 4491859).
-const SLICES = [slice1, slice2, slice3, slice4, slice9, slice10, slice11, slice12, slice13, slice14, slice15, slice16]
+const SLICES = [slice1, slice2, slice3, slice4, slice9, slice10, slice11, slice12, slice13, slice14, slice15, slice16, slice17]
 const DEFAULT_RUNS = 2000
 const DEFAULT_SEED = 20261020
 
 const USAGE = `Сверка старого legacy.js с новым на случайных входах.
 
-  npm run compare:legacy -- [--slice 1|2|3|4|9|10|11|12|13|14|15|16|all] [--runs N] [--seed S] [--base <sha>]
+  npm run compare:legacy -- [--slice 1|2|3|4|9|10|11|12|13|14|15|16|17|all] [--runs N] [--seed S] [--base <sha>]
                             [--mutations] [--fn имя[,имя]] [--case N] [--strict-messages]
 
   --slice             какой срез сверять (по умолчанию all)

@@ -76,6 +76,18 @@ export function clipExtrasModel(c: Clip, say: Say, isVertical: boolean, native: 
   }
 }
 
+/** Правки в панелях заголовка, цвета и кадра карточки (cardPanels.jsx): что
+ * они значат для пары карточек, вшитого и превью, знает страница. */
+export interface PanelActions {
+  titleChange(domKey: string, change: object): void
+  titleReturn(domKey: string): void
+  titleReset(domKey: string): void
+  titlePreset(domKey: string, values: object): void
+  colorChange(domKey: string, name: string, value: number): void
+  colorReset(domKey: string): void
+  frameRerender(domKey: string): void
+}
+
 export interface CardModelContext {
   say: Say
   /** Запуск страницы — если у клипа нет своего run_id. */
@@ -87,6 +99,7 @@ export interface CardModelContext {
   onTabClear: (domKey: string, tab: TabId, button: HTMLButtonElement) => void
   /** Второй щелчок по взведённой «Вернуть исходное видео». */
   onRestore: (domKey: string, button: HTMLButtonElement) => void
+  panelActions: PanelActions
 }
 
 export interface CardModelOptions {
@@ -144,6 +157,7 @@ export function clipCardModel(c: Clip, i: number, domKey: string, ctx: CardModel
     // P 37301d4: после открытия прогона «Вернуть» видна, если сервер так сказал.
     restore: { visible: !!c.restorable, label: say('js_restore_btn', 'Вернуть исходное видео') },
     onRestore: ctx.onRestore,
+    panelActions: ctx.panelActions,
     tabs,
     onTabSelect: ctx.onTabSelect,
     onTabClear: ctx.onTabClear,

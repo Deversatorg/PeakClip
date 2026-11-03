@@ -2,20 +2,24 @@ import { useSyncExternalStore } from 'react';
 import ClipRating from './ClipRating.jsx';
 import ConnectedClipTabs from './ConnectedClipTabs.jsx';
 import RestoreButton from './RestoreButton.jsx';
+import { CardColorPanel, CardFramePanel, CardTitlePanel } from './cardPanels.jsx';
 import { editorSession } from './editorSession';
 
-/* Хозяева панелей, в которые legacy.js монтирует острова. Субтитры — у клипа
-   со словами; без них панель объясняет, почему субтитров нет. */
-function panelContent(id, words, panels) {
-  if (id === 'title') return <div className="clip__title-mount" data-clip-seconds={panels.titleSeconds} />;
+/* Панели вкладок. Заголовок, цвет и кадр карточка рисует сама (cardPanels,
+   порция 5.6.5а); в остальные хозяева legacy.js пока монтирует острова.
+   Субтитры — у клипа со словами; без них панель объясняет, почему их нет. */
+function panelContent(id, domKey, words, panels, actions) {
+  if (id === 'title') return <div className="clip__title-mount" data-clip-seconds={panels.titleSeconds}>
+    <CardTitlePanel domKey={domKey} clipSeconds={panels.titleSeconds} actions={actions} />
+  </div>;
   if (id === 'subs') {
     if (words) return <div className="clip__subs-mount" />;
     return panels.subsWarning ? <div className="clip__style is-off">
       <p className="clip__panel-hint is-warn" style={{ color: '#ffaa40', padding: '12px 16px' }}>{`⚠ ${panels.subsWarning}`}</p>
     </div> : null;
   }
-  if (id === 'color') return <div className="clip__color-mount" />;
-  if (id === 'frame') return <div className="clip__framing-mount" />;
+  if (id === 'color') return <div className="clip__color-mount"><CardColorPanel domKey={domKey} actions={actions} /></div>;
+  if (id === 'frame') return <div className="clip__framing-mount"><CardFramePanel domKey={domKey} actions={actions} /></div>;
   return null;
 }
 
@@ -23,7 +27,8 @@ function panelContent(id, words, panels) {
 export default function ClipCardShell({
   domKey, mainUrl, mainFmt, words = false, tabs, onTabSelect = /** @type {((domKey: string, tab: string) => void) | null} */ (null),
   onTabClear = /** @type {((domKey: string, tab: string, button: HTMLButtonElement) => void) | null} */ (null),
-  onRestore = /** @type {((domKey: string, button: HTMLButtonElement) => void) | null} */ (null), hasExtras, rating, vote,
+  onRestore = /** @type {((domKey: string, button: HTMLButtonElement) => void) | null} */ (null),
+  panelActions = /** @type {import('./clipCardModel').PanelActions | null} */ (null), hasExtras, rating, vote,
   music, footage, panels = /** @type {{ titleSeconds: string | number, subsWarning: string }} */ ({ titleSeconds: '', subsWarning: '' }), missingPanelText, restore = /** @type {{ visible: boolean, label: string } | null} */ (null),
 }) {
   // Открытая вкладка — одна на окно (editorSession): у карточки её может не быть.
@@ -58,7 +63,7 @@ export default function ClipCardShell({
               <p className="clip__foot-state" aria-live="polite" />
               <div className="clip__foot-catalog-mount" />
             </> : <p className="clip__panel-empty">{footage.noVertical}</p>}
-          </div> : panelContent(id, words, panels) ?? <p className="clip__panel-empty">{missingPanelText}</p>}
+          </div> : panelContent(id, domKey, words, panels, panelActions) ?? <p className="clip__panel-empty">{missingPanelText}</p>}
         </div>)}
         {hasExtras || rating ? <div className="clip__extra">
           <div className="clip__extra-mount" />
