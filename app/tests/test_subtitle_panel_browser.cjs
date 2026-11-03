@@ -43,7 +43,9 @@ const view = page => page.evaluate(() => Object.fromEntries([...document.querySe
         off: panel.classList.contains('is-off'),
         pressed: [...panel.querySelectorAll('[aria-pressed="true"]')].map(el => el.dataset.subStyle || el.dataset.subPos
           || el.className),
-        note: panel.querySelector('.clip__subs-note')?.textContent ?? null,
+        // Есть ли подпись, а не её слова: какие именно («речи нет» или «статичный
+        // предпросмотр»), решает, запустился ли в этом браузере движок субтитров.
+        note: !!panel.querySelector('.clip__subs-note')?.textContent,
         noteHidden: panel.querySelector('.clip__subs-note')?.hidden ?? null,
       },
       summary: card.querySelector('.clip__tab[data-tab="subs"] .clip__tab-val')?.textContent ?? null,
@@ -78,6 +80,8 @@ test('subtitle panel: only on the open clip, the pair, the note, next and back, 
       'POST /api/jobs': { status: 202, body: { job_id: 'sp-job' } },
       'GET /api/jobs/sp-job': { status: 200, body: finishedRun() },
       'GET /api/clips/subtitles': { status: 200, body: { subtitles: [] } },
+      // Без движка субтитров превью просит у сервера кадр на паузе.
+      'GET /api/clips/subtitles/frame': { status: 404, body: {} },
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO }));
     await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
@@ -131,6 +135,8 @@ test('subtitle panel: only on the open clip, the pair, the note, next and back, 
 
 // Записано на старом коде (legacy.js монтирует панель островом в открытую
 // карточку), этап 5, порция 5.6.5б, на 4c2879d; три записи подряд совпали.
+// Подпись сверяется наличием (note: true/false): в папке, где движок
+// субтитров не грузится, она другими словами, а глазами панели та же.
 const EXPECTED = {
  "closed": {
   "chat-k3ho3d": {
@@ -169,7 +175,7 @@ const EXPECTED = {
      "tiktok_classic",
      "auto"
     ],
-    "note": "В этом клипе не нашлось речи для субтитров.",
+    "note": true,
     "noteHidden": false
    },
    "summary": "Классический · Авто"
@@ -204,7 +210,7 @@ const EXPECTED = {
      "marker_box",
      "middle"
     ],
-    "note": "В этом клипе не нашлось речи для субтитров.",
+    "note": true,
     "noteHidden": false
    },
    "summary": "Плашка · По центру"
@@ -245,7 +251,7 @@ const EXPECTED = {
      "tiktok_classic",
      "auto"
     ],
-    "note": "В этом клипе не нашлось речи для субтитров.",
+    "note": true,
     "noteHidden": false
    },
    "summary": "Классический · Авто"
@@ -274,7 +280,7 @@ const EXPECTED = {
      "marker_box",
      "middle"
     ],
-    "note": "В этом клипе не нашлось речи для субтитров.",
+    "note": true,
     "noteHidden": false
    },
    "summary": "Плашка · По центру"
@@ -308,7 +314,7 @@ const EXPECTED = {
      "marker_box",
      "middle"
     ],
-    "note": "",
+    "note": false,
     "noteHidden": true
    },
    "summary": ""
@@ -368,7 +374,7 @@ const EXPECTED = {
      "marker_box",
      "middle"
     ],
-    "note": "",
+    "note": false,
     "noteHidden": true
    },
    "summary": ""
