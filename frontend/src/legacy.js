@@ -47,6 +47,8 @@ import { verdictFacts } from './features/clips/verdict';
 import { showToastIn } from './features/clips/toastHost.jsx';
 import { createClipDeletes } from './features/clips/clipDeletes';
 import { createClipExtension } from './features/clips/clipExtension';
+import { createClipRatings } from './features/clips/clipRatings';
+import { saveRating } from './shared/api/clipRatings';
 import { reconcileClips } from './features/clips/reconcileClips';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
@@ -194,7 +196,6 @@ const CLIP_STORE = new Map();
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
 let downloadClickHandler = null; // «Скачать»: один на документ, сколько бы раз ни звали initLegacy
 let clipInputHandlers = null;
-let clipChangeHandlers = null;
 let clipTimeupdateHandler = null;
 let clipPauseHandler = null;
 let devModeHandler = null;    // слушатель peakclip:devmode из шапки, см. setDevMode
@@ -282,6 +283,7 @@ let RUN_UNION = false;        // два топа: набор только уме
 const LOCAL_OP_HOLD = 15000;  // сколько держать принятую операцию, которой нет в опросе
 const EXT_POLL_MS = 2000;
 const clipExtension = clipExtensionOfPage();
+const clipRatings = clipRatingsOfPage();
 
 
 
@@ -510,6 +512,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   RUN_SINGLE = false;
   RUN_UNION = false;
   clipExtension.reset();
+  clipRatings.reset();
   closeMoments();
   syncManage();
 }
@@ -919,6 +922,14 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
     grades: GRADES.map(([value, label, key]) => ({ value, label: gradeLabel(value, t(tr, key, label)) })),
     hint: t(tr, 'js_rate_hint', GRADE_HINT),
     optional: t(tr, 'js_rate_optional', 'Необязательно: на этот прогон оценка не влияет, она учит ранжирование.'),
+    texts: {
+      saving: t(tr, 'js_rate_saving', 'Сохраняю…'),
+      saved: t(tr, 'js_rate_saved', 'Сохранено'),
+      failed: t(tr, 'js_rate_failed', 'Оценка не сохранена'),
+      retry: t(tr, 'js_rate_retry', 'попробуйте ещё раз.'),
+      noRun: t(tr, 'js_rate_no_run', 'Не удалось связать оценку с запуском.'),
+    },
+    ratings: clipRatings,
   } : null;
   const warning = c.subtitle_warning || c.subtitle_error;
   const panelContent = {
@@ -3624,63 +3635,22 @@ function handleClipManageClick(e) {
 // Раскрытие деталей больше не нуждается в обработчике: <details> открывается
 // сам, переживает пересборку карточки и печатается раскрытым.
 
-/* Оценка ставится переключателем, а не кнопкой, поэтому и слушается change:
-   по клику на подпись событие приходит от <span>, и до input по нему не
-   добраться. Заодно радиогруппа сама несёт «что выбрано» — раньше выбор
-   держался классом, и читалке он не говорил ничего. */
-async function saveClipRating(e) {
-  const choice = e.target.closest('.clip__rating input[type=radio]');
-  if (!choice) return;
-  const box = choice.closest('.clip__rating');
-  const status = box && box.querySelector('.clip__rating-status');
-  const tr = currentTr();
-  if (!box || !CURRENT_RUN_ID) {
-    if (status) status.textContent = t(tr, 'js_rate_no_run', 'Не удалось связать оценку с запуском.');
-    return;
-  }
-  const raw = choice.value;
-  const payload = raw === 'invalid'
-    ? {relevance: null, review_status: 'invalid', issue_tags: ['technical_error'], note: ''}
-    : {relevance: Number(raw), review_status: 'graded', issue_tags: [], note: ''};
-  const group = Array.from(box.querySelectorAll('input[type=radio]'));
-  group.forEach(input => { input.disabled = true; });
-  if (status) status.textContent = t(tr, 'js_rate_saving', 'Сохраняю…');
-  try {
-    const url = `/api/runs/${encodeURIComponent(CURRENT_RUN_ID)}/candidates/` +
-      `${encodeURIComponent(box.dataset.candidate)}/versions/${encodeURIComponent(box.dataset.version)}/ratings`;
-    const response = await fetch(url, {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
-    const named = GRADES.find(([value]) => value === raw) || [raw, raw, ''];
-    const saved = `${t(tr, 'js_rate_saved', 'Сохранено')}: ` +
-                  gradeLabel(named[0], t(tr, named[2], named[1]));
-    // Тот же момент может стоять в обоих топах (две карточки, один кандидат) —
-    // оценка у них общая, и выбор обязан встать в обеих.
-    document.querySelectorAll('.clip__rating').forEach(other => {
-      if (other.dataset.candidate !== box.dataset.candidate ||
-          other.dataset.version !== box.dataset.version) return;
-      other.querySelectorAll('input[type=radio]').forEach(input => {
-        input.checked = input.value === raw;
+/* Оценка момента 0–3 (служебная, клип без голоса сервиса): что выбрано и
+   сохранено — features/clips/clipRatings, рисует ClipRating (порция 5.5д).
+   Здесь — запуск страницы и пометка карточек: тронутая карточка переживает
+   пересборку, и оба топа одного момента помечаются вместе. */
+function clipRatingsOfPage() {
+  return createClipRatings({
+    runId: () => CURRENT_RUN_ID || '',
+    save: saveRating,
+    touched: (candidate, version) => {
+      document.querySelectorAll('.clip__rating').forEach(box => {
+        if (box.dataset.candidate !== candidate || box.dataset.version !== version) return;
+        const card = box.closest('.clip');
+        if (card) card.dataset.touched = '1';
       });
-      const message = other.querySelector('.clip__rating-status');
-      if (message) message.textContent = saved;
-      const twinCard = other.closest('.clip');
-      if (twinCard) twinCard.dataset.touched = '1';
-    });
-  } catch (error) {
-    if (status) {
-      status.textContent = `${t(tr, 'js_rate_failed', 'Оценка не сохранена')}: ` +
-        t(tr, 'js_rate_retry', 'попробуйте ещё раз.');
-      status.title = error.message || String(error);
-    }
-    // Запрос не дошёл — значит и выбор не состоялся. Оставить точку на кнопке
-    // значило бы показать сохранённой оценку, которой на сервере нет.
-    choice.checked = false;
-  } finally {
-    group.forEach(input => { input.disabled = false; });
-  }
+    },
+  });
 }
 
 /* Ручки оформления заголовка.
@@ -4697,10 +4667,6 @@ peakChartStore.setPort({
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
 clipInputHandlers = [handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
-
-if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
-clipChangeHandlers = [saveClipRating];
-clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipTimeupdateHandler) document.removeEventListener('timeupdate', clipTimeupdateHandler, true);
 clipTimeupdateHandler = handlePlayerTimeUpdate;

@@ -1,3 +1,5 @@
+import ClipRating from './ClipRating.jsx';
+
 /** Render the stable DOM hosts owned by the legacy clip editor. */
 export default function ClipCardShell({
   domKey, mainUrl, mainFmt, tabs, activeTab, hasExtras, rating, vote,
@@ -35,18 +37,7 @@ export default function ClipCardShell({
         </div>)}
         {hasExtras || rating ? <div className="clip__extra">
           <div className="clip__extra-mount" />
-          {rating ? <div className="clip__rating dev-only" data-candidate={rating.candidate}
-            data-version={rating.version}>
-            <p className="clip__rating-label">{rating.question}</p>
-            <div className="clip__rating-actions" role="radiogroup" aria-label={rating.question}>
-              {rating.grades.map(({ value, label }) => <label className="clip__grade" key={value}>
-                <input className="vh" type="radio" name={`grade-${domKey}`} value={value} />
-                <span>{label}</span>
-              </label>)}
-            </div>
-            <p className="clip__rating-hint">{rating.hint}{rating.optional ? ` ${rating.optional}` : null}</p>
-            <div className="clip__rating-status" aria-live="polite" />
-          </div> : null}
+          {rating ? <ClipRating domKey={domKey} rating={rating} /> : null}
         </div> : null}
         {vote ? <div className="clip__vote-mount" /> : null}
         <footer className="clip__foot">
