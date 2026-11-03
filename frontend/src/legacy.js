@@ -50,6 +50,7 @@ import { createClipExtension } from './features/clips/clipExtension';
 import { createClipRatings } from './features/clips/clipRatings';
 import { createTitleBurn } from './features/clip-editor/titleBurn';
 import { createVersionActions } from './features/clip-editor/versionActions';
+import { createFramingActions } from './features/clip-editor/framingActions';
 import { restorableOf, restoreStore } from './features/clip-editor/restoreStore';
 import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
@@ -164,7 +165,6 @@ import {
 // Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
 // window.isNonEmptyString и window.isValidClipUrl.
 import { isNonEmptyString, isValidClipUrl, mediaUrl } from './shared/api/clipUrls';
-import { runFrameRender } from './features/clip-editor/frameRender';
 import { submitRenderRequest } from './shared/api/renderRequest';
 import { waitForRender as pollRender } from './shared/api/renderPolling';
 // Хранилище клипов страницы (CLIP_STORE) — чистые функции. storeClipData и
@@ -290,6 +290,7 @@ const clipExtension = clipExtensionOfPage();
 const clipRatings = clipRatingsOfPage();
 const titleBurn = titleBurnOfPage();
 const versionActions = versionActionsOfPage();
+const framingActions = framingActionsOfPage();
 
 
 
@@ -946,7 +947,7 @@ function returnTitle(card) {
     syncTitleOff(one);
   });
   // Вернули заголовок — показываем его сразу, а не только до конца интро.
-  applyTitlePreview(card, true);
+  revealTitle(card);
 }
 
 /* Оформление для запроса прожига: убранный заголовок уходит режимом off. */
@@ -1243,14 +1244,8 @@ function renderFramePanel(card) {
   clipFileLinks(card);
   islands.mountIsland(card, 'frame', host, createElement(ConnectedFramePanel, {
     store: framingStore, domKey: key,
-    onRerender: () => rerenderSingleFraming(card, currentTr()),
+    onRerender: () => framingActions.rerender(card, currentTr()),
   }), { afterRelease: () => { if (framingStore.has(key)) framingStore.clearUi(key); } });
-}
-
-function setFramePanelUi(card, status, busy = false) {
-  const key = card?.dataset?.clipKey;
-  if (!key) return;
-  framingStore.setUi(key, status, busy);
 }
 
 function renderTitlePanel(card) {
@@ -2658,7 +2653,6 @@ function renderClips(clips, partial) {
     renderFootageSelection(card);
     renderFootageCatalog(card);
     if (card.dataset.clipKey === STAGE_KEY && editorSession.getSnapshot().tab === 'music') fillMusicList(card);
-    applyTitlePreview(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
     // карточка помнит прежнее (правки могли быть и не вшиты).
     const input = card.querySelector('.clip__title-input');
@@ -2748,9 +2742,6 @@ function openStage(key) {
   // на экране не появляется, и наблюдатель до неё не доходит.
   const player = card.querySelector('.clip__player');
   stageMedia.activate(player);
-  // Кегль превью заголовка ведётся от измеренной ширины плеера, а измерить её
-  // можно только после того, как карточка показана.
-  applyTitlePreview(card);
   // Субтитры — поверх плеера этого клипа (и убираются с прошлого).
   applySubtitlePreview(card);
   const body = dialog.querySelector('.clips');
@@ -3437,55 +3428,24 @@ function framingState(domKey, c = null) {
   return framingStore.ensure(domKey, c);
 }
 
-async function rerenderSingleFraming(card, tr) {
-  const domKey = card.dataset.clipKey;
-  if (!domKey) return;
-  const fState = framingState(domKey);
-  const jobId = CURRENT_JOB;
-  const generation = framingStore.getGeneration();
-
-  let links = clipFileLinks(card);
-  let clipUrl = links?.wideUrl;
-  if (!isValidClipUrl(clipUrl)) {
-    clipUrl = recoverClipUrl(card);
-    links = clipFileLinks(card);
-  }
-  if (!isValidClipUrl(clipUrl)) {
-    setFramePanelUi(card, { kind: 'error', text: t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).') });
-    return;
-  }
-
-  const payload = {
-    clip_url: decodeURI(clipUrl),
-    vertical_url: isValidClipUrl(links?.verticalUrl) ? decodeURI(links.verticalUrl) : null,
-    subtitle_url: isValidClipUrl(links?.subtitleUrl) ? decodeURI(links.subtitleUrl) : null,
-    mode: fState.mode || 'auto',
-    manual_crop: fState.mode === 'manual' ? fState.manual_crop : null,
-    color_grade: pickColorGrade(colorGrades.get(domKey))
-  };
-
-  await runFrameRender({
-    card, jobId, generation, payload, waitForRender,
-    currentJob: () => CURRENT_JOB,
-    currentGeneration: framingStore.getGeneration,
+/* Перерендер кадра и как новая версия кадра ложится на карточку —
+   features/clip-editor/framingActions (порция 5.6.4). Здесь то, что про
+   страницу: ссылки карточки, цветокор панели и раскладка ответа. */
+function framingActionsOfPage() {
+  return createFramingActions({
+    job: () => CURRENT_JOB,
+    store: framingStore,
+    links: clipFileLinks,
+    recover: recoverClipUrl,
+    validUrl: isValidClipUrl,
+    colorGrade: key => pickColorGrade(colorGrades.get(key)),
+    waitForRender,
     cardForKey: stageCard,
-    twinCards,
-    applyResult: (target, data) => applyFramingResult(target, data, clipTitle(card).trim(), tr),
-    setUi: (status, busy) => setFramePanelUi(card, status, busy),
-    hasState: () => framingStore.has(domKey),
-    currentStatus: () => framingStore.get(domKey)?.status || null,
-    askToSignIn: sessionExpired,
-    messages: {
-      processing: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…'),
-      queued: t(tr, 'js_render_queued', 'Ожидает свободного GPU…'),
-      queueFull: t(tr, 'js_render_queue_full', 'Очередь обработки клипов заполнена. Повторите через несколько минут.'),
-      alreadyQueued: t(tr, 'js_render_already_queued', 'У вас уже ожидает перерисовка клипа. Дождитесь её начала и повторите.'),
-      queueUnavailable: t(tr, 'js_render_queue_unavailable', 'Очередь обработки клипов временно недоступна. Повторите позже.'),
-      resultUnavailable: t(tr, 'js_render_result_unavailable', 'Не удалось найти результат перерисовки. Обновите страницу и проверьте, сохранился ли клип, прежде чем повторить запрос.'),
-      done: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})'),
-      sessionExpired: t(tr, 'auth_err_session_expired', 'Сессия закончилась — войдите заново'),
-      error: t(tr, 'js_framing_err', 'Ошибка'),
-    },
+    twins: twinCards,
+    title: clipTitle,
+    applyBurn: applyBurnResult,
+    sessionExpired,
+    t,
   });
 }
 
@@ -3567,7 +3527,6 @@ function restoreVersionTitleStyle(card, style, tr) {
   syncKnobControls(card, restored);
   syncKnobLabels(card, restored, tr);
   syncTitleOff(card);
-  applyTitlePreview(card);
 }
 
 /* The selected MP4 determines the neutral point for the live color preview.
@@ -3582,66 +3541,16 @@ function restoreVersionColorGrade(card, data) {
 }
 
 function applyFramingResult(card, data, title, tr) {
-  const domKey = card.dataset.clipKey;
-  if (!domKey) return;
-  const fState = framingState(domKey);
-  const activeVer = data.version_id || data.active_version || fState.active_version;
-  framingStore.update(domKey, {
-    active_version: activeVer,
-    ...(data.versions ? { versions: data.versions } : {}),
-    badge: `${activeVer} (${data.template || data.mode || ''})`,
-  });
-
-  // Если исходная ссылка в карточке была повреждена — восстанавливаем её до применения
-  if (!isValidClipUrl(clipFileLinks(card)?.wideUrl)) {
-    recoverClipUrl(card);
-  }
-
-  applyBurnResult(card, data, title, tr);
-
-  // The connected panel renders the version badge from framingStore.
+  framingActions.apply(card, data, title, tr);
 }
 
-/* Кегль превью ведётся от РЕАЛЬНОЙ ширины плеера: в кадре он тоже задан долей
-   ширины. Плеер вертикального клипа получает ширину из своей пропорции и уже
-   отрисованной высоты, поэтому до загрузки метаданных ширины может не быть —
-   тогда кегль не трогаем и работает запасное значение из CSS. */
-const frameObservers = new WeakMap();
-
-function frameWidthOf(card) {
-  const player = card.querySelector('.clip__player');
-  const box = card.querySelector('.clip__preview-box');
-  const width = (player && player.getBoundingClientRect().width)
-    || (box && box.getBoundingClientRect().width) || 0;
-  return width > 1 ? width : null;
-}
-
-function watchFrameWidth(card) {
-  const box = card.querySelector('.clip__preview-box');
-  if (!box || typeof ResizeObserver === 'undefined' || frameObservers.has(box)) return;
-  const observer = new ResizeObserver(() => {
-    // Только на смену ширины: иначе собственная правка кегля могла бы вызвать
-    // следующий вызов наблюдателя по кругу.
-    const width = frameWidthOf(card);
-    if (!width || box.dataset.frameWidth === String(Math.round(width))) return;
-    applyTitlePreview(card);
-  });
-  observer.observe(box);
-  frameObservers.set(box, observer);
-}
-
-function applyTitlePreview(card, reveal = false) {
-  if (!card) return;
-  const key = card.dataset.clipKey;
-  if (!titleStyles.get(key) || !card.querySelector('.clip__title-overlay')) return;
-  const width = frameWidthOf(card);
-  titleOverlayViewStore.setFrameWidth(key, width);
-  const box = card.querySelector('.clip__preview-box');
-  if (box && width) box.dataset.frameWidth = String(Math.round(width));
-  watchFrameWidth(card);
-  // Открывать заголовок имеет смысл только когда его правят: наблюдатель за
-  // размером не должен возвращать его на экран посреди воспроизведения.
-  if (reveal) titleOverlayViewStore.setHidden(key, false);
+/* Кегль превью заголовка ведётся от ширины плеера — её меряет ClipMedia
+   (frameWidth.ts, порция 5.6.4). Здесь — только вернуть заголовок на экран,
+   когда его правят: посреди воспроизведения он мог уйти после интро. */
+function revealTitle(card) {
+  const key = card?.dataset.clipKey;
+  if (!key || !titleStyles.get(key) || !card.querySelector('.clip__title-overlay')) return;
+  titleOverlayViewStore.setHidden(key, false);
 }
 
 function syncKnobLabels(card) {
@@ -3657,7 +3566,7 @@ function changeTitleStyle(card, change) {
   card.dataset.touched = '1';
   const tr = currentTr();
   syncKnobLabels(card, next, tr);
-  applyTitlePreview(card, true);
+  revealTitle(card);
   syncAllStyles(card, next, tr);
   syncDownloadCta(card);
   rememberStyle(next);
@@ -3694,7 +3603,7 @@ function syncAllStyles(card, values, tr) {
     const current = titleStyles.get(key);
     syncKnobControls(other, current);
     syncKnobLabels(other, current, tr);
-    applyTitlePreview(other, twins.has(other));
+    if (twins.has(other)) revealTitle(other);
     syncDownloadCta(other);
   });
 }
@@ -3711,7 +3620,7 @@ function applyPresetValues(card, values) {
   syncDownloadCta(card);
   syncKnobControls(card, next);
   syncKnobLabels(card, next, tr);
-  applyTitlePreview(card, true);
+  revealTitle(card);
   syncAllStyles(card, next, tr);
   rememberStyle(next);
 }
@@ -3766,7 +3675,7 @@ function resetTitleStyle(card) {
   const tr = currentTr();
   syncKnobControls(card, next);
   syncKnobLabels(card, next, tr);
-  applyTitlePreview(card, true);
+  revealTitle(card);
   syncAllStyles(card, next, tr);
   syncDownloadCta(card);
   rememberStyle(next);
@@ -3814,7 +3723,7 @@ function handleTitleKeydown(e) {
     return;
   }
 
-  applyTitlePreview(card, true);
+  revealTitle(card);
   const status = card.querySelector('.clip__title-status');
   if (status && !status.classList.contains('is-warn')) {
     status.textContent = t(currentTr(), 'js_title_applied',
@@ -4160,7 +4069,6 @@ function renderPlot(url) {
     window.isNonEmptyString = isNonEmptyString;
     window.CLIP_STORE = CLIP_STORE;
     window.storeClipData = storeClipData;
-    window.rerenderSingleFraming = rerenderSingleFraming;
     window.switchCardVersion = switchCardVersion;
     window.burnSingleCard = burnSingleCard;
   }

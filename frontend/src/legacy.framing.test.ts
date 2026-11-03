@@ -2,6 +2,7 @@
 import { expect, it } from 'vitest'
 import { storedClipUrl, storeClipData as storeClipDataOf } from './features/clips/clipStore'
 import * as framingStore from './features/clip-editor/framingStore'
+import { createFramingActions } from './features/clip-editor/framingActions'
 import { ExportUiStore } from './features/clip-editor/exportUiStore'
 import { RestoreStore, restorableOf } from './features/clip-editor/restoreStore'
 import { clipFileLinksStore, type ClipFileLinks } from './features/clip-editor/clipFileLinksStore'
@@ -18,9 +19,10 @@ import { sliceLegacy } from './test/legacySlice'
 // то, что legacy.js импортирует из shared/api и features/clips, подставляется
 // настоящими функциями из модулей под теми же именами. Сами проверки ссылок
 // и поиск в хранилище проверены рядом с модулями: clipUrls.test.ts,
-// clipStore.test.ts. applyBurnResult и applyFramingResult остаются в legacy.js
-// до этапа 4, recoverClipUrl и storeClipData — обёртками (карта страницы,
-// прогон страницы, разбор карточки).
+// clipStore.test.ts. applyBurnResult остаётся в legacy.js до 5.6.5;
+// applyFramingResult с 5.6.4 — обёртка над framingActions.apply, его здесь
+// собирают на вырезанных функциях; recoverClipUrl и storeClipData — обёртки
+// (карта страницы, прогон страницы, разбор карточки).
 //
 // Раньше все эти проверки жили в app/tests/test_framing_burn_regression.cjs.
 
@@ -87,7 +89,9 @@ function createSandbox(): Scope {
   framingStore.clear()
   clipFileLinksStore.clearAll()
   clipTitleStore.clearAll()
-  return sliceLegacy<Scope>(
+  // Кадр карточки (framingActions, 5.6.4) на ссылках и раскладке вырезанного legacy.js.
+  let framing: ReturnType<typeof createFramingActions> | null = null
+  const sb = sliceLegacy<Scope>(
     ['clipTitle', 'setClipTitle', 'clipFileLinks', 'updateClipFileLinks', 'recoverClipUrl', 'storeClipData', 'syncRestore', 'applyBurnResult', 'applyFramingResult'],
     {
       console,
@@ -106,7 +110,6 @@ function createSandbox(): Scope {
       t: (tr: Record<string, string> | undefined, key: string, def: string) => (tr && tr[key]) || def,
       esc: (s: unknown) => (s ? String(s).replace(/"/g, '&quot;') : ''),
       mediaUrl: (u: string) => u,
-      applyTitlePreview: () => undefined,
       applyColorPreview: () => undefined,
       syncTileTitle: (card: Card) => {
         if (card && card._tile && card.querySelector) {
@@ -135,6 +138,7 @@ function createSandbox(): Scope {
       pickStyle: () => 'tiktok_classic',
       pickColorGrade: () => null,
       framingState: (key: string) => framingStore.ensure(key),
+      framingActions: { apply: (...args: Parameters<ReturnType<typeof createFramingActions>['apply']>) => framing!.apply(...args) },
       twinCards: (card: Card) => card._twins || [],
       // Вынесенное из legacy.js, под теми именами, под которыми оно его импортирует.
       isNonEmptyString,
@@ -143,6 +147,15 @@ function createSandbox(): Scope {
       storeClipDataOf,
     },
   )
+  const unused = () => { throw new Error('не нужно применению кадра') }
+  framing = createFramingActions({
+    job: () => null, store: framingStore, links: card => sb.clipFileLinks(card as unknown as Card),
+    recover: card => sb.recoverClipUrl(card as unknown as Card), validUrl: isValidClipUrl, colorGrade: () => null,
+    waitForRender: unused, cardForKey: () => null, twins: () => [], title: () => '',
+    applyBurn: (card, data, title, tr) => sb.applyBurnResult(card as unknown as Card, data, title, tr),
+    sessionExpired: unused, t: (_tr, _key, fallback) => fallback,
+  })
+  return sb
 }
 
 function createCard(

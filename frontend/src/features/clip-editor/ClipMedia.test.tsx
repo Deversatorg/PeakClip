@@ -155,4 +155,35 @@ describe('ClipMedia', () => {
     expect(layer.style.getPropertyValue('--title-size')).toBe('27.78px')
     expect(container.querySelector('video')).toBe(video)
   })
+
+  it('measures the player width for the title size, again after a view reset, and stops on unmount', () => {
+    let width = 540
+    const rect = vi.spyOn(HTMLVideoElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => ({ width }) as DOMRect)
+    const observers: { callback: () => void, targets: Element[], disconnected: boolean }[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      entry: { callback: () => void, targets: Element[], disconnected: boolean }
+      constructor(callback: () => void) { observers.push(this.entry = { callback, targets: [], disconnected: false }) }
+      observe(target: Element) { this.entry.targets.push(target) }
+      disconnect() { this.entry.disconnected = true }
+    })
+    try {
+      const { container, unmount } = render(<ClipMedia {...props} />)
+      expect(titleOverlayViewStore.getSnapshot('clip-1').frameWidth).toBe(540)
+      const live = observers.filter(observer => !observer.disconnected)
+      expect(live).toHaveLength(1)
+      const [watcher] = live as [typeof observers[number]]
+      expect(watcher.targets).toEqual([container.querySelector('.clip__preview-box'), container.querySelector('video')])
+      width = 300
+      act(() => watcher.callback())
+      expect(titleOverlayViewStore.getSnapshot('clip-1').frameWidth).toBe(300)
+      act(() => titleOverlayViewStore.reset('clip-1'))
+      expect(titleOverlayViewStore.getSnapshot('clip-1').frameWidth, 'a fresh card is measured again').toBe(300)
+      unmount()
+      expect(observers.every(observer => observer.disconnected)).toBe(true)
+    } finally {
+      rect.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
 })

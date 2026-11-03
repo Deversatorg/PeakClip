@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import { formatTitleForOverlay } from '../../titleOverlay.js'
 import { baseSizeFor, emScaleOf, previewVars } from '../../titleStyle.js'
 import { clipTitleStore } from './clipTitleStore'
@@ -10,6 +10,7 @@ import { colorGradeStore } from './colorGradeStore'
 import { colorPreviewStore } from './colorPreviewStore'
 import { previewColorFilter } from './previewColorFilter'
 import ConnectedVersionStrip from './ConnectedVersionStrip'
+import { watchFrameWidth } from './frameWidth'
 
 /** @param {{
  *   domKey: string,
@@ -46,6 +47,16 @@ export default function ClipMedia({
   const subscribeView = useCallback(listener => titleOverlayViewStore.subscribe(domKey, listener), [domKey])
   const readView = useCallback(() => titleOverlayViewStore.getSnapshot(domKey), [domKey])
   const view = useSyncExternalStore(subscribeView, readView, readView)
+  // Кегль — от измеренной ширины плеера. Сброс вида (свежая карточка) теряет
+  // ширину — тогда меряем заново.
+  const boxRef = useRef(/** @type {HTMLDivElement | null} */ (null))
+  const playerRef = useRef(/** @type {HTMLVideoElement | null} */ (null))
+  const widthLost = view.frameWidth === null
+  useEffect(() => {
+    if (!boxRef.current) return undefined
+    return watchFrameWidth(boxRef.current, playerRef.current,
+      width => titleOverlayViewStore.setFrameWidth(domKey, width))
+  }, [domKey, widthLost])
   const subscribeColor = useCallback(listener => colorGradeStore.subscribe(domKey, listener), [domKey])
   const readColor = useCallback(() => colorGradeStore.getSnapshot(domKey), [domKey])
   const color = useSyncExternalStore(subscribeColor, readColor, readColor)
@@ -60,8 +71,9 @@ export default function ClipMedia({
     : {}
 
   return <div className="clip__media">
-    <div className={`clip__preview-box clip__preview-box--${orientation}`} data-clip-id={domKey}>
+    <div ref={boxRef} className={`clip__preview-box clip__preview-box--${orientation}`} data-clip-id={domKey}>
       <video
+        ref={playerRef}
         className={`clip__player clip__player--${orientation}`}
         data-file-id={fileId}
         data-baked-grade={currentBaked === null ? undefined : currentBaked}
