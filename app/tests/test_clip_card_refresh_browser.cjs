@@ -115,9 +115,9 @@ test('a locally edited card follows a later server snapshot without replacing th
   }
 });
 
-// Три записи DUMP_CARD_REFRESH на bc1d899 совпали байт в байт.
-// Панели пока показывают прежние 30 секунд и отсутствие вертикали/субтитров:
-// это зафиксированное поведение до отдельного исправления обновления модели.
+// Три записи DUMP_CARD_REFRESH на bc1d899 совпали байт в байт. В них панели
+// остались на старых 30 секундах без вертикали и субтитров. Ниже требуемый
+// результат после исправления: эта проверка красная на старом коде.
 const EXPECTED = {
   cardKept: true, videoKept: true, title: 'Локальная правка названия',
   rank: '#1', rankLabel: 'Чат, Место 1', hero: true,
@@ -128,5 +128,5 @@ const EXPECTED = {
     ['16:9', '/files/refresh-job/clip_2_0-02-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c2.mp4'],
     ['Субтитры', '/files/refresh-job/clip_2_0-02-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c2.ass'],
   ],
-  vote: 'true', titleSeconds: '30', musicSeconds: '30', footageVertical: '0', subsTab: false,
+  vote: 'true', titleSeconds: '22', musicSeconds: '22', footageVertical: '1', subsTab: true,
 };
