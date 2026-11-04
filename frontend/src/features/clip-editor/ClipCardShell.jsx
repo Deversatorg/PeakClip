@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import ClipRating from './ClipRating.jsx';
+import ClipHeader from './ClipHeader.jsx';
+import ClipExtras from './ClipExtras.jsx';
+import ClipVote from '../../pages/profile/ClipVote.jsx';
 import ConnectedClipTabs from './ConnectedClipTabs.jsx';
 import RestoreButton from './RestoreButton.jsx';
 import { CardColorPanel, CardFramePanel, CardSubtitlePanel, CardTitlePanel } from './cardPanels.jsx';
@@ -34,6 +37,7 @@ export default function ClipCardShell({
   panelActions = /** @type {import('./clipCardModel').PanelActions | null} */ (null),
   musicPort = /** @type {import('./clipCardModel').MusicPort | null} */ (null),
   footagePort = /** @type {import('./clipCardModel').FootagePort | null} */ (null), hasExtras, rating, vote,
+  header = null, extras = null, voteView = null,
   music, footage, panels = /** @type {{ titleSeconds: string | number, subsWarning: string }} */ ({ titleSeconds: '', subsWarning: '' }), missingPanelText, restore = /** @type {{ visible: boolean, label: string } | null} */ (null),
 }) {
   // Открытая вкладка — одна на окно (editorSession): у карточки её может не быть.
@@ -42,7 +46,7 @@ export default function ClipCardShell({
     <div className="clip__body">
       <div className="clip__media-mount" />
       <div className="clip__info">
-        <div className="clip__head-mount" />
+        <div className="clip__head-mount">{header ? <ClipHeader {...header} /> : null}</div>
         <div className="clip__tabs-mount">
           <ConnectedClipTabs domKey={domKey} tabs={tabs} onSelect={onTabSelect} onClear={onTabClear} />
         </div>
@@ -53,10 +57,10 @@ export default function ClipCardShell({
             : panelContent(id, domKey, words, panels, panelActions) ?? <p className="clip__panel-empty">{missingPanelText}</p>}
         </div>)}
         {hasExtras || rating ? <div className="clip__extra">
-          <div className="clip__extra-mount" />
+          <div className="clip__extra-mount">{extras ? <ClipExtras {...extras} domKey={domKey} /> : null}</div>
           {rating ? <ClipRating domKey={domKey} rating={rating} /> : null}
         </div> : null}
-        {vote ? <div className="clip__vote-mount" /> : null}
+        {vote ? <div className="clip__vote-mount">{voteView ? <ClipVote {...voteView} /> : null}</div> : null}
         <footer className="clip__foot">
           <div className="clip__title-status" aria-live="polite" />
           <div className="clip__export-mount" data-href={mainUrl} data-fmt={mainFmt} />

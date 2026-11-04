@@ -46,20 +46,17 @@ import { createFramingActions } from './features/clip-editor/framingActions';
 import { restorableOf, restoreStore } from './features/clip-editor/restoreStore';
 import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
-  RANK_SRC, VERT_KEY, clipCardModel as clipCardModelOf, clipExtrasModel as clipExtrasModelOf, isNativeVertical,
+  RANK_SRC, VERT_KEY, clipCardModel as clipCardModelOf, isNativeVertical,
 } from './features/clip-editor/clipCardModel';
 import { subPositionLabel, subStyleLabel } from './features/clip-editor/tabSummary';
 import { saveRating } from './shared/api/clipRatings';
 import { reconcileClips } from './features/clips/reconcileClips';
-import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import { clipTitleStore } from './features/clip-editor/clipTitleStore';
 import { clipTitleProfileStore } from './features/clip-editor/clipTitleProfileStore';
 import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
 import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
-import ClipExtras from './features/clip-editor/ClipExtras.jsx';
 import ClipMedia from './features/clip-editor/ClipMedia.jsx';
-import ClipVote from './pages/profile/ClipVote.jsx';
 import { ClipVoteController } from './features/clip-editor/ClipVoteController';
 import {
   loadTitleStyleMeta, defaultsFor,
@@ -754,10 +751,15 @@ function recoverClipUrl(card) {
   if (!card) return null;
   const input = card.querySelector ? card.querySelector('.clip__title-input') : null;
 
-  // 1. Постоянный атрибут исходной ссылки на самой карточке
-  if (input && isValidClipUrl(input.dataset.origUrl)) {
-    updateClipFileLinks(card, { wideUrl: input.dataset.origUrl });
-    return input.dataset.origUrl;
+  // 1. The active file links are owned by the card store. The input's data
+  // attributes remain a projection for handlers that have not moved yet.
+  const links = clipFileLinksStore.get(card.dataset?.clipKey || input?.dataset?.clipId || '');
+  // Keep the old malformed-card failure boundary for the comparison stand.
+  const projectedOriginal = input && input.dataset.origUrl;
+  const originalUrl = links?.originalUrl || projectedOriginal;
+  if (isValidClipUrl(originalUrl)) {
+    updateClipFileLinks(card, { wideUrl: originalUrl });
+    return originalUrl;
   }
 
   // 2. Парная карточка того же момента (twinCards)
@@ -792,7 +794,7 @@ function recoverClipUrl(card) {
     return stored;
   }
 
-  // 4. Ссылки на 16:9 в DOM карточки (.clip__files a)
+  // 4. The extra file links are a React projection of clipFileLinksStore.
   if (card.querySelectorAll) {
     const files169 = card.querySelectorAll('.clip__files a');
     for (const a of files169) {
@@ -809,10 +811,6 @@ function recoverClipUrl(card) {
   // Если достоверную исходную ссылку восстановить нельзя, не угадываем её
   // и возвращаем null: вызывающий код предложит обновить список клипов.
   return null;
-}
-
-function clipExtrasModel(c, tr, isVertical, native, vert, wide) {
-  return clipExtrasModelOf(c, sayIn(tr), isVertical, native, vert, wide);
 }
 
 function prepareClipEditorState(c, domKey, tr) {
@@ -852,8 +850,8 @@ const panelActions = {
 
 /* Модель карточки — features/clip-editor/clipCardModel (порция 5.6.1); здесь
    то, что про страницу: запуск, оценки и что делать по вкладкам. */
-function clipCardModel(c, i, tr, domKey, opts = {}) {
-  return clipCardModelOf(c, i, domKey, {
+function clipCardModel(c, i, tr, domKey, opts = {}, wantVertical = false) {
+  const model = clipCardModelOf(c, i, domKey, {
     say: sayIn(tr),
     runId: CURRENT_RUN_ID || '',
     music: MUSIC_TRENDS_ENABLED,
@@ -864,7 +862,16 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
     panelActions,
     musicPort,
     footagePort,
-  }, opts);
+  }, { ...opts, wantVertical });
+  return {
+    ...model,
+    header: { ...model.header, onTitleInput: handleTitleInput, onTitleKeyDown: handleTitleKeydown },
+    extras: { ...model.extras, onCopy: async text => {
+      try { await navigator.clipboard.writeText(text); return true; }
+      catch { return false; }
+    } },
+    voteView: model.vote ? clipVoteView(c) : null,
+  };
 }
 
 /* Вкладки инспектора. Три инструмента правки не нужны одновременно: цикл
@@ -978,23 +985,6 @@ function subPositionName(tr, position) {
 const islands = clipCardShellHost;
 const voteControllers = new Map(); // one request queue per job and server clip key
 
-function renderClipExtra(card, entry) {
-  const host = card?.querySelector('.clip__extra-mount');
-  if (!card?.dataset.clipKey || !host || !entry) return;
-  const c = entry.clip;
-  const vert = mediaUrl(c.vertical_url);
-  const wide = mediaUrl(c.url);
-  const model = clipExtrasModel(c, currentTr(), !!vert || isNativeVertical(c),
-    isNativeVertical(c), vert, wide);
-  islands.mountIsland(card, 'extras', host, createElement(ClipExtras, {
-    ...model,
-    onCopy: async text => {
-      try { await navigator.clipboard.writeText(text); return true; }
-      catch { return false; }
-    },
-  }), { sync: true });
-}
-
 function renderClipMedia(card, entry) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__media-mount');
@@ -1025,10 +1015,7 @@ function clearVoteControllers() {
   voteControllers.clear();
 }
 
-function renderClipVote(card, entry) {
-  const host = card?.querySelector('.clip__vote-mount');
-  if (!card?.dataset.clipKey || !host || !entry) return;
-  const c = entry.clip;
+function clipVoteView(c) {
   const clipKey = clipServerKey(c);
   // The rating route resolves the Job by ID, even though its URL names this
   // segment run_id (app/jobs/clip_feedback.py:_run).
@@ -1041,17 +1028,16 @@ function renderClipVote(card, entry) {
     });
     voteControllers.set(id, controller);
   }
-  islands.mountIsland(card, 'vote', host, createElement(ClipVote, {
+  return {
     runId: jobId, clipKey, rating: c.rating || null,
     t: (...args) => t(currentTr(), ...args), controller, variant: 'card',
-  }), { sync: true });
+  };
 }
 
-function renderClipHeader(card, entry, wantVertical, fresh = false) {
+function syncClipHeaderState(card, entry, fresh = false) {
   const key = card?.dataset.clipKey;
-  const host = card?.querySelector('.clip__head-mount');
-  if (!key || !host || !entry) return;
-  const { clip, rank, opts } = entry;
+  if (!key || !entry) return;
+  const { clip } = entry;
   const input = card.querySelector('.clip__title-input');
   const wide = mediaUrl(clip.url);
   const vertical = mediaUrl(clip.vertical_url);
@@ -1077,23 +1063,6 @@ function renderClipHeader(card, entry, wantVertical, fresh = false) {
     verticalUrl: input?.dataset.vurl ?? vertical,
     subtitleUrl: input?.dataset.sub ?? serverLinks.subtitleUrl,
   });
-  islands.mountIsland(card, 'header', host, createElement(ClipHeader, {
-    domKey: key,
-    rank: rank + 1,
-    source: opts.source || null,
-    eventTime: clock(clip.event_time),
-    durationSeconds: clip.duration_s,
-    subtitleLines: clip.subtitle_lines,
-    hero: opts.hero !== undefined ? opts.hero : rank === 0,
-    twin: opts.twin || null,
-    missedVertical: wantVertical && !vertical && !isNativeVertical(clip),
-    subtitleWarning: clip.subtitle_warning,
-    subtitleError: clip.subtitle_error,
-    candidateId: input?.dataset.candidateId ?? clip.candidate_id ?? '',
-    runId: input?.dataset.runId ?? clip.run_id ?? CURRENT_RUN_ID ?? '',
-    onTitleInput: handleTitleInput,
-    onTitleKeyDown: handleTitleKeydown,
-  }), { sync: true });
 }
 
 function renderFootageComposite(card) {
@@ -2389,7 +2358,7 @@ function renderClips(clips, partial) {
   // чужом топе приходит отдельным клипом позже, и узел, отрисованный до этого,
   // обязан пересобраться с бейджем. Место — тоже: после удаления клипа
   // соседи сдвигаются вверх. Тронутые узлы не пересобираются, им место
-  // переписывает syncRanks.
+  // обновляет модель в том же React-корне.
   const cards = [];
   const tiles = [];
   const cardEntries = new Map();
@@ -2399,7 +2368,7 @@ function renderClips(clips, partial) {
     cardEntries.set(key, entry);
     const sig = clipSignature(clip) + '|' + JSON.stringify(opts) + '|' + rank;
     prepareClipEditorState(clip, key, tr);
-    cards.push({ key, sig, model: clipCardModel(clip, rank, tr, key, opts) });
+    cards.push({ key, sig, model: clipCardModel(clip, rank, tr, key, opts, wantVertical) });
     tiles.push({ key, sig, model: clipTileModel(clip, rank, tr, wantVertical, key, opts) });
   }
   // Добавления, которые ещё режутся, — заготовки в конце колоды. Карточек на
@@ -2465,11 +2434,9 @@ function renderClips(clips, partial) {
   STAGE_KEYS = cards.map(entry => entry.key);
   editorSession.replaceClips(STAGE_KEYS);
   if (STAGE_KEY) editorSession.open(STAGE_KEY);
-  syncRanks(entries);
-  cards.forEach(({ key }) => renderClipHeader(stageCard(key), cardEntries.get(key), wantVertical, freshKeys.has(key)));
+  cards.forEach(({ key, model }) => clipCardShellHost.update(stageCard(key), model));
+  cards.forEach(({ key }) => syncClipHeaderState(stageCard(key), cardEntries.get(key), freshKeys.has(key)));
   cards.forEach(({ key }) => renderClipMedia(stageCard(key), cardEntries.get(key)));
-  cards.forEach(({ key }) => renderClipExtra(stageCard(key), cardEntries.get(key)));
-  cards.forEach(({ key }) => renderClipVote(stageCard(key), cardEntries.get(key)));
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
   // карточка приходит скрытой, и показать её заново обязан именно этот вызов.
   syncStage();
@@ -2766,24 +2733,6 @@ function resultSettle(jobId, data) {
     renderClips(data.clips, false);
     if (data.status === 'done' && !data.clips.length && $('clipsList'))
       $('clipsList').innerHTML = '<p class="muted">' + tk('msg_no_moments') + '</p>';
-  }
-}
-
-/* Место клипа после удаления соседа. Нетронутые узлы пересобирает
-   reconcileClips (место входит в подпись), а тронутые — с правкой названия,
-   оформлением, прожигом — пересобирать нельзя: правка уехала бы вместе со
-   старым DOM. Им переписывается ровно то, что про место. */
-function syncRanks(entries) {
-  // Плитки берут место и корону из модели (колода — React, порция 5.5б);
-  // нетронутые карточки пересобираются, тронутым место переписывается здесь.
-  for (const entry of entries) {
-    if (!entry.key) continue;
-    const n = entry.rank + 1;
-    const hero = entry.opts.hero !== undefined ? entry.opts.hero : entry.rank === 0;
-    const card = stageCard(entry.key);
-    if (!card) continue;
-    card.dataset.rank = String(n);
-    card.classList.toggle('clip--hero', hero);
   }
 }
 
@@ -3611,10 +3560,6 @@ function applyBurnResult(card, data, newTitle, tr) {
                     (currentLinks && (currentLinks.verticalUrl || currentLinks.wideUrl));
   if (activeCta) exportUiStore.setLink(card.dataset.clipKey, activeCta);
   renderExportControls(card);
-  card.querySelectorAll('.clip__files a').forEach(a => {
-    if (a.textContent.includes('9:16') && isNonEmptyString(data.vertical_url)) a.href = data.vertical_url;
-    else if (a.textContent.includes('16:9') && isNonEmptyString(data.url)) a.href = data.url;
-  });
 
   // Во второй карточке прожиг никто не запускал, и её статус обязан сказать,
   // почему её файл вдруг изменился.

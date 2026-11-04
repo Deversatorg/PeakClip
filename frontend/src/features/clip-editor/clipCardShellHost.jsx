@@ -64,6 +64,29 @@ export function createClipCardShellHost() {
     return card
   }
 
+  /** Refresh a retained card's server model without replacing its article,
+   * video island, or locally edited stores. The result loop needs the new
+   * panel hosts immediately after this call. */
+  function update(card, model) {
+    const mounted = card && cards.get(card)
+    if (!mounted) return false
+    const classes = new Set(model.className.split(/\s+/))
+    card.classList.toggle('clip--v', classes.has('clip--v'))
+    card.classList.toggle('clip--h', classes.has('clip--h'))
+    card.classList.toggle('clip--hero', classes.has('clip--hero'))
+    card.dataset.serverKey = model.serverKey
+    card.dataset.candidate = model.candidate
+    card.dataset.runId = model.runId
+    card.dataset.rank = String(model.rank)
+    card.dataset.srcName = model.sourceName
+    card.dataset.eventSec = String(model.eventSeconds)
+    card.dataset.words = model.words ? '1' : ''
+    flushSync(() => mounted.root.render(createElement(Fragment, null,
+      createElement(ClipCardShell, model),
+      createElement(CardIslands, { store: mounted.store }))))
+    return true
+  }
+
   function commit(store, sync) {
     if (sync) flushSync(store.publish)
     else store.publish()
@@ -130,7 +153,7 @@ export function createClipCardShellHost() {
     list?.querySelectorAll('.clip').forEach(dispose)
   }
 
-  return { make, dispose, disposeAll, mountIsland, island, unmountIsland, unmountIslands }
+  return { make, update, dispose, disposeAll, mountIsland, island, unmountIsland, unmountIslands }
 }
 
 export const clipCardShellHost = createClipCardShellHost()

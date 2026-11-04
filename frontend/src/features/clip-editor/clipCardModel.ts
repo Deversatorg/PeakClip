@@ -63,9 +63,9 @@ export function clipExtrasModel(c: Clip, say: Say, isVertical: boolean, native: 
     label: say('js_template', 'Шаблон'),
     value: say(TEMPLATE_KEY[c.vertical_template] || '', c.vertical_template),
   })
-  const files: { url: string, label: string }[] = []
-  if (vert) files.push({ url: wide, label: native ? '9:16' : '16:9' })
-  if (c.subtitle_url) files.push({ url: mediaUrl(c.subtitle_url), label: say('js_dl_subs', 'Субтитры') })
+  const files: { url: string, label: string, kind: 'wide' | 'subtitle' }[] = []
+  if (vert) files.push({ url: wide, label: native ? '9:16' : '16:9', kind: 'wide' })
+  if (c.subtitle_url) files.push({ url: mediaUrl(c.subtitle_url), label: say('js_dl_subs', 'Субтитры'), kind: 'subtitle' })
   return {
     description: c.description || '', rows, files,
     labels: {
@@ -148,6 +148,8 @@ export interface CardModelOptions {
   hero?: boolean
   /** Топ, из которого карточка: chat или ml (два топа одного прогона). */
   source?: string
+  twin?: { source: string, rank: number } | null
+  wantVertical?: boolean
 }
 
 export function clipCardModel(c: Clip, i: number, domKey: string, ctx: CardModelContext, opts: CardModelOptions = {}) {
@@ -208,6 +210,15 @@ export function clipCardModel(c: Clip, i: number, domKey: string, ctx: CardModel
     panels: { titleSeconds: c.duration_s ?? '', subsWarning },
     missingPanelText: say('js_panel_unavailable', 'Настройки не загрузились. Обновите страницу.'),
     hasExtras: !!(extras.description || extras.rows.length || extras.files.length || rating),
+    extras,
+    header: {
+      domKey, rank: i + 1, source: opts.source || null,
+      eventTime: clock(c.event_time), durationSeconds: c.duration_s,
+      subtitleLines: c.subtitle_lines, hero, twin: opts.twin || null,
+      missedVertical: !!opts.wantVertical && !vert && !native,
+      subtitleWarning: c.subtitle_warning, subtitleError: c.subtitle_error,
+      candidateId: c.candidate_id || '', runId: c.run_id || ctx.runId || '',
+    },
     rating,
     vote,
     music: {

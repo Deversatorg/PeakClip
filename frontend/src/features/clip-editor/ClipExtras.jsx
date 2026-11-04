@@ -1,19 +1,25 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { clipFileLinksStore } from './clipFileLinksStore'
 
 /** @param {{
  *   description?: string,
  *   rows?: Array<{label: string, value: string}>,
- *   files?: Array<{url: string, label: string}>,
+ *   files?: Array<{url: string, label: string, kind?: 'wide' | 'subtitle'}>,
+ *   domKey?: string,
  *   labels: {description: string, copy: string, copied: string, select: string, details: string, moreFiles: string},
  *   onCopy: (text: string) => Promise<boolean>,
  * }} props */
 export default function ClipExtras({
+  domKey = '',
   description,
   rows = [],
   files = [],
   labels,
   onCopy,
 }) {
+  const subscribe = useCallback(listener => clipFileLinksStore.subscribe(domKey, listener), [domKey])
+  const snapshot = useCallback(() => clipFileLinksStore.getSnapshot(domKey), [domKey])
+  const links = useSyncExternalStore(subscribe, snapshot, snapshot)
   const outputRef = useRef(null)
   const timerRef = useRef(null)
   const mountedRef = useRef(true)
@@ -63,7 +69,9 @@ export default function ClipExtras({
       </dl>
     </details> : null}
     {files.length ? <div className="clip__files dev-only">
-      {labels.moreFiles}:{' '}{files.map(({ url, label }, index) => <a href={url} download key={`${url}-${index}`}>{label}</a>)}
+      {labels.moreFiles}:{' '}{files.map(({ url, label, kind }, index) => <a
+        href={(domKey && kind === 'wide' ? links.wideUrl : domKey && kind === 'subtitle' ? links.subtitleUrl : '') || url}
+        download key={`${kind || url}-${index}`}>{label}</a>)}
     </div> : null}
   </>
 }

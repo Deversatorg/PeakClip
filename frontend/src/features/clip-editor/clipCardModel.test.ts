@@ -77,12 +77,13 @@ it('extras: details, files and their labels', () => {
     { label: '[js_verdict_crop]', value: '[js_rung_smart] · [js_conf] 0.88' },
     { label: '[js_template]', value: '[js_tpl_webcam_screen]' },
   ])
-  expect(extras.files).toEqual([{ url: '/w.mp4', label: '16:9' }, { url: '/files/a%20b.srt', label: '[js_dl_subs]' }])
+  expect(extras.files).toEqual([{ url: '/w.mp4', label: '16:9', kind: 'wide' },
+    { url: '/files/a%20b.srt', label: '[js_dl_subs]', kind: 'subtitle' }])
   const flat = clipExtrasModel({ vertical_mode: 'smart', vertical_template: 'x', subtitle_lines: 0, subtitle_style: 'y' },
     (_key, fallback) => fallback, false, true, '', '/w.mp4')
   expect(flat).toMatchObject({ description: '', rows: [], files: [] })
   expect(clipExtrasModel({ vertical_mode: 'odd' }, (_key, fallback) => fallback, true, true, '/v', '/w'))
-    .toMatchObject({ rows: [{ value: 'odd' }], files: [{ url: '/w', label: '9:16' }] })
+    .toMatchObject({ rows: [{ value: 'odd' }], files: [{ url: '/w', label: '9:16', kind: 'wide' }] })
 })
 
 it('native vertical and the peak inside the clip', () => {

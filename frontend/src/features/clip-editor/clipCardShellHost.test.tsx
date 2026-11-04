@@ -48,6 +48,29 @@ it('reuses the mounted React card until its signature changes', () => {
   host.disposeAll(list)
 })
 
+it('updates a retained card model without replacing its mounted media', () => {
+  const host = createClipCardShellHost()
+  const model = { ...islandModel(), mainUrl: '/v1.mp4' }
+  const card = host.make({ sig: 'v1', model })
+  const media = card.querySelector('.clip__media-mount')!
+  const log: string[] = []
+  host.mountIsland(card, 'media', media, <Counter label="player" log={log} />, { sync: true })
+  const player = media.querySelector('button')!
+  act(() => player.click())
+  expect(player.textContent).toBe('player 1')
+  expect(host.update(card, { ...model, className: 'clip clip--v clip--hero', words: true,
+    mainUrl: '/v2.mp4' })).toBe(true)
+  expect(card.querySelector('.clip__media-mount')).toBe(media)
+  expect(media.querySelector('button')).toBe(player)
+  expect(player.textContent).toBe('player 1')
+  expect(card.querySelector('.clip__export-mount')).toHaveAttribute('data-href', '/v2.mp4')
+  expect(card).toHaveClass('clip--v', 'clip--hero')
+  expect(card).not.toHaveClass('clip--h')
+  expect(card.dataset.words).toBe('1')
+  expect(log).toEqual(['mount player'])
+  host.dispose(card)
+})
+
 const islandModel = (tabs: unknown[] = []) => ({
   domKey: 'clip-1', className: 'clip clip--v', serverKey: '', candidate: '',
   runId: '', rank: 1, sourceName: '', eventSeconds: 0, words: false,

@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import ClipExtras from './ClipExtras'
+import { clipFileLinksStore } from './clipFileLinksStore'
 
 const labels = {
   description: 'Description',
@@ -36,6 +38,23 @@ describe('ClipExtras', () => {
     expect(link).toHaveAttribute('href', '/clips/alt.mp4?x=1&y=2')
     expect(link).toHaveAttribute('download')
     expect(screen.getByText(/More files:/)).toBeInTheDocument()
+  })
+
+  it('keeps file links in sync with the active version without remounting', () => {
+    clipFileLinksStore.patch('card-files', { wideUrl: '/files/v1.mp4', subtitleUrl: '/files/v1.srt' })
+    const view = render(<ClipExtras domKey="card-files" files={[
+      { url: '/files/v1.mp4', label: '16:9', kind: 'wide' },
+      { url: '/files/v1.srt', label: 'Subtitles', kind: 'subtitle' },
+    ]} labels={labels} onCopy={vi.fn(async () => true)} />)
+    const videoLink = screen.getByRole('link', { name: '16:9' })
+    const subtitleLink = screen.getByRole('link', { name: 'Subtitles' })
+    expect(videoLink).toHaveAttribute('href', '/files/v1.mp4')
+    act(() => clipFileLinksStore.patch('card-files', { wideUrl: '/files/v2.mp4', subtitleUrl: '/files/v2.srt' }))
+    expect(screen.getByRole('link', { name: '16:9' })).toBe(videoLink)
+    expect(videoLink).toHaveAttribute('href', '/files/v2.mp4')
+    expect(subtitleLink).toHaveAttribute('href', '/files/v2.srt')
+    view.unmount()
+    clipFileLinksStore.clearAll()
   })
 
   it('selects the description and shows fallback feedback when copying fails', async () => {
