@@ -3,6 +3,20 @@ import { expect, it, vi } from 'vitest'
 import { createClipCardShellHost } from './clipCardShellHost'
 import { reconcileClips } from '../clips/reconcileClips'
 import { applyClipMediaResult } from './clipMediaResult'
+import { ExportUiStore } from './exportUiStore'
+
+it('renders export controls in the card root without a separately mounted island', () => {
+  const host = createClipCardShellHost()
+  const store = new ExportUiStore()
+  const model = { ...islandModel(), exportControls: {
+    store, domKey: 'clip-1', getOtherUnbakedCount: () => 0,
+    onPrimary: () => {}, onBurn: () => {}, onBurnAll: () => {}, onSource: () => {},
+  } }
+  const card = host.make({ sig: 'v1', model })
+  expect(card.querySelector('.clip__export-mount .clip__download')).toHaveAttribute('href', model.mainUrl)
+  expect(host.island(card, 'export')).toBeNull()
+  host.dispose(card)
+})
 
 it('mounts the shell in a stable article and releases it when the list resets', () => {
   const host = createClipCardShellHost()
