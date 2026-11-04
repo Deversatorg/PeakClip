@@ -45,12 +45,20 @@ export function createClipCardShellHost() {
   const cards = new WeakMap()
 
   const mediaIdentity = src => String(src || '').split(/[?#]/, 1)[0]
+  const sameMedia = (previous, next) => !!(previous && next
+    && mediaIdentity(previous.src) === mediaIdentity(next.src)
+    && previous.isVertical === next.isVertical
+    && (!next.fileId || previous.fileId === next.fileId))
   function mediaChanged(card, model) {
-    const previous = card && cards.get(card)?.model.media
+    const mounted = card && cards.get(card)
+    const shown = mounted?.viewModel.media
+    const active = mounted && clipMediaStore.getSnapshot(mounted.model.domKey)
+    const previous = active && shown ? { ...shown, src: active.src, fileId: active.fileId } : shown
     const next = model?.media
-    return !!(previous && next && (mediaIdentity(previous.src) !== mediaIdentity(next.src)
-      || previous.isVertical !== next.isVertical
-      || (next.fileId && previous.fileId !== next.fileId)))
+    // A poll may still contain the file from before a local burn. Keep the
+    // active file until the server catches up or names a third, new file.
+    return !!(previous && next && !sameMedia(previous, next)
+      && !sameMedia(mounted.model.media, next))
   }
 
   function make(entry) {
@@ -128,22 +136,23 @@ export function createClipCardShellHost() {
     card.dataset.srcName = model.sourceName
     card.dataset.eventSec = String(model.eventSeconds)
     card.dataset.words = model.words ? '1' : ''
-    flushSync(() => mounted.root.render(createElement(Fragment, null,
-      createElement(ClipCardShell, viewModel),
-      createElement(CardIslands, { store: mounted.store }))))
+    flushSync(() => {
+      if (changedFile && player) {
+        delete player.dataset.footBase
+        delete player.dataset.liveBase
+        clipMediaStore.set(mounted.model.domKey,
+          String(model.media.src).split('#')[0] + '#t=' + Math.max(0.1, at),
+          model.media.fileId || player.dataset.fileId || '', !wasPaused)
+      }
+      mounted.root.render(createElement(Fragment, null,
+        createElement(ClipCardShell, viewModel),
+        createElement(CardIslands, { store: mounted.store })))
+    })
     mounted.viewModel = viewModel
     if (changedFile) {
-      clipMediaStore.delete(mounted.model.domKey)
       mounted.model = { ...mounted.model, className: viewModel.className,
         mainUrl: viewModel.mainUrl, mainFmt: viewModel.mainFmt,
         media: viewModel.media, footage: viewModel.footage }
-      if (player && player === card.querySelector('.clip__player')) {
-        delete player.dataset.footBase
-        delete player.dataset.liveBase
-        player.src = String(model.media.src).split('#')[0] + '#t=' + Math.max(0.1, at)
-        player.load()
-        if (!wasPaused) player.play().catch(() => {})
-      }
     }
     return true
   }
@@ -167,7 +176,8 @@ export function createClipCardShellHost() {
       className: [...classes].join(' '),
       mainUrl: activeUrl,
       mainFmt: isVertical ? '9:16' : '16:9',
-      media: previous.media && { ...previous.media, isVertical, src: activeUrl },
+      media: previous.media && { ...previous.media, isVertical, src: activeUrl,
+        fileId: clipMediaStore.getSnapshot(previous.domKey)?.fileId || previous.media.fileId },
       footage: { ...previous.footage, vertical: isVertical },
       extras,
       hasExtras: !!(extras && (extras.description || extras.rows.length || files.length || previous.rating)),
