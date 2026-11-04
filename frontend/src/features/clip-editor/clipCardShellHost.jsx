@@ -43,6 +43,7 @@ function releaseAll(entries, phase) {
  */
 export function createClipCardShellHost() {
   const cards = new WeakMap()
+  const owners = new Map()
 
   const mediaIdentity = src => String(src || '').split(/[?#]/, 1)[0]
   const sameMedia = (previous, next) => !!(previous && next
@@ -81,6 +82,7 @@ export function createClipCardShellHost() {
       createElement(ClipCardShell, model),
       createElement(CardIslands, { store }))))
     cards.set(card, { root, store, model, viewModel: model })
+    owners.set(model.domKey, card)
     return card
   }
 
@@ -246,14 +248,21 @@ export function createClipCardShellHost() {
   function dispose(card) {
     const mounted = cards.get(card)
     if (!mounted) return
+    const key = mounted.model.domKey
+    const ownsKey = owners.get(key) === card
     const islands = Array.from(mounted.store.islands.values())
     releaseAll(islands, 'beforeRelease')
     mounted.root.unmount()
     mounted.store.islands.clear()
     cards.delete(card)
-    footageCanvasStore.delete(mounted.model.domKey)
-    clipMediaStore.delete(mounted.model.domKey)
-    mounted.model.exportControls?.store.delete(mounted.model.domKey)
+    footageCanvasStore.delete(key)
+    clipMediaStore.delete(key)
+    if (ownsKey) {
+      owners.delete(key)
+      // reconcileClips makes the replacement before disposing its old article.
+      // The old article must not delete the replacement's export snapshot.
+      mounted.model.exportControls?.store.delete(key)
+    }
     releaseAll(islands, 'afterRelease')
   }
 
