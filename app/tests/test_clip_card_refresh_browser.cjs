@@ -129,7 +129,7 @@ test('a locally edited card follows a later server snapshot without replacing th
     });
     const sent = page.waitForResponse(response => response.request().method() === 'POST'
       && response.url().includes('/api/clips/rerender-title'));
-    await card.locator('.clip__title-input').press('Control+Enter');
+    await card.first().locator('.clip__title-input').press('Control+Enter');
     await sent;
     assert.equal(burns.length, 1);
     assert.equal(burns[0].footage, null, 'a horizontal player cannot burn vertical footage');

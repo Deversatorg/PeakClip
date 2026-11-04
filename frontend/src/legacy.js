@@ -2434,7 +2434,8 @@ function renderClips(clips, partial) {
   STAGE_KEYS = cards.map(entry => entry.key);
   editorSession.replaceClips(STAGE_KEYS);
   if (STAGE_KEY) editorSession.open(STAGE_KEY);
-  cards.forEach(({ key, model }) => clipCardShellHost.update(stageCard(key), model));
+  cards.forEach(({ key, model }) => clipCardShellHost.update(stageCard(key), model,
+    { preserveMedia: !freshKeys.has(key) }));
   cards.forEach(({ key }) => syncClipHeaderState(stageCard(key), cardEntries.get(key), freshKeys.has(key)));
   cards.forEach(({ key }) => renderClipMedia(stageCard(key), cardEntries.get(key)));
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная

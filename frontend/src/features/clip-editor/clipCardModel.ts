@@ -217,7 +217,7 @@ export function clipCardModel(c: Clip, i: number, domKey: string, ctx: CardModel
       subtitleLines: c.subtitle_lines, hero, twin: opts.twin || null,
       missedVertical: !!opts.wantVertical && !vert && !native,
       subtitleWarning: c.subtitle_warning, subtitleError: c.subtitle_error,
-      candidateId: c.candidate_id || '', runId: c.run_id || ctx.runId || '',
+      candidateId: c.candidate_id ?? '', runId: c.run_id ?? ctx.runId ?? '',
     },
     rating,
     vote,

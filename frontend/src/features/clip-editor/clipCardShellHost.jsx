@@ -60,29 +60,51 @@ export function createClipCardShellHost() {
     flushSync(() => root.render(createElement(Fragment, null,
       createElement(ClipCardShell, model),
       createElement(CardIslands, { store }))))
-    cards.set(card, { root, store })
+    cards.set(card, { root, store, model })
     return card
   }
 
   /** Refresh a retained card's server model without replacing its article,
    * video island, or locally edited stores. The result loop needs the new
    * panel hosts immediately after this call. */
-  function update(card, model) {
+  function update(card, model, { preserveMedia = false } = {}) {
     const mounted = card && cards.get(card)
     if (!mounted) return false
+    // A touched card keeps its original video island and active file links.
+    // Until media itself is refreshed, the shell must describe that same file.
     const classes = new Set(model.className.split(/\s+/))
+    let viewModel = model
+    if (preserveMedia) {
+      const original = mounted.model
+      const originalClasses = new Set(original.className.split(/\s+/))
+      classes.delete('clip--v')
+      classes.delete('clip--h')
+      classes.add(originalClasses.has('clip--v') ? 'clip--v' : 'clip--h')
+      viewModel = {
+        ...model,
+        className: [...classes].join(' '),
+        mainUrl: original.mainUrl,
+        mainFmt: original.mainFmt,
+        footage: { ...model.footage, vertical: original.footage.vertical },
+        header: model.header && original.header ? {
+          ...model.header,
+          candidateId: original.header.candidateId,
+          runId: original.header.runId,
+        } : model.header,
+      }
+    }
     card.classList.toggle('clip--v', classes.has('clip--v'))
     card.classList.toggle('clip--h', classes.has('clip--h'))
     card.classList.toggle('clip--hero', classes.has('clip--hero'))
-    card.dataset.serverKey = model.serverKey
-    card.dataset.candidate = model.candidate
-    card.dataset.runId = model.runId
+    card.dataset.serverKey = preserveMedia ? mounted.model.serverKey : model.serverKey
+    card.dataset.candidate = preserveMedia ? mounted.model.candidate : model.candidate
+    card.dataset.runId = preserveMedia ? mounted.model.runId : model.runId
     card.dataset.rank = String(model.rank)
     card.dataset.srcName = model.sourceName
     card.dataset.eventSec = String(model.eventSeconds)
     card.dataset.words = model.words ? '1' : ''
     flushSync(() => mounted.root.render(createElement(Fragment, null,
-      createElement(ClipCardShell, model),
+      createElement(ClipCardShell, viewModel),
       createElement(CardIslands, { store: mounted.store }))))
     return true
   }
