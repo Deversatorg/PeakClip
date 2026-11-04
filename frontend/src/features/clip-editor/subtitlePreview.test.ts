@@ -117,6 +117,22 @@ describe('SubtitlePreviewController', () => {
     expect(f.notes.at(-1)).toContain(note)
   })
 
+  // Какой исход превью — такие и слова подписи. Браузерный сценарий панели
+  // сверяет только, есть ли подпись: слова зависят от того, загрузился ли
+  // в браузере движок субтитров (test_subtitle_panel_browser.cjs).
+  it.each([
+    ['empty', 'В этом клипе не нашлось речи для субтитров.'],
+    ['failed', 'не загрузился'],
+    ['shown', ''],
+  ] as const)('the preview outcome %s gives its own note', async (outcome, note) => {
+    const f = fixture()
+    f.overlay.show = vi.fn(async () => outcome)
+    await f.controller.update(f.card)
+    if (note) expect(f.notes.at(-1)).toContain(note)
+    else expect(f.notes.at(-1)).toBe('')
+    expect(f.notes.at(-1) === 'В этом клипе не нашлось речи для субтитров.').toBe(outcome === 'empty')
+  })
+
   it('ignores a late overlay result after the editor closes', async () => {
     const f = fixture()
     let finish!: (value: 'failed') => void
