@@ -40,7 +40,7 @@ export function applyBurnResultToCard(card, data, newTitle, tr, port) {
 
   if (activeCta) port.exportUiStore.setLink(card.dataset.clipKey, activeCta,
     vertical ? '9:16' : '16:9')
-  port.renderExportControls(card)
+  port.syncExportDetails(card)
 
   const status = card.querySelector('.clip__title-status')
   if (status && !(card.dataset && card.dataset.burning)

@@ -138,7 +138,7 @@ function createSandbox(): Scope {
       setClipVersions: () => undefined,
       // Export controls are page UI; the state transition under test is the
       // card's clip URL/title update.
-      renderExportControls: () => undefined,
+      syncExportDetails: () => undefined,
       // Наложение субтитров в окне клипа (legacy.js: applySubtitlePreview) — ссылкам не нужно.
       applySubtitlePreview: () => undefined,
       // Отметка «что вшито в файл» для выбора перед скачиванием (legacy.js: markBaked).

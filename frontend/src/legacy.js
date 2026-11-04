@@ -1,4 +1,3 @@
-import { createElement } from 'react';
 import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import { titleStyleStore } from './features/clip-editor/titleStyleStore';
@@ -22,7 +21,6 @@ import { createFootageMediaActions } from './features/clip-editor/footageMediaAc
 import { applyClipMediaResult } from './features/clip-editor/clipMediaResult';
 import { applyBurnResultToCard } from './features/clip-editor/burnResultActions';
 import * as versionStore from './features/clip-editor/versionStore';
-import ConnectedExportControls from './features/clip-editor/ConnectedExportControls.jsx';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { createExportActions } from './features/clip-editor/exportActions';
 import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
@@ -878,6 +876,14 @@ function clipCardModel(c, i, tr, domKey, opts = {}, wantVertical = false) {
       catch { return false; }
     } },
     voteView: model.vote ? clipVoteView(c) : null,
+    exportControls: {
+      store: exportUiStore, domKey,
+      getOtherUnbakedCount: () => unbakedCards().length,
+      onPrimary: () => withCard(domKey, card => exportActions.burnAndDownload(card, currentTr())),
+      onBurn: () => withCard(domKey, card => burnSingleCard(card, currentTr())),
+      onBurnAll: () => withCard(domKey, card => exportActions.burnAllCards(currentTr(), card)),
+      onSource: () => withCard(domKey, card => exportActions.downloadSource(card, currentTr())),
+    },
   };
 }
 
@@ -982,14 +988,8 @@ function subPositionName(tr, position) {
   return subPositionLabel(sayIn(tr), position);
 }
 
-/* Временный мост: разметку карточки рисует React (ClipCardShell), а часть
-   панелей в ней legacy.js по-прежнему перерисовывает по своим поводам. Каждая
-   такая панель — остров внутри корня карточки (clipCardShellHost.mountIsland):
-   снятие или замена карточки снимает и её панели, отдельной уборки перед
-   reconcileClips больше нет. Заголовок, цвет, кадр и субтитры карточка рисует
-   сама (cardPanels, порции 5.6.5а и 5.6.5б), музыку (musicPanels, 5.6.5в) и
-   вставку (footagePanels, 5.6.5г) — тоже. */
-const islands = clipCardShellHost;
+/* Разметку карточки и её панели рисует ClipCardShell. Legacy.js ещё связывает
+   состояние прогона с действиями внутри карточки; этот мост уйдёт в 5.7. */
 const voteControllers = new Map(); // one request queue per job and server clip key
 const initializedMedia = new WeakSet();
 
@@ -2037,30 +2037,15 @@ function setExportMenu(card, open) {
   exportUiStore.setOpen(card.dataset.clipKey, open);
 }
 
-function renderExportControls(card) {
+function syncExportDetails(card) {
   const key = card?.dataset.clipKey;
-  const host = card?.querySelector('.clip__export-mount');
   const input = card?.querySelector('.clip__title-input');
-  if (!key || !host || !input || !card.isConnected) return;
-  // Чужой узел снимается до ensure: его уборка стирает состояние кнопки.
-  const mounted = islands.island(card, 'export');
-  if (mounted && mounted.host !== host) islands.unmountIsland(card, 'export');
-  if (!exportUiStore.getSnapshot(key)) exportUiStore.ensure(key, host.dataset.href || '', host.dataset.fmt || '');
+  if (!key || !input || !card.isConnected) return;
   const tr = currentTr();
   const now = unbakedDecor(card);
   const decorNote = now
     ? t(tr, 'js_dl_into_file', 'В файл ляжет: {list}').replace('{list}', decorSummary(now, tr)) : '';
-  islands.mountIsland(card, 'export', host, createElement(ConnectedExportControls, {
-    store: exportUiStore, domKey: key,
-    title: clipTitle(card).trim(),
-    getOtherUnbakedCount: () => unbakedCards().length,
-    hasUnbaked: !!now,
-    decorNote,
-    onPrimary: () => exportActions.burnAndDownload(card, currentTr()),
-    onBurn: () => burnSingleCard(card, currentTr()),
-    onBurnAll: () => exportActions.burnAllCards(currentTr(), card),
-    onSource: () => exportActions.downloadSource(card, currentTr()),
-  }), { afterRelease: () => exportUiStore.delete(key) });
+  exportUiStore.setDetails(key, clipTitle(card).trim(), !!now, decorNote);
 }
 
 function syncDownloadCta(card) {
@@ -2068,7 +2053,7 @@ function syncDownloadCta(card) {
   // Плеер и наложения — по тому же сравнению (syncLiveBase). Пока карточка
   // принимает ответ прожига, файл и отметка «вшито» ещё не сошлись.
   if (card.dataset.clipKey === STAGE_KEY && !card.dataset.settling) applySubtitlePreview(card);
-  renderExportControls(card);
+  syncExportDetails(card);
 }
 
 /* Кнопка на время прожига: занята и говорит об этом. */
@@ -2330,7 +2315,7 @@ function renderClips(clips, partial) {
     if (!card || !model) return;
     colorPreviewStore.set(key, { bakedGrade: model.media.bakedGrade, cleanBase: false });
     exportUiStore.setLink(key, model.mainUrl, model.mainFmt);
-    renderExportControls(card);
+    syncExportDetails(card);
     applyFootagePreview(card);
   });
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
@@ -2344,7 +2329,7 @@ function renderClips(clips, partial) {
   // показывала бы умолчания профиля вместо выбранного оформления. Уже стоящим
   // карточкам оно применено при их появлении — повторять нечего.
   fresh.forEach(card => {
-    renderExportControls(card);
+    syncExportDetails(card);
     if (titleBurn.pending(CURRENT_JOB, card.dataset.clipKey)) {
       setDownloadBusy(card, true);
       const input = card.querySelector('.clip__title-input');
@@ -3378,7 +3363,7 @@ function applyBurnResult(card, data, newTitle, tr) {
     setClipVersions, syncRestore, applyClipMediaResult, applyColorPreview,
     setCardMediaView: clipCardShellHost.setMediaView,
     settleFootage, clearClipPicks, burnedSubtitles, subtitleStates,
-    markBaked, clipFileLinks, exportUiStore, renderExportControls, t,
+    markBaked, exportUiStore, syncExportDetails, t,
   });
 }
 

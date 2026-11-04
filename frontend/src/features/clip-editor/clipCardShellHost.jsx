@@ -63,6 +63,7 @@ export function createClipCardShellHost() {
 
   function make(entry) {
     const model = entry.model
+    model.exportControls?.store.ensure(model.domKey, model.mainUrl, model.mainFmt)
     const card = document.createElement('article')
     card.className = model.className
     card.dataset.clipKey = model.domKey
@@ -252,6 +253,7 @@ export function createClipCardShellHost() {
     cards.delete(card)
     footageCanvasStore.delete(mounted.model.domKey)
     clipMediaStore.delete(mounted.model.domKey)
+    mounted.model.exportControls?.store.delete(mounted.model.domKey)
     releaseAll(islands, 'afterRelease')
   }
 

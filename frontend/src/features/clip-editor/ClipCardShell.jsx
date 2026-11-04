@@ -10,6 +10,7 @@ import { CardFootagePanel } from './footagePanels.jsx';
 import { CardMusicPanel } from './musicPanels.jsx';
 import { editorSession } from './editorSession';
 import ClipMedia from './ClipMedia.jsx';
+import ConnectedExportControls from './ConnectedExportControls.jsx';
 
 /* Панели вкладок карточка рисует сама: заголовок, цвет, кадр (порция 5.6.5а),
    субтитры (5.6.5б), музыку (5.6.5в, musicPanels) и вставку (5.6.5г,
@@ -38,7 +39,7 @@ export default function ClipCardShell({
   panelActions = /** @type {import('./clipCardModel').PanelActions | null} */ (null),
   musicPort = /** @type {import('./clipCardModel').MusicPort | null} */ (null),
   footagePort = /** @type {import('./clipCardModel').FootagePort | null} */ (null), hasExtras, rating, vote,
-  header = null, extras = null, voteView = null, media = null,
+  header = null, extras = null, voteView = null, media = null, exportControls = null,
   music, footage, panels = /** @type {{ titleSeconds: string | number, subsWarning: string }} */ ({ titleSeconds: '', subsWarning: '' }), missingPanelText, restore = /** @type {{ visible: boolean, label: string } | null} */ (null),
 }) {
   // Открытая вкладка — одна на окно (editorSession): у карточки её может не быть.
@@ -64,7 +65,9 @@ export default function ClipCardShell({
         {vote ? <div className="clip__vote-mount">{voteView ? <ClipVote {...voteView} /> : null}</div> : null}
         <footer className="clip__foot">
           <div className="clip__title-status" aria-live="polite" />
-          <div className="clip__export-mount" data-href={mainUrl} data-fmt={mainFmt} />
+          <div className="clip__export-mount" data-href={mainUrl} data-fmt={mainFmt}>
+            {exportControls ? <ConnectedExportControls {...exportControls} /> : null}
+          </div>
           {/* Видна по версиям клипа (restoreStore): первый щелчок спрашивает, второй возвращает. */}
           {restore ? <RestoreButton domKey={domKey} label={restore.label} onRestore={onRestore} /> : null}
         </footer>

@@ -16,6 +16,7 @@ it('renders export controls in the card root without a separately mounted island
   expect(card.querySelector('.clip__export-mount .clip__download')).toHaveAttribute('href', model.mainUrl)
   expect(host.island(card, 'export')).toBeNull()
   host.dispose(card)
+  expect(store.getSnapshot('clip-1')).toBeNull()
 })
 
 it('mounts the shell in a stable article and releases it when the list resets', () => {
