@@ -10,6 +10,12 @@ const { playwrightModule, startSite, fixture, mockHome, startRun } = require('..
 const LOOKS = [['resolution', '720p'], ['vertical', 'off']];
 const VIDEO = fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4'));
 const ORIGINAL = [{ id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true }];
+const PAYLOAD_STYLE_META = {
+  profiles: { tiktok_classic: { colour: '#FFFFFF', size: 1, outline: 4, shadow: 2, plate: false,
+    plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16, position: 'center', duration: 2.5, mode: 'intro' } },
+  bounds: {}, base_size: { tiktok_classic: 108 },
+  color_grade: { defaults: { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }, bounds: {} },
+};
 
 function finishedRun(jobId) {
   const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
@@ -74,6 +80,46 @@ async function open(t, jobId, reply, handlers) {
     && document.querySelectorAll('#clipDeck .cliptile').length === 3, null, { timeout: 15_000 });
   return { page, state, close: async () => { await browser.close(); await site.close(); } };
 }
+
+test('title burn sends the complete editor payload', { timeout: 90_000 }, async t => {
+  let payload = null;
+  const reply = finishedRun('burn-payload-job');
+  const opened = await open(t, 'burn-payload-job', reply, {
+    'GET /api/title-style': { status: 200, body: PAYLOAD_STYLE_META },
+    'POST /api/clips/rerender-title': request => {
+      payload = request.postDataJSON();
+      return burnedReply(payload);
+    },
+  });
+  if (!opened) return;
+  const { page, state, close } = opened;
+  try {
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="title"]').click();
+    await card.locator('[data-knob="size"]').fill('1.4');
+    await card.locator('.clip__tab[data-tab="color"]').click();
+    await card.locator('[data-grade="brightness"]').fill('0.2');
+    const field = card.locator('.clip__title-input');
+    await field.fill('Название для файла');
+    await field.press('Control+Enter');
+    await page.waitForFunction(() => /is-success/.test(document.querySelector('#clipStage .clip:not([hidden]) .clip__title-status')?.className),
+      null, { timeout: 15_000 });
+    assert.ok(payload);
+    assert.deepEqual(Object.keys(payload), ['clip_url', 'vertical_url', 'subtitle_url', 'new_title',
+      'subtitle_style', 'title_style', 'color_grade', 'music', 'footage', 'title_profile']);
+    assert.equal(payload.new_title, 'Название для файла');
+    assert.equal(payload.title_style.size, 1.4);
+    assert.equal(payload.color_grade.brightness, 0.2);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+    if (process.env.DUMP_BURN_PAYLOAD) fs.writeFileSync(process.env.DUMP_BURN_PAYLOAD,
+      JSON.stringify(payload, null, 2) + '\n');
+  } finally {
+    await close();
+  }
+});
 
 test('title burn: the clock while it runs, the outcome, and each refusal in words', { timeout: 150_000 }, async t => {
   // Ответы прожига по очереди; null — оборвать соединение.
