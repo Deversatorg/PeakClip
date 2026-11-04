@@ -65,6 +65,11 @@ test('player keeps its video and updates source, links and baked grade after bur
         vertical: card.querySelector('.clip__title-input')?.dataset.vurl,
         title: card.querySelector('.clip__title-input')?.value,
         exportHref: card.querySelector('.clip__download')?.getAttribute('href'),
+        verticalCard: card.classList.contains('clip--v'),
+        verticalPlayer: next.classList.contains('clip__player--v'),
+        verticalFootage: card.querySelector('.clip__footpanel')?.dataset.vertical,
+        exportFormat: card.querySelector('.clip__export-mount')?.dataset.fmt,
+        wideExtra: card.querySelector('.clip__files a')?.getAttribute('href'),
       };
     }, key);
     if (process.env.DUMP_CLIP_MEDIA) fs.writeFileSync(process.env.DUMP_CLIP_MEDIA, JSON.stringify(snapshot, null, 2));
@@ -72,6 +77,8 @@ test('player keeps its video and updates source, links and baked grade after bur
       sameVideo: true, src: '/files/media-job/reburned-vertical.mp4', fileId: 'media-file-v2', grade: 0.3,
       wide: '/files/media-job/reburned-wide.mp4', vertical: '/files/media-job/reburned-vertical.mp4',
       title: 'После прожига', exportHref: '/files/media-job/reburned-vertical.mp4',
+      verticalCard: true, verticalPlayer: true, verticalFootage: '1', exportFormat: '9:16',
+      wideExtra: '/files/media-job/reburned-wide.mp4',
     });
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
