@@ -64,6 +64,12 @@ export function createClipCardShellHost() {
 
   function make(entry) {
     const model = entry.model
+    if (owners.has(model.domKey)) {
+      // reconcileClips mounts a new article before disposing the old one.
+      // A fresh card must not render the outgoing card's live media or canvas.
+      footageCanvasStore.delete(model.domKey)
+      clipMediaStore.delete(model.domKey)
+    }
     model.exportControls?.store.ensure(model.domKey, model.mainUrl, model.mainFmt)
     const card = document.createElement('article')
     card.className = model.className
@@ -255,10 +261,10 @@ export function createClipCardShellHost() {
     mounted.root.unmount()
     mounted.store.islands.clear()
     cards.delete(card)
-    footageCanvasStore.delete(key)
-    clipMediaStore.delete(key)
     if (ownsKey) {
       owners.delete(key)
+      footageCanvasStore.delete(key)
+      clipMediaStore.delete(key)
       // reconcileClips makes the replacement before disposing its old article.
       // The old article must not delete the replacement's export snapshot.
       mounted.model.exportControls?.store.delete(key)
