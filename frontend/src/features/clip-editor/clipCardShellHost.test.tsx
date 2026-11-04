@@ -4,6 +4,8 @@ import { createClipCardShellHost } from './clipCardShellHost'
 import { reconcileClips } from '../clips/reconcileClips'
 import { applyClipMediaResult } from './clipMediaResult'
 import { ExportUiStore } from './exportUiStore'
+import { clipMediaStore } from './clipMediaStore'
+import { footageCanvasStore } from './footageCanvasStore'
 
 it('renders export controls in the card root without a separately mounted island', () => {
   const host = createClipCardShellHost()
@@ -35,6 +37,32 @@ it('keeps the replacement card export link and busy state when the old card is d
   expect(store.getSnapshot('clip-1')).toMatchObject({ href: '/two.mp4', busy: true })
   expect(next.querySelector('.clip__download')).toHaveAttribute('href', '/two.mp4')
   expect(next.querySelector('.clip__download')).toHaveClass('is-busy')
+  host.disposeAll(list)
+})
+
+it('mounts a replacement card from its new media instead of the old card stores', () => {
+  const host = createClipCardShellHost()
+  const list = document.createElement('div')
+  const first = { ...islandModel(), media: { isVertical: false, fileId: 'one', bakedGrade: '',
+    preload: 'metadata' as const, src: '/one.mp4', onVersionSwitch: () => {} } }
+  const options = { make: host.make, dispose: host.dispose }
+  reconcileClips(list, [{ key: 'clip-1', sig: 'v1', model: first }], options)
+  clipMediaStore.set('clip-1', '/old-live.mp4', 'old-live', false)
+  footageCanvasStore.set('clip-1', true)
+  let sourceDuringMake = ''
+  let canvasDuringMake = false
+  const nextModel = { ...first, mainUrl: '/two.mp4', media: { ...first.media, src: '/two.mp4', fileId: 'two' } }
+  reconcileClips(list, [{ key: 'clip-1', sig: 'v2', model: nextModel }], {
+    make: entry => {
+      const card = host.make(entry)
+      sourceDuringMake = card.querySelector('.clip__player')?.getAttribute('src') || ''
+      canvasDuringMake = !!card.querySelector('.clip__preview-box.has-footage')
+      return card
+    },
+    dispose: host.dispose,
+  })
+  expect(sourceDuringMake).toBe('/two.mp4')
+  expect(canvasDuringMake).toBe(false)
   host.disposeAll(list)
 })
 
