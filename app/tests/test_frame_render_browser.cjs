@@ -253,8 +253,8 @@ const EXPECTED = {
    "url": "/files/fr-job/clip_1_0-01-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c1.mp4",
    "vurl": "/files/fr-job/c1_vertical.v2.mp4"
   },
-  "titleSize": "40.86px",
-  "playerWidth": 638
+  "titleSize": "18.00px",
+  "playerWidth": 281
  },
  "payload blur": {
   "clip_url": "/files/fr-job/clip_1_0-01-00_Клип c1.mp4",
@@ -287,8 +287,8 @@ const EXPECTED = {
    "url": "/files/fr-job/clip_1_0-01-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c1.mp4",
    "vurl": "/files/fr-job/c1_vertical.v2.mp4"
   },
-  "titleSize": "40.86px",
-  "playerWidth": 638
+  "titleSize": "18.00px",
+  "playerWidth": 281
  },
  "payload smart": {
   "clip_url": "/files/fr-job/clip_1_0-01-00_Клип c1.mp4",

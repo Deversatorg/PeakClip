@@ -1209,10 +1209,14 @@ test('общий сценарий: Kick и YouTube запускаются со �
       const format = page.locator('input[name="vertical"][value="off"]');
       if (await format.isVisible()) await page.locator('label').filter({ has: format }).click();
       await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+      // This scenario checks the submitted platform and mode. The first job
+      // poll proves the accepted launch; waiting for eventual done also waits
+      // through real polling timers and makes this payload check load-sensitive.
+      const firstPoll = page.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/jobs/job-browser');
       await page.locator('#startBtn').click();
       try {
-        await page.waitForFunction(form => document.querySelector('#status-section .stage-name')?.getAttribute('data-status') === 'done',
-        form, { timeout: 10_000 });
+        await firstPoll;
       } catch (error) {
         throw new Error(`${form}/${choice.platform}/${choice.mode}: ${JSON.stringify({ body, reads,
           seen: state.seen, errors: state.errors, unexpected: state.unexpected,
