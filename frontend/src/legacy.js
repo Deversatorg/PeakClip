@@ -20,6 +20,7 @@ import { FootageCatalogController } from './features/clip-editor/footageCatalogC
 import { createFootageMediaActions } from './features/clip-editor/footageMediaActions';
 import { applyClipMediaResult } from './features/clip-editor/clipMediaResult';
 import { applyBurnResultToCard } from './features/clip-editor/burnResultActions';
+import { createTitleBurnPayload } from './features/clip-editor/titleBurnPayload';
 import * as versionStore from './features/clip-editor/versionStore';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { createExportActions } from './features/clip-editor/exportActions';
@@ -3384,7 +3385,15 @@ function titleBurnOfPage() {
     links: clipFileLinks,
     recover: recoverClipUrl,
     validUrl: isValidClipUrl,
-    payload: titleBurnPayload,
+    payload: createTitleBurnPayload({
+      validUrl: isValidClipUrl,
+      profile: clipTitleProfile,
+      style: titleStyleForBurn,
+      grade: key => pickColorGrade(colorGrades.get(key)),
+      music: musicForBurn,
+      footage: footageForBurn,
+      subtitles: subtitlesForBurn,
+    }),
     submit: (payload, { onAccepted, onStatus }) => submitRenderRequest('title', '/api/clips/rerender-title', payload,
       { onAccepted, waitForRender: id => waitForRender(id, onStatus) }),
     busy: setDownloadBusy,
@@ -3392,28 +3401,6 @@ function titleBurnOfPage() {
     sessionExpired,
     t,
   });
-}
-
-/* Тело запроса прожига: ссылки, название и всё, что выбрано в панелях. */
-async function titleBurnPayload(card, { clipUrl, links, title }) {
-  const input = card.querySelector('.clip__title-input');
-  return {
-    clip_url: decodeURI(clipUrl),
-    vertical_url: isValidClipUrl(links?.verticalUrl) ? decodeURI(links.verticalUrl) : null,
-    subtitle_url: isValidClipUrl(links?.subtitleUrl) ? decodeURI(links.subtitleUrl) : null,
-    new_title: title,
-    subtitle_style: clipTitleProfile(card) || 'tiktok_classic',
-    title_style: titleStyleForBurn(input.dataset.clipId),
-    color_grade: pickColorGrade(colorGrades.get(card.dataset.clipKey)),
-    // Трек из вкладки «Музыка» — если выбран и сервер разрешает вшивание.
-    music: await musicForBurn(card),
-    // Ролик из вкладки «Вставка» — если выбран и у клипа есть вертикаль.
-    footage: footageForBurn(card),
-    // Субтитры из вкладки «Субтитры» (у клипов со словами) и профиль
-    // заголовка — отдельно от них: заголовок от субтитров не зависит.
-    subtitles: subtitlesForBurn(card),
-    title_profile: clipTitleProfile(card) || null,
-  };
 }
 
 function burnSingleCard(card, tr) {
