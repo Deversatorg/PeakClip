@@ -736,7 +736,10 @@ test('React-форма после ответа без job_id повторяет 
     await page.locator('#startError').waitFor();
     assert.match(await page.locator('#startError').textContent(), /мог принять задание/i);
     assert.equal(keys.length, 1);
+    const retried = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/jobs');
     await page.locator('#startBtn').click();
+    await retried;
     await page.locator('#status-section').waitFor();
     assert.equal(keys.length, 2);
     assert.ok(keys[0]);
