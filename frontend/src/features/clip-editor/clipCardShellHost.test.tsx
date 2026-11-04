@@ -37,6 +37,12 @@ it('keeps the replacement card export link and busy state when the old card is d
   expect(store.getSnapshot('clip-1')).toMatchObject({ href: '/two.mp4', busy: true })
   expect(next.querySelector('.clip__download')).toHaveAttribute('href', '/two.mp4')
   expect(next.querySelector('.clip__download')).toHaveClass('is-busy')
+  store.setBusy('clip-1', false)
+  store.setOpen('clip-1', true)
+  expect(store.getSnapshot('clip-1')?.open).toBe(true)
+  reconcileClips(list, [{ key: 'clip-1', sig: 'v3',
+    model: { ...firstModel, mainUrl: '/three.mp4' } }], options)
+  expect(store.getSnapshot('clip-1')).toMatchObject({ href: '/three.mp4', open: false })
   host.disposeAll(list)
 })
 

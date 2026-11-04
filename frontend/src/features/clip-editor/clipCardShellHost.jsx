@@ -44,6 +44,7 @@ function releaseAll(entries, phase) {
 export function createClipCardShellHost() {
   const cards = new WeakMap()
   const owners = new Map()
+  const ownerOf = key => owners.get(key)?.deref()
 
   const mediaIdentity = src => String(src || '').split(/[?#]/, 1)[0]
   const sameMedia = (previous, next) => !!(previous && next
@@ -69,6 +70,8 @@ export function createClipCardShellHost() {
       // A fresh card must not render the outgoing card's live media or canvas.
       footageCanvasStore.delete(model.domKey)
       clipMediaStore.delete(model.domKey)
+      if (ownerOf(model.domKey)) model.exportControls?.store.setOpen(model.domKey, false)
+      else model.exportControls?.store.delete(model.domKey)
     }
     model.exportControls?.store.ensure(model.domKey, model.mainUrl, model.mainFmt)
     const card = document.createElement('article')
@@ -88,7 +91,7 @@ export function createClipCardShellHost() {
       createElement(ClipCardShell, model),
       createElement(CardIslands, { store }))))
     cards.set(card, { root, store, model, viewModel: model })
-    owners.set(model.domKey, card)
+    owners.set(model.domKey, new WeakRef(card))
     return card
   }
 
@@ -255,7 +258,7 @@ export function createClipCardShellHost() {
     const mounted = cards.get(card)
     if (!mounted) return
     const key = mounted.model.domKey
-    const ownsKey = owners.get(key) === card
+    const ownsKey = ownerOf(key) === card
     const islands = Array.from(mounted.store.islands.values())
     releaseAll(islands, 'beforeRelease')
     mounted.root.unmount()
