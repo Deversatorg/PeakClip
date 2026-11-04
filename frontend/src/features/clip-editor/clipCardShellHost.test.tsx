@@ -1,7 +1,8 @@
 import { act, useEffect, useState } from 'react'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createClipCardShellHost } from './clipCardShellHost'
 import { reconcileClips } from '../clips/reconcileClips'
+import { applyClipMediaResult } from './clipMediaResult'
 
 it('mounts the shell in a stable article and releases it when the list resets', () => {
   const host = createClipCardShellHost()
@@ -117,6 +118,97 @@ it('keeps a newly burned vertical view coherent across a later old server snapsh
   expect(card.querySelector('.clip__files a')).toHaveAttribute('href', '/wide-v2.mp4')
   host.dispose(card)
 })
+
+for (const vertical of [false, true]) {
+  const kind = vertical ? 'vertical' : 'horizontal'
+  it(`keeps playback when the server snapshot catches up with a ${kind} burn`, async () => {
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    const host = createClipCardShellHost()
+    const model = { ...islandModel(), className: 'clip clip--h',
+      mainUrl: '/wide-v1.mp4', mainFmt: '16:9', footage: { vertical: false },
+      media: { isVertical: false, fileId: 'wide-v1', bakedGrade: '', preload: 'metadata' as const,
+        src: '/wide-v1.mp4#t=0.1', onVersionSwitch: () => {} } }
+    const card = host.make({ sig: 'v1', model })
+    document.body.append(card)
+    const player = card.querySelector<HTMLVideoElement>('.clip__player')!
+    Object.defineProperty(player, 'currentTime', { value: 7, writable: true, configurable: true })
+    Object.defineProperty(player, 'paused', { value: false, configurable: true })
+    const activeUrl = vertical ? '/vertical-v2.mp4' : '/wide-v2.mp4'
+    const fileId = vertical ? 'vertical-v2' : 'wide-v2'
+    const data = vertical
+      ? { vertical_url: activeUrl, files: { vertical: fileId } }
+      : { url: activeUrl, files: { horizontal: fileId } }
+    const links = { wideUrl: '/wide-v2.mp4', verticalUrl: vertical ? activeUrl : '' }
+    try {
+      applyClipMediaResult(card, data, links, () => {})
+      host.setMediaView(card, { isVertical: vertical, activeUrl, wideUrl: links.wideUrl })
+      expect(player.getAttribute('src')).toBe(`${activeUrl}#t=7`)
+      load.mockClear()
+      play.mockClear()
+
+      const snapshot = { ...model, className: vertical ? 'clip clip--v' : 'clip clip--h',
+        mainUrl: activeUrl, mainFmt: vertical ? '9:16' : '16:9',
+        footage: { vertical }, media: { ...model.media, isVertical: vertical,
+          fileId, src: `${activeUrl}#t=0.1` } }
+      expect(host.mediaChanged(card, snapshot)).toBe(false)
+      await act(async () => { host.update(card, snapshot, { preserveMedia: true }) })
+      expect(card.querySelector('.clip__player')).toBe(player)
+      expect(player.getAttribute('src')).toBe(`${activeUrl}#t=7`)
+      expect(load).not.toHaveBeenCalled()
+      expect(play).not.toHaveBeenCalled()
+    } finally {
+      host.dispose(card)
+      card.remove()
+      load.mockRestore()
+      play.mockRestore()
+    }
+  })
+
+  it(`preserves playback when a genuinely new ${kind} file follows the burn`, async () => {
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    const host = createClipCardShellHost()
+    const model = { ...islandModel(), className: 'clip clip--h',
+      mainUrl: '/wide-v1.mp4', mainFmt: '16:9', footage: { vertical: false },
+      media: { isVertical: false, fileId: 'wide-v1', bakedGrade: '', preload: 'metadata' as const,
+        src: '/wide-v1.mp4#t=0.1', onVersionSwitch: () => {} } }
+    const card = host.make({ sig: 'v1', model })
+    document.body.append(card)
+    const player = card.querySelector<HTMLVideoElement>('.clip__player')!
+    Object.defineProperty(player, 'currentTime', { value: 7, writable: true, configurable: true })
+    Object.defineProperty(player, 'paused', { value: false, configurable: true })
+    const burnedUrl = vertical ? '/vertical-v2.mp4' : '/wide-v2.mp4'
+    const burnedId = vertical ? 'vertical-v2' : 'wide-v2'
+    try {
+      applyClipMediaResult(card, vertical
+        ? { vertical_url: burnedUrl, files: { vertical: burnedId } }
+        : { url: burnedUrl, files: { horizontal: burnedId } },
+      { wideUrl: '/wide-v2.mp4', verticalUrl: vertical ? burnedUrl : '' }, () => {})
+      host.setMediaView(card, { isVertical: vertical, activeUrl: burnedUrl, wideUrl: '/wide-v2.mp4' })
+      load.mockClear()
+      play.mockClear()
+
+      const nextUrl = vertical ? '/vertical-v3.mp4' : '/wide-v3.mp4'
+      const nextId = vertical ? 'vertical-v3' : 'wide-v3'
+      const snapshot = { ...model, className: vertical ? 'clip clip--v' : 'clip clip--h',
+        mainUrl: nextUrl, mainFmt: vertical ? '9:16' : '16:9',
+        footage: { vertical }, media: { ...model.media, isVertical: vertical,
+          fileId: nextId, src: `${nextUrl}#t=0.1` } }
+      expect(host.mediaChanged(card, snapshot)).toBe(true)
+      await act(async () => { host.update(card, snapshot, { preserveMedia: true }) })
+      expect(card.querySelector('.clip__player')).toBe(player)
+      expect(player.getAttribute('src')).toBe(`${nextUrl}#t=7`)
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(play).toHaveBeenCalledTimes(1)
+    } finally {
+      host.dispose(card)
+      card.remove()
+      load.mockRestore()
+      play.mockRestore()
+    }
+  })
+}
 
 const islandModel = (tabs: unknown[] = []) => ({
   domKey: 'clip-1', className: 'clip clip--v', serverKey: '', candidate: '',
