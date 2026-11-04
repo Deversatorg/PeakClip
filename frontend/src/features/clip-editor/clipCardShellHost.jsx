@@ -2,6 +2,8 @@ import { createElement, Fragment, useSyncExternalStore } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import ClipCardShell from './ClipCardShell'
+import { footageCanvasStore } from './footageCanvasStore'
+import { clipMediaStore } from './clipMediaStore'
 
 /* Панели карточки, которые legacy.js ещё рисует по своим поводам. Это
    порталы внутри корня карточки, а не отдельные корни: снятие карточки
@@ -42,6 +44,15 @@ function releaseAll(entries, phase) {
 export function createClipCardShellHost() {
   const cards = new WeakMap()
 
+  const mediaIdentity = src => String(src || '').split(/[?#]/, 1)[0]
+  function mediaChanged(card, model) {
+    const previous = card && cards.get(card)?.model.media
+    const next = model?.media
+    return !!(previous && next && (mediaIdentity(previous.src) !== mediaIdentity(next.src)
+      || previous.isVertical !== next.isVertical
+      || (next.fileId && previous.fileId !== next.fileId)))
+  }
+
   function make(entry) {
     const model = entry.model
     const card = document.createElement('article')
@@ -60,7 +71,7 @@ export function createClipCardShellHost() {
     flushSync(() => root.render(createElement(Fragment, null,
       createElement(ClipCardShell, model),
       createElement(CardIslands, { store }))))
-    cards.set(card, { root, store, model })
+    cards.set(card, { root, store, model, viewModel: model })
     return card
   }
 
@@ -74,18 +85,32 @@ export function createClipCardShellHost() {
     // Until media itself is refreshed, the shell must describe that same file.
     const classes = new Set(model.className.split(/\s+/))
     let viewModel = model
+    const changedFile = preserveMedia && mediaChanged(card, model)
+    const player = changedFile ? card.querySelector('.clip__player') : null
+    const at = player?.currentTime || 0
+    const wasPaused = player?.paused ?? true
     if (preserveMedia) {
-      const original = mounted.model
+      const original = mounted.viewModel
       const originalClasses = new Set(original.className.split(/\s+/))
-      classes.delete('clip--v')
-      classes.delete('clip--h')
-      classes.add(originalClasses.has('clip--v') ? 'clip--v' : 'clip--h')
+      const retainedWideFiles = changedFile ? [] : (original.extras?.files || []).filter(file => file.kind === 'wide')
+      const extras = model.extras && !changedFile ? {
+        ...model.extras,
+        files: [...retainedWideFiles, ...(model.extras.files || []).filter(file => file.kind !== 'wide')],
+      } : model.extras
+      if (!changedFile) {
+        classes.delete('clip--v')
+        classes.delete('clip--h')
+        classes.add(originalClasses.has('clip--v') ? 'clip--v' : 'clip--h')
+      }
       viewModel = {
         ...model,
         className: [...classes].join(' '),
-        mainUrl: original.mainUrl,
-        mainFmt: original.mainFmt,
-        footage: { ...model.footage, vertical: original.footage.vertical },
+        mainUrl: changedFile ? model.mainUrl : original.mainUrl,
+        mainFmt: changedFile ? model.mainFmt : original.mainFmt,
+        media: changedFile ? model.media : original.media,
+        footage: { ...model.footage, vertical: changedFile ? model.footage.vertical : original.footage.vertical },
+        extras,
+        hasExtras: model.hasExtras || retainedWideFiles.length > 0,
         header: model.header && original.header ? {
           ...model.header,
           candidateId: original.header.candidateId,
@@ -103,6 +128,53 @@ export function createClipCardShellHost() {
     card.dataset.srcName = model.sourceName
     card.dataset.eventSec = String(model.eventSeconds)
     card.dataset.words = model.words ? '1' : ''
+    flushSync(() => mounted.root.render(createElement(Fragment, null,
+      createElement(ClipCardShell, viewModel),
+      createElement(CardIslands, { store: mounted.store }))))
+    mounted.viewModel = viewModel
+    if (changedFile) {
+      clipMediaStore.delete(mounted.model.domKey)
+      mounted.model = { ...mounted.model, className: viewModel.className,
+        mainUrl: viewModel.mainUrl, mainFmt: viewModel.mainFmt,
+        media: viewModel.media, footage: viewModel.footage }
+      if (player && player === card.querySelector('.clip__player')) {
+        delete player.dataset.footBase
+        delete player.dataset.liveBase
+        player.src = String(model.media.src).split('#')[0] + '#t=' + Math.max(0.1, at)
+        player.load()
+        if (!wasPaused) player.play().catch(() => {})
+      }
+    }
+    return true
+  }
+
+  /** A burn may introduce a vertical file without a new job snapshot. Keep
+   * the mounted video's source, shell orientation, export and footage panel
+   * on one view of that file until the server catches up. */
+  function setMediaView(card, { isVertical, activeUrl, wideUrl }) {
+    const mounted = card && cards.get(card)
+    if (!mounted || !activeUrl) return false
+    const previous = mounted.viewModel
+    const classes = new Set(previous.className.split(/\s+/))
+    classes.delete('clip--v')
+    classes.delete('clip--h')
+    classes.add(isVertical ? 'clip--v' : 'clip--h')
+    const files = (previous.extras?.files || []).filter(file => file.kind !== 'wide')
+    if (isVertical && wideUrl) files.unshift({ url: wideUrl, label: '16:9', kind: 'wide' })
+    const extras = previous.extras && { ...previous.extras, files }
+    const viewModel = {
+      ...previous,
+      className: [...classes].join(' '),
+      mainUrl: activeUrl,
+      mainFmt: isVertical ? '9:16' : '16:9',
+      media: previous.media && { ...previous.media, isVertical, src: activeUrl },
+      footage: { ...previous.footage, vertical: isVertical },
+      extras,
+      hasExtras: !!(extras && (extras.description || extras.rows.length || files.length || previous.rating)),
+    }
+    card.classList.toggle('clip--v', isVertical)
+    card.classList.toggle('clip--h', !isVertical)
+    mounted.viewModel = viewModel
     flushSync(() => mounted.root.render(createElement(Fragment, null,
       createElement(ClipCardShell, viewModel),
       createElement(CardIslands, { store: mounted.store }))))
@@ -168,6 +240,8 @@ export function createClipCardShellHost() {
     mounted.root.unmount()
     mounted.store.islands.clear()
     cards.delete(card)
+    footageCanvasStore.delete(mounted.model.domKey)
+    clipMediaStore.delete(mounted.model.domKey)
     releaseAll(islands, 'afterRelease')
   }
 
@@ -175,7 +249,7 @@ export function createClipCardShellHost() {
     list?.querySelectorAll('.clip').forEach(dispose)
   }
 
-  return { make, update, dispose, disposeAll, mountIsland, island, unmountIsland, unmountIslands }
+  return { make, update, setMediaView, mediaChanged, dispose, disposeAll, mountIsland, island, unmountIsland, unmountIslands }
 }
 
 export const clipCardShellHost = createClipCardShellHost()

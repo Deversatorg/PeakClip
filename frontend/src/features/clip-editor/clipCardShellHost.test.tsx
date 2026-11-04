@@ -75,6 +75,49 @@ it('updates a retained card model without replacing its mounted media', () => {
   host.dispose(card)
 })
 
+it('renders the player in the card root and changes a retained card to a new server file', () => {
+  const host = createClipCardShellHost()
+  const firstMedia = { isVertical: false, fileId: 'file-v1', bakedGrade: '', preload: 'metadata' as const,
+    src: '/v1.mp4', onVersionSwitch: () => {} }
+  const model = { ...islandModel(), className: 'clip clip--h', media: firstMedia,
+    footage: { vertical: false } }
+  const card = host.make({ sig: 'v1', model })
+  const player = card.querySelector<HTMLVideoElement>('.clip__player')!
+  expect(host.island(card, 'media')).toBeNull()
+  expect(player).toHaveAttribute('src', '/v1.mp4')
+  host.update(card, { ...model, className: 'clip clip--v', media: { ...firstMedia,
+    isVertical: true, fileId: 'file-v2', src: '/v2.mp4' }, footage: { vertical: true } },
+  { preserveMedia: true })
+  expect(card.querySelector('.clip__player')).toBe(player)
+  expect(player).toHaveAttribute('src', '/v2.mp4#t=0.1')
+  expect(player).toHaveAttribute('data-file-id', 'file-v2')
+  expect(card).toHaveClass('clip--v')
+  host.dispose(card)
+})
+
+it('keeps a newly burned vertical view coherent across a later old server snapshot', () => {
+  const host = createClipCardShellHost()
+  const media = { isVertical: false, fileId: 'wide-v1', bakedGrade: '', preload: 'metadata' as const,
+    src: '/wide-v1.mp4', onVersionSwitch: () => {} }
+  const model = { ...islandModel(), className: 'clip clip--h', media,
+    mainUrl: '/wide-v1.mp4', mainFmt: '16:9', footage: { vertical: false },
+    extras: { description: '', rows: [], files: [], labels: { moreFiles: 'Files' } } }
+  const card = host.make({ sig: 'v1', model })
+  const player = card.querySelector('.clip__player')
+  host.setMediaView(card, { isVertical: true, activeUrl: '/vertical-v2.mp4', wideUrl: '/wide-v2.mp4' })
+  expect(card).toHaveClass('clip--v')
+  expect(player).toHaveClass('clip__player--v')
+  expect(card.querySelector('.clip__export-mount')).toHaveAttribute('data-fmt', '9:16')
+  expect(card.querySelector('.clip__files a')).toHaveAttribute('href', '/wide-v2.mp4')
+  host.update(card, { ...model, rank: 2 }, { preserveMedia: true })
+  expect(card.querySelector('.clip__player')).toBe(player)
+  expect(card).toHaveClass('clip--v')
+  expect(player).toHaveClass('clip__player--v')
+  expect(card.querySelector('.clip__export-mount')).toHaveAttribute('data-fmt', '9:16')
+  expect(card.querySelector('.clip__files a')).toHaveAttribute('href', '/wide-v2.mp4')
+  host.dispose(card)
+})
+
 const islandModel = (tabs: unknown[] = []) => ({
   domKey: 'clip-1', className: 'clip clip--v', serverKey: '', candidate: '',
   runId: '', rank: 1, sourceName: '', eventSeconds: 0, words: false,

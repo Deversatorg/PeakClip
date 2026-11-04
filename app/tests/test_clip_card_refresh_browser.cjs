@@ -98,6 +98,8 @@ test('a locally edited card follows a later server snapshot without replacing th
         color_grade: { defaults: { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }, bounds: {} },
       } },
     });
+    await page.route('**/api/footage/preset-1/thumb', route => route.fulfill({ status: 200,
+      contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL9WQAAAABJRU5ErkJggg==', 'base64') }));
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO }));
     await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelectorAll('#clipsList .clip').length === 3

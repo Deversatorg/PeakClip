@@ -9,6 +9,7 @@ import { CardColorPanel, CardFramePanel, CardSubtitlePanel, CardTitlePanel } fro
 import { CardFootagePanel } from './footagePanels.jsx';
 import { CardMusicPanel } from './musicPanels.jsx';
 import { editorSession } from './editorSession';
+import ClipMedia from './ClipMedia.jsx';
 
 /* Панели вкладок карточка рисует сама: заголовок, цвет, кадр (порция 5.6.5а),
    субтитры (5.6.5б), музыку (5.6.5в, musicPanels) и вставку (5.6.5г,
@@ -37,14 +38,14 @@ export default function ClipCardShell({
   panelActions = /** @type {import('./clipCardModel').PanelActions | null} */ (null),
   musicPort = /** @type {import('./clipCardModel').MusicPort | null} */ (null),
   footagePort = /** @type {import('./clipCardModel').FootagePort | null} */ (null), hasExtras, rating, vote,
-  header = null, extras = null, voteView = null,
+  header = null, extras = null, voteView = null, media = null,
   music, footage, panels = /** @type {{ titleSeconds: string | number, subsWarning: string }} */ ({ titleSeconds: '', subsWarning: '' }), missingPanelText, restore = /** @type {{ visible: boolean, label: string } | null} */ (null),
 }) {
   // Открытая вкладка — одна на окно (editorSession): у карточки её может не быть.
   const tab = useSyncExternalStore(editorSession.subscribe, () => editorSession.getSnapshot().tab);
   return <>
     <div className="clip__body">
-      <div className="clip__media-mount" />
+      <div className="clip__media-mount">{media ? <ClipMedia domKey={domKey} {...media} /> : null}</div>
       <div className="clip__info">
         <div className="clip__head-mount">{header ? <ClipHeader {...header} /> : null}</div>
         <div className="clip__tabs-mount">

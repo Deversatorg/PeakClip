@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+
 const SWAP_ICON = (
   <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
     <path d="M4 7.5h10.5M12 4.5l3 3-3 3M16 12.5H5.5M8 9.5l-3 3 3 3" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
@@ -17,10 +19,25 @@ export default function ClipTile({
   openLabel, replaceLabel, deleteLabel,
   replaceTitle, deleteTitle, actionsDisabled = false,
 }) {
+  const [video, setVideo] = useState(/** @type {HTMLVideoElement | null} */ (null))
+  useEffect(() => {
+    if (!video || video.preload !== 'none') return undefined
+    const load = () => {
+      if (video.preload !== 'none') return
+      video.preload = 'metadata'
+      video.load()
+    }
+    if (!('IntersectionObserver' in window)) { load(); return undefined }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { load(); observer.disconnect() }
+    }, { rootMargin: '200px' })
+    observer.observe(video)
+    return () => observer.disconnect()
+  }, [video])
   return <>
     <button type="button" className="cliptile__open" aria-label={openLabel}>
       <span className={`cliptile__frame cliptile__frame--${vertical ? 'v' : 'h'}`}>
-        <video className="cliptile__still" preload="none" muted playsInline data-file-id={fileId} tabIndex={-1} src={mainUrl} />
+        <video ref={setVideo} className="cliptile__still" preload="none" muted playsInline data-file-id={fileId} tabIndex={-1} src={mainUrl} />
       </span>
       <span className={`cliptile__rank${hero ? ' cliptile__rank--top' : ''}`} aria-hidden="true">{rank}</span>
       <span className="cliptile__body">

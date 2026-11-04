@@ -882,9 +882,23 @@ test('title render settles on a replacement card and keeps duplicate requests bl
     const request = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__title-input').press('Control+Enter');
     await request;
-    await page.evaluate(() => {
+    // Reconcile through the same results port as a late server snapshot. A
+    // raw clone of React's article has no React root and cannot receive the
+    // returned file; the app replaces a card through clipCardShellHost.make.
+    const replacement = structuredClone(reply);
+    replacement.clips[0].duration_s = Number(replacement.clips[0].duration_s || 0) + 1;
+    await page.evaluate(async data => {
       const old = document.querySelector('#clipsList .clip:not([hidden])');
-      old.replaceWith(old.cloneNode(true));
+      old.dataset.oldCard = '1';
+      // Simulate a server replacement of a card with no saved local edit;
+      // the pending render lock is independent of the touched marker.
+      old.dataset.touched = '';
+      const { resultsPort } = await import('/src/features/run/resultsPort.ts');
+      resultsPort.settle('replacement-title-job', data);
+    }, replacement);
+    await page.waitForFunction(() => {
+      const current = document.querySelector('#clipsList .clip:not([hidden])');
+      return current && current.dataset.oldCard !== '1';
     });
     assert.equal(await card.locator('.clip__title-input').isDisabled(), true,
       'the replacement inherits the in-flight lock');

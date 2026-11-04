@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import ClipTile from './ClipTile'
 import DeckGroup from './DeckGroup'
 import PendingTile from './PendingTile'
@@ -16,9 +16,6 @@ export default function ClipDeck({ store = deckStore }: { store?: DeckStore }) {
   if (state.orientation) classes.push(`clipdeck--${state.orientation}`)
   if (state.manage) classes.push('clipdeck--manage')
   if (state.replace) classes.push('clipdeck--replace')
-
-  // Новые плитки — legacy.js ставит на их кадры ленивую подгрузку.
-  useEffect(() => { store.rendered() }, [state.items, store])
 
   // Фокус после удаления или «Отменить» — на кнопку открытия плитки.
   useLayoutEffect(() => {

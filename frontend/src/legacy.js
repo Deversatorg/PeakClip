@@ -5,7 +5,6 @@ import { titleStyleStore } from './features/clip-editor/titleStyleStore';
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
-import { previewColorFilter } from './features/clip-editor/previewColorFilter';
 import { ensureColorGrade, versionColorGrade } from './features/clip-editor/colorGradeState';
 import {
   NEUTRAL_GRADE, changeCardColor, copyColorToTwins, resetCardColor,
@@ -19,7 +18,9 @@ import { musicLaneStore } from './features/clip-editor/musicLaneStore';
 import { musicPanelStore } from './features/clip-editor/musicPanelStore';
 import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
 import { FootageCatalogController } from './features/clip-editor/footageCatalogController';
-import FootageComposite from './features/clip-editor/FootageComposite.jsx';
+import { createFootageMediaActions } from './features/clip-editor/footageMediaActions';
+import { applyClipMediaResult } from './features/clip-editor/clipMediaResult';
+import { applyBurnResultToCard } from './features/clip-editor/burnResultActions';
 import * as versionStore from './features/clip-editor/versionStore';
 import ConnectedExportControls from './features/clip-editor/ConnectedExportControls.jsx';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
@@ -56,7 +57,6 @@ import { clipTitleStore } from './features/clip-editor/clipTitleStore';
 import { clipTitleProfileStore } from './features/clip-editor/clipTitleProfileStore';
 import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
 import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
-import ClipMedia from './features/clip-editor/ClipMedia.jsx';
 import { ClipVoteController } from './features/clip-editor/ClipVoteController';
 import {
   loadTitleStyleMeta, defaultsFor,
@@ -90,7 +90,7 @@ import {
 import { editorSession } from './features/clip-editor/editorSession';
 import { registerStageCommands } from './features/clip-editor/stageCommands';
 import { StageMedia } from './features/clip-editor/stageMedia';
-import { FootagePreviewAdapter } from './shared/media/footagePreview';
+import { refreshExpiredMedia } from './shared/media/refreshExpiredMedia';
 import { MusicPlaybackAdapter } from './shared/media/musicPlayback';
 import {
   MUSIC_DEFAULTS, musicPicks, restoreMusicPick as restoreStoredMusicPick,
@@ -191,8 +191,6 @@ const CLIP_STORE = new Map();
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
 let downloadClickHandler = null; // «Скачать»: один на документ, сколько бы раз ни звали initLegacy
 let clipInputHandlers = null;
-let clipTimeupdateHandler = null;
-let clipPauseHandler = null;
 let devModeHandler = null;    // слушатель peakclip:devmode из шапки, см. setDevMode
 let stagedAccountHandler = null; // смена человека — заново спросить про graded v3, см. loadStagedModel
 /* Слежение за прогоном переживает пересоздание initLegacy (план 2026-10-07).
@@ -865,6 +863,15 @@ function clipCardModel(c, i, tr, domKey, opts = {}, wantVertical = false) {
   }, { ...opts, wantVertical });
   return {
     ...model,
+    media: {
+      isVertical: !!mediaUrl(c.vertical_url) || isNativeVertical(c),
+      fileId: fileIdOf(c),
+      bakedGrade: (() => { const grade = parseColorGrade(c.color_grade); return grade ? JSON.stringify(grade) : ''; })(),
+      preload: (opts.hero !== undefined ? opts.hero : i === 0) ? 'metadata' : 'none',
+      src: (mediaUrl(c.vertical_url) || mediaUrl(c.url)) + '#t=0.1',
+      onVersionSwitch: id => withCard(domKey, card => switchCardVersion(card, id, currentTr())),
+      onFootageVideoError: video => withCard(domKey, card => handleFootageVideoError(card, video)),
+    },
     header: { ...model.header, onTitleInput: handleTitleInput, onTitleKeyDown: handleTitleKeydown },
     extras: { ...model.extras, onCopy: async text => {
       try { await navigator.clipboard.writeText(text); return true; }
@@ -984,30 +991,17 @@ function subPositionName(tr, position) {
    вставку (footagePanels, 5.6.5г) — тоже. */
 const islands = clipCardShellHost;
 const voteControllers = new Map(); // one request queue per job and server clip key
+const initializedMedia = new WeakSet();
 
 function renderClipMedia(card, entry) {
   const key = card?.dataset.clipKey;
-  const host = card?.querySelector('.clip__media-mount');
-  if (!key || !host || !entry) return;
-  // A retained media island owns its baked baseline and clean-master mode.
-  // Keep the video element and both values through unrelated list renders.
-  if (islands.island(card, 'media')?.host === host) return;
+  if (!key || !entry || initializedMedia.has(card)) return;
+  initializedMedia.add(card);
+  // The card owns its video. Seed the baked baseline only for this new DOM
+  // card; a retained card may already show a newer burned file or clean base.
   const c = entry.clip;
-  const vertical = mediaUrl(c.vertical_url);
-  const wide = mediaUrl(c.url);
   const grade = parseColorGrade(c.color_grade);
-  const hero = entry.opts.hero !== undefined ? entry.opts.hero : entry.rank === 0;
   colorPreviewStore.set(key, { bakedGrade: grade ? JSON.stringify(grade) : '', cleanBase: false });
-  // #t=0.1 asks the browser for a frame past the black first frame.
-  islands.mountIsland(card, 'media', host, createElement(ClipMedia, {
-    domKey: key,
-    isVertical: !!vertical || isNativeVertical(c),
-    fileId: fileIdOf(c),
-    bakedGrade: grade ? JSON.stringify(grade) : '',
-    preload: hero ? 'metadata' : 'none',
-    src: (vertical || wide) + '#t=0.1',
-    onVersionSwitch: id => switchCardVersion(card, id, currentTr()),
-  }), { sync: true });
 }
 
 function clearVoteControllers() {
@@ -1034,7 +1028,7 @@ function clipVoteView(c) {
   };
 }
 
-function syncClipHeaderState(card, entry, fresh = false) {
+function syncClipHeaderState(card, entry, fresh = false, changedFile = false) {
   const key = card?.dataset.clipKey;
   if (!key || !entry) return;
   const { clip } = entry;
@@ -1056,36 +1050,12 @@ function syncClipHeaderState(card, entry, fresh = false) {
   else clipTitleStore.ensure(key, input ? input.value : serverTitle);
   if (fresh) clipTitleProfileStore.set(key, serverProfile);
   else clipTitleProfileStore.ensure(key, serverProfile);
-  if (fresh) clipFileLinksStore.patch(key, serverLinks);
+  if (fresh || changedFile) clipFileLinksStore.patch(key, serverLinks);
   else clipFileLinksStore.ensure(key, {
     wideUrl: input?.dataset.url ?? wide,
     originalUrl: input?.dataset.origUrl ?? wide,
     verticalUrl: input?.dataset.vurl ?? vertical,
     subtitleUrl: input?.dataset.sub ?? serverLinks.subtitleUrl,
-  });
-}
-
-function renderFootageComposite(card) {
-  const key = card?.dataset.clipKey;
-  const box = card?.querySelector('.clip__preview-box');
-  const host = box?.querySelector('.clip__composite-mount');
-  const player = box?.querySelector('.clip__player');
-  if (!key || !host || !player || !card.isConnected || !card.classList.contains('clip--v')) return;
-  if (islands.island(card, 'footageComposite')?.host === host) return;
-  // applyFootagePreview needs the video and canvas in the same call stack.
-  const island = islands.mountIsland(card, 'footageComposite', host, createElement(FootageComposite, {
-    domKey: key, player, formatTime: clock,
-    canHearFootage: activePlayer => !activePlayer.muted && !!(footageState(key).pick?.volume > 0),
-    onFrame: () => islands.island(card, 'footageComposite')?.adapter?.draw(),
-    onVideoError: event => handleFootageVideoError(card, event.currentTarget),
-  }), { sync: true, beforeRelease: () => island.adapter?.dispose() });
-  island.adapter = new FootagePreviewAdapter({
-    box, player,
-    canvas: box.querySelector('.clip__composite'),
-    video: box.querySelector('.clip__footage'),
-    getPick: () => footageState(key).pick,
-    getGradeFilter: () => previewColorFilter(colorGrades.get(key), colorPreviewStore.getSnapshot(key)) || 'none',
-    thumbUrl: footageThumb,
   });
 }
 
@@ -1735,7 +1705,6 @@ function loadFootageCatalog(fresh) {
   return footageCatalogController.loadCatalog(fresh);
 }
 
-function footageThumb(id) { return `/api/footage/${encodeURIComponent(id)}/thumb`; }
 
 /* Библиотека: чипы разделов и сетка обложек. Чипы — фильтр, а не вкладки:
    «Все» показывает всё сразу, и плитка «Своё видео» в конце ведёт туда, где
@@ -1777,84 +1746,17 @@ function syncFootagePick(card) {
    что и без вставки. Плеер остаётся на своём месте и своего размера (по нему
    меряется рамка и кегль заголовка), но его закрывает холст, а управление —
    одна полоса на весь кадр: пуск, время, перемотка, звук. */
-function compositeParts(card) {
-  const box = card.querySelector('.clip__preview-box');
-  return {
-    box,
-    player: card.querySelector('.clip__player'),
-    canvas: box && box.querySelector('.clip__composite'),
-    video: box && box.querySelector('.clip__footage'),
-  };
-}
-
-/* Выбор хранится дольше рабочей копии для предпросмотра: при ошибке один раз
-   попросить сервер подготовить её снова. Сам video и слушатель принадлежат React. */
-function handleFootageVideoError(card, video) {
-  const key = card.dataset.clipKey;
-  const current = footageState(key).pick;
-  if (!current || !current.ready || video.dataset.retried === current.id) return;
-  video.dataset.retried = current.id;
-  video.dataset.src = '';
-  footageSelectionStore.updatePick(key, { ready: false });
-  prepareFootage(card);
-}
-
-/* Чистый мастер вертикали — тот же исходник, что берёт прожиг: без вшитого
-   заголовка и субтитров. Сосед файла клипа (*.clean.mp4); нет его (старый
-   клип, ссылка хранилища) — плеер остаётся на готовом файле. */
-function swapFootageBase(player, clean) {
-  const base = player.dataset.footBase;
-  const at = Math.max(0.1, player.currentTime || 0);
-  if (!clean) {
-    if (!base) return;
-    delete player.dataset.footBase;
-    applyColorPreview(player.closest('.clip'));
-    player.src = base.split('#')[0] + '#t=' + at;
-    player.load();
-    return;
-  }
-  if (base) return;
-  const current = player.getAttribute('src') || '';
-  const cleanUrl = cleanSourceUrl(player.closest('.clip'), player);
-  if (!cleanUrl) return;
-  player.dataset.footBase = current;
-  applyColorPreview(player.closest('.clip'));
-  player.addEventListener('error', () => {
-    if (player.dataset.footBase !== current) return;
-    delete player.dataset.footBase;
-    applyColorPreview(player.closest('.clip'));
-    player.src = current;
-    player.load();
-  }, { once: true });
-  player.src = cleanUrl + '#t=' + at;
-  player.load();
-}
-
-function applyFootagePreview(card) {
-  const { box, player } = compositeParts(card);
-  if (!box || !player) return;
-  const state = footageState(card.dataset.clipKey);
-  const pick = state.pick;
-  const show = !!pick && card.classList.contains('clip--v') && state.burned !== footageLayoutKey(pick);
-  if (!show) {
-    if (!box.classList.contains('has-footage')) return;
-    box.classList.remove('has-footage');
-    islands.unmountIsland(card, 'footageComposite');
-    player.controls = true;
-    player.removeAttribute('tabindex');
-    if (!player.dataset.liveBase) swapFootageBase(player, false);
-    applySubtitlePreview(card);
-    return;
-  }
-  renderFootageComposite(card);
-  box.classList.add('has-footage');
-  // Свои кнопки плеера закрыты холстом; управляет полоса на весь кадр.
-  player.controls = false;
-  player.tabIndex = -1;
-  swapFootageBase(player, true);
-  islands.island(card, 'footageComposite')?.adapter?.update();
-  applySubtitlePreview(card);
-}
+/* The canvas, controls and adapter live in ClipMedia. These page callbacks
+   supply the active job's clean source and subtitle preview. */
+const footageMediaActions = createFootageMediaActions({
+  cleanSourceUrl: (card, player) => cleanSourceUrl(card, player),
+  applyColorPreview: card => applyColorPreview(card),
+  applySubtitlePreview: card => applySubtitlePreview(card),
+  prepareFootage: card => prepareFootage(card),
+});
+function handleFootageVideoError(card, video) { return footageMediaActions.handleVideoError(card, video); }
+function swapFootageBase(player, clean) { return footageMediaActions.swapBase(player, clean); }
+function applyFootagePreview(card) { return footageMediaActions.applyPreview(card); }
 
 function setFootageStatus(card, text, kind) {
   if (!card.isConnected) return;
@@ -2276,27 +2178,6 @@ function clipTileModel(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
    к серверу, поэтому запрашивается он не раньше, чем плитка появится на
    экране. Карточки сцены под наблюдение тоже попадают, но пока окно закрыто,
    они внутри <dialog> и на экране не появляются — кадр им грузит openStage. */
-function observeClipPlayers() {
-  const SEL = '.clip__player[preload=none], .cliptile__still[preload=none]';
-  if (!('IntersectionObserver' in window)) {
-    document.querySelectorAll(SEL).forEach(v => { v.preload = 'metadata'; v.load(); });
-    return;
-  }
-  const io = new IntersectionObserver((entries, obs) => {
-    entries.forEach(e => {
-      if (!e.isIntersecting) return;
-      // Открытая сцена могла уже запросить этот плеер. Повторный load()
-      // прерывает play(), если наблюдатель сработал после открытия окна.
-      if (e.target.preload === 'none') {
-        e.target.preload = 'metadata';
-        e.target.load();
-      }
-      obs.unobserve(e.target);
-    });
-  }, { rootMargin: '200px' });
-  document.querySelectorAll(SEL).forEach(v => io.observe(v));
-}
-
 
 
 function renderClips(clips, partial) {
@@ -2434,10 +2315,24 @@ function renderClips(clips, partial) {
   STAGE_KEYS = cards.map(entry => entry.key);
   editorSession.replaceClips(STAGE_KEYS);
   if (STAGE_KEY) editorSession.open(STAGE_KEY);
-  cards.forEach(({ key, model }) => clipCardShellHost.update(stageCard(key), model,
-    { preserveMedia: !freshKeys.has(key) }));
-  cards.forEach(({ key }) => syncClipHeaderState(stageCard(key), cardEntries.get(key), freshKeys.has(key)));
+  const changedFiles = new Set();
+  cards.forEach(({ key, model }) => {
+    const card = stageCard(key);
+    if (!freshKeys.has(key) && clipCardShellHost.mediaChanged(card, model)) changedFiles.add(key);
+    clipCardShellHost.update(card, model, { preserveMedia: !freshKeys.has(key) });
+  });
+  cards.forEach(({ key }) => syncClipHeaderState(stageCard(key), cardEntries.get(key),
+    freshKeys.has(key), changedFiles.has(key)));
   cards.forEach(({ key }) => renderClipMedia(stageCard(key), cardEntries.get(key)));
+  changedFiles.forEach(key => {
+    const card = stageCard(key);
+    const model = cards.find(entry => entry.key === key)?.model;
+    if (!card || !model) return;
+    colorPreviewStore.set(key, { bakedGrade: model.media.bakedGrade, cleanBase: false });
+    exportUiStore.setLink(key, model.mainUrl, model.mainFmt);
+    renderExportControls(card);
+    applyFootagePreview(card);
+  });
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
   // карточка приходит скрытой, и показать её заново обязан именно этот вызов.
   syncStage();
@@ -2445,7 +2340,6 @@ function renderClips(clips, partial) {
   // Клип показанного на графике момента мог только что появиться — кнопка
   // «Открыть клип» в строке подробностей узнаёт об этом здесь.
   peakChartStore.clipsChanged();
-  observeClipPlayers();
   // Оформление заголовка применяется сразу после вставки: до этого карточка
   // показывала бы умолчания профиля вместо выбранного оформления. Уже стоящим
   // карточкам оно применено при их появлении — повторять нечего.
@@ -3474,104 +3368,18 @@ function handleTitleKeydown(e) {
   }
 }
 
-function handlePlayerTimeUpdate(e) {
-  if (!e.target || !e.target.matches || !e.target.matches('.clip__player')) return;
-  const card = e.target.closest('.clip');
-  if (!card) return;
-  const input = card.querySelector('.clip__title-input');
-  const values = input && titleStyles.get(input.dataset.clipId);
-  const shownFor = values && values.mode === 'static'
-    ? Number.POSITIVE_INFINITY
-    : (values ? Number(values.duration) : 2.5);
-  titleOverlayViewStore.setHidden(card.dataset.clipKey, e.target.currentTime > shownFor && !e.target.paused);
-}
-
-function handlePlayerPause(e) {
-  if (!e.target || !e.target.matches || !e.target.matches('.clip__player')) return;
-  const card = e.target.closest('.clip');
-  if (card) titleOverlayViewStore.setHidden(card.dataset.clipKey, false);
-}
-
 /* Разложить итог прожига по одной карточке: ссылки, кадр в плеере, поле.
    Вынесено из обработчика, потому что применять это нужно и ко второй карточке
    того же момента — файл-то один. */
 function applyBurnResult(card, data, newTitle, tr) {
-  const field = card.querySelector('.clip__title-input');
-  if (card.dataset) card.dataset.settling = '1';
-  const links = updateClipFileLinks(card, {
-    ...(isNonEmptyString(data.url) ? { wideUrl: data.url } : {}),
-    ...(isNonEmptyString(data.vertical_url) ? { verticalUrl: data.vertical_url } : {}),
-    ...(isNonEmptyString(data.subtitle_url) ? { subtitleUrl: data.subtitle_url } : {}),
+  return applyBurnResultToCard(card, data, newTitle, tr, {
+    updateClipFileLinks, isNonEmptyString, clipTitle, setClipTitle,
+    isValidClipUrl, recoverClipUrl, syncTileTitle, unmarkTileBurned, markTileBurned,
+    setClipVersions, syncRestore, applyClipMediaResult, applyColorPreview,
+    setCardMediaView: clipCardShellHost.setMediaView,
+    settleFootage, clearClipPicks, burnedSubtitles, subtitleStates,
+    markBaked, clipFileLinks, exportUiStore, renderExportControls, t,
   });
-  if (field) {
-    if (newTitle && typeof newTitle === 'string' && clipTitle(card).trim() !== newTitle) setClipTitle(card, newTitle);
-    if (!isValidClipUrl(links?.wideUrl)) recoverClipUrl(card);
-  }
-  card.dataset.touched = '1';
-  syncTileTitle(card);
-  // В деке на двадцать плиток «который я уже обработал» — вопрос, на который
-  // иначе отвечает только открытие каждой по очереди. Возврат метку снимает.
-  if (data.restored) unmarkTileBurned(card);
-  else markTileBurned(card, tr);
-
-  // Прожиг, перекадрирование и переключение отвечают свежей историей версий.
-  if (data.versions) setClipVersions(card, data.versions, data.active_version || data.version_id);
-  syncRestore(card, data);
-
-  const player = card.querySelector('.clip__player');
-  if (player) {
-    const curTime = player.currentTime || 0;
-    const isPaused = player.paused;
-    // Новая версия — новые строки файлов в сервисе. Через 15 минут ссылка
-    // протухнет, и обновлять её надо уже на новую версию, а не на прежнюю.
-    const files = data.files || {};
-    if (files.vertical || files.horizontal) player.dataset.fileId = files.vertical || files.horizontal;
-    const activeVideo = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
-                        (isNonEmptyString(data.url) && data.url) ||
-                        (links && (links.verticalUrl || links.wideUrl));
-    if (activeVideo) {
-      // Новый файл — плеер на нём, а не на чистом мастере прежней версии.
-      delete player.dataset.liveBase;
-      player.src = activeVideo + '#t=' + Math.max(0.1, curTime);
-      // Какая коррекция уже впечена в файл: превью показывает только разницу.
-      // После возврата исходник мог быть без коррекции вовсе.
-      if (data.color_grade) colorPreviewStore.setBaked(card.dataset.clipKey, JSON.stringify(data.color_grade));
-      else if (data.restored) colorPreviewStore.setBaked(card.dataset.clipKey, null);
-      player.load();
-      applyColorPreview(card);
-      if (!isPaused) player.play().catch(() => {});
-    }
-  }
-  settleFootage(card, data);
-  if (data.restored) clearClipPicks(card);
-  if (card.dataset.words && data.versions && field) {
-    // Версия, в которую вшиты субтитры (или явно без них), задаёт ручки
-    // вкладки; исходник после нарезки (null) оставляет выбор как есть.
-    const burned = burnedSubtitles(data.versions);
-    if (burned) subtitleStates.applyVersion(field.dataset.clipId, burned);
-  }
-  // Файл сменился — теперь в нём то, что сказала версия. Отметка снимает
-  // и пересчитывает плеер с наложениями (syncDownloadCta).
-  if (card.dataset) delete card.dataset.settling;
-  markBaked(card);
-
-  const currentLinks = clipFileLinks(card);
-  const activeCta = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
-                    (isNonEmptyString(data.url) && data.url) ||
-                    (currentLinks && (currentLinks.verticalUrl || currentLinks.wideUrl));
-  if (activeCta) exportUiStore.setLink(card.dataset.clipKey, activeCta);
-  renderExportControls(card);
-
-  // Во второй карточке прожиг никто не запускал, и её статус обязан сказать,
-  // почему её файл вдруг изменился.
-  const status = card.querySelector('.clip__title-status');
-  if (status && !(card.dataset && card.dataset.burning)
-      && !card.querySelector('.clip__ver:disabled')) {
-    status.textContent = data.restored
-      ? t(tr, 'js_restored_twin', '✓ Обновлено: во второй карточке вернули исходное видео')
-      : t(tr, 'js_burned_twin', '✓ Обновлено: заголовок вшит во второй карточке');
-    status.className = 'clip__title-status is-success';
-  }
 }
 
 async function waitForRender(renderId, onStatus) {
@@ -3646,7 +3454,6 @@ batchBurnStore.setPort({ burnAll: () => exportActions.burnAllCards(currentTr(), 
 
 // Плитки колоды рисует React (ClipDeck) следующим тактом: ленивую подгрузку
 // их кадров ставим, когда они на месте.
-deckStore.setPort({ rendered: observeClipPlayers });
 
 // Номер момента на графике (React, порция 5.4б) открывает клип через этот
 // порт: карточки клипов пока здесь.
@@ -3661,14 +3468,6 @@ peakChartStore.setPort({
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
 clipInputHandlers = [handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
-
-if (clipTimeupdateHandler) document.removeEventListener('timeupdate', clipTimeupdateHandler, true);
-clipTimeupdateHandler = handlePlayerTimeUpdate;
-document.addEventListener('timeupdate', clipTimeupdateHandler, true);
-
-if (clipPauseHandler) document.removeEventListener('pause', clipPauseHandler, true);
-clipPauseHandler = handlePlayerPause;
-document.addEventListener('pause', clipPauseHandler, true);
 
 function renderPlot(url) {
   if (!url) return;
@@ -3845,41 +3644,6 @@ function renderPlot(url) {
    хранилище отвечает отказом. Плеер в этот момент получает событие error;
    тогда просим у сервера свежую ссылку на этот же файл и продолжаем с того же
    места. После временного отказа API или новой ссылки повтор разрешён (P b414d15). */
-function refreshExpiredMedia(event) {
-  const player = event.target;
-  if (!(player instanceof HTMLVideoElement)) return;
-  const fileId = player.dataset.fileId;
-  if (!fileId || player.dataset.refreshed === '1') return;
-  player.dataset.refreshed = '1';
-  const at = player.currentTime || 0;
-  fetch('/api/clips/' + encodeURIComponent(fileId) + '/url')
-    .then((response) => {
-      if (response.ok) return response.json();
-      delete player.dataset.refreshed;
-      return null;
-    })
-    .then((data) => {
-      if (!data || !data.url) {
-        delete player.dataset.refreshed;
-        return;
-      }
-      const clearRefreshMark = () => { delete player.dataset.refreshed; };
-      const clearOnLoad = () => {
-        player.removeEventListener('error', clearOnError);
-        clearRefreshMark();
-      };
-      const clearOnError = () => {
-        player.removeEventListener('loadeddata', clearOnLoad);
-        clearRefreshMark();
-      };
-      // Keep retrying if the replacement URL also fails. Once it loads, a
-      // later expiration may trigger another refresh as usual.
-      player.addEventListener('loadeddata', clearOnLoad, { once: true });
-      player.addEventListener('error', clearOnError, { once: true });
-      player.src = data.url + '#t=' + Math.max(0.1, at);
-    })
-    .catch(() => { delete player.dataset.refreshed; });
-}
 // Ошибки медиа не всплывают, поэтому слушаем на погружении.
 document.addEventListener('error', refreshExpiredMedia, true);
 

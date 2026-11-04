@@ -3,6 +3,7 @@ import { expect, it } from 'vitest'
 import { storedClipUrl, storeClipData as storeClipDataOf } from './features/clips/clipStore'
 import * as framingStore from './features/clip-editor/framingStore'
 import { createFramingActions } from './features/clip-editor/framingActions'
+import { applyBurnResultToCard } from './features/clip-editor/burnResultActions'
 import { ExportUiStore } from './features/clip-editor/exportUiStore'
 import { RestoreStore, restorableOf } from './features/clip-editor/restoreStore'
 import { clipFileLinksStore, type ClipFileLinks } from './features/clip-editor/clipFileLinksStore'
@@ -19,7 +20,7 @@ import { sliceLegacy } from './test/legacySlice'
 // то, что legacy.js импортирует из shared/api и features/clips, подставляется
 // настоящими функциями из модулей под теми же именами. Сами проверки ссылок
 // и поиск в хранилище проверены рядом с модулями: clipUrls.test.ts,
-// clipStore.test.ts. applyBurnResult остаётся в legacy.js до 5.6.5;
+// clipStore.test.ts. applyBurnResult теперь вызывает burnResultActions;
 // applyFramingResult с 5.6.4 — обёртка над framingActions.apply, его здесь
 // собирают на вырезанных функциях; recoverClipUrl и storeClipData — обёртки
 // (карта страницы, прогон страницы, разбор карточки).
@@ -111,6 +112,14 @@ function createSandbox(): Scope {
       esc: (s: unknown) => (s ? String(s).replace(/"/g, '&quot;') : ''),
       mediaUrl: (u: string) => u,
       applyColorPreview: () => undefined,
+      // Player source is exercised by clipMediaResult.test.tsx and browser
+      // scenarios. This legacy slice checks only links, titles and framing.
+      applyClipMediaResult: () => undefined,
+      clipCardShellHost: { setMediaView: () => undefined },
+      applyBurnResultToCard,
+      clearClipPicks: () => undefined,
+      burnedSubtitles: () => null,
+      subtitleStates: { applyVersion: () => undefined },
       syncTileTitle: (card: Card) => {
         if (card && card._tile && card.querySelector) {
           const inp = card.querySelector('.clip__title-input') as Field | null

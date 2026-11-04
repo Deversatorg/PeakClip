@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import vm from 'node:vm';
+import { refreshExpiredMedia } from '../src/shared/media/refreshExpiredMedia.js';
 
 test('failed signed URL refresh can retry after the API recovers', async () => {
-  const source = await readFile(new URL('../src/legacy.js', import.meta.url), 'utf8');
-  const match = source.match(/function refreshExpiredMedia\(event\) \{[\s\S]*?\n\}/);
-  assert.ok(match, 'refreshExpiredMedia remains available in legacy.js');
-
   const listeners = new Map();
   class Video {
     constructor() {
@@ -38,14 +33,11 @@ test('failed signed URL refresh can retry after the API recovers', async () => {
     { ok: true, json: async () => ({ url: 'https://storage.example/fresher.mp4' }) },
   ];
   let requests = 0;
-  const context = {
-    HTMLVideoElement: Video,
-    encodeURIComponent,
-    fetch: async () => { requests += 1; return replies.shift(); },
-  };
-  const refreshExpiredMedia = vm.runInNewContext(`${match[0]}\nrefreshExpiredMedia`, context);
   const player = new Video();
-  const trigger = () => refreshExpiredMedia({ target: player });
+  const trigger = () => refreshExpiredMedia({ target: player }, {
+    VideoElement: Video,
+    request: async () => { requests += 1; return replies.shift(); },
+  });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
 
   trigger();

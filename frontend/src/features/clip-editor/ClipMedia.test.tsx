@@ -53,6 +53,10 @@ describe('ClipMedia', () => {
   })
 
   it('escapes title text and renders horizontal mode with no preload', () => {
+    vi.stubGlobal('IntersectionObserver', class {
+      observe() {}
+      disconnect() {}
+    })
     clipTitleStore.ensure('clip-1', '<img src=x onerror="bad"> & title')
     const { container } = render(<ClipMedia {...props} isVertical={false} preload="none" />)
     const preview = container.querySelector('.clip__preview-box')!
@@ -63,6 +67,7 @@ describe('ClipMedia', () => {
     expect(video).toHaveAttribute('preload', 'none')
     expect(container.querySelector('.clip__title-overlay-text')?.textContent).toContain('<IMG')
     expect(container.querySelector('.clip__title-overlay-text img')).toBeNull()
+    vi.unstubAllGlobals()
   })
 
   it('keeps the video node stable on a same-prop rerender', () => {
@@ -72,6 +77,22 @@ describe('ClipMedia', () => {
     rerender(<ClipMedia {...props} />)
 
     expect(container.querySelector('video')).toBe(video)
+  })
+
+  it('shows an intro on pause and hides it after its duration while playing', () => {
+    titleStyleStore.ensure('clip-1', { mode: 'intro', duration: 2.5 }, null)
+    const { container } = render(<ClipMedia {...props} />)
+    const video = container.querySelector('video')!
+    const overlay = container.querySelector('.clip__title-overlay')!
+    Object.defineProperty(video, 'paused', { configurable: true, value: false })
+    video.currentTime = 3
+    fireEvent.timeUpdate(video)
+    expect(overlay).toHaveClass('is-hidden')
+    fireEvent.pause(video)
+    expect(overlay).not.toHaveClass('is-hidden')
+    act(() => titleStyleStore.set('clip-1', { mode: 'static', duration: 2.5 }))
+    fireEvent.timeUpdate(video)
+    expect(overlay).not.toHaveClass('is-hidden')
   })
 
   it('owns the video filter while color and baked file state change', () => {

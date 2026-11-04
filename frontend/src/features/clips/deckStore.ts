@@ -37,11 +37,6 @@ export type DeckItem =
   | { kind: 'group'; group: { title: string; note: string } }
   | { kind: 'empty'; text: string }
 
-export interface DeckPort {
-  /** Плитки отрисованы: legacy.js ставит ленивую подгрузку кадров. */
-  rendered?(): void
-}
-
 export interface DeckState {
   items: DeckItem[]
   orientation: 'v' | 'h' | null
@@ -65,7 +60,6 @@ const FLASH_MS = 1200
 
 export function createDeckStore() {
   let state = EMPTY
-  let port: DeckPort | null = null
   let flashTimer: ReturnType<typeof setTimeout> | null = null
   const listeners = new Set<() => void>()
   const set = (patch: Partial<DeckState>) => {
@@ -78,8 +72,6 @@ export function createDeckStore() {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    setPort(next: DeckPort | null) { port = next },
-    rendered() { port?.rendered?.() },
     /** Новая колода. Правки плиток, которых больше нет, забываются. */
     setItems(items: DeckItem[], orientation: 'v' | 'h' | null) {
       const live = new Set(items.flatMap(item => item.kind === 'tile' ? [item.key] : []))
