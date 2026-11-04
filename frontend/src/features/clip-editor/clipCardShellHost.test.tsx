@@ -19,6 +19,25 @@ it('renders export controls in the card root without a separately mounted island
   expect(store.getSnapshot('clip-1')).toBeNull()
 })
 
+it('keeps the replacement card export link and busy state when the old card is disposed', () => {
+  const host = createClipCardShellHost()
+  const store = new ExportUiStore()
+  const list = document.createElement('div')
+  const actions = { store, domKey: 'clip-1', getOtherUnbakedCount: () => 0,
+    onPrimary: () => {}, onBurn: () => {}, onBurnAll: () => {}, onSource: () => {} }
+  const firstModel = { ...islandModel(), exportControls: actions, mainUrl: '/one.mp4' }
+  const options = { make: host.make, dispose: host.dispose }
+  const first = reconcileClips(list, [{ key: 'clip-1', sig: 'v1', model: firstModel }], options)[0]!
+  store.setBusy('clip-1', true)
+  const next = reconcileClips(list, [{ key: 'clip-1', sig: 'v2',
+    model: { ...firstModel, mainUrl: '/two.mp4' } }], options)[0]!
+  expect(next).not.toBe(first)
+  expect(store.getSnapshot('clip-1')).toMatchObject({ href: '/two.mp4', busy: true })
+  expect(next.querySelector('.clip__download')).toHaveAttribute('href', '/two.mp4')
+  expect(next.querySelector('.clip__download')).toHaveClass('is-busy')
+  host.disposeAll(list)
+})
+
 it('mounts the shell in a stable article and releases it when the list resets', () => {
   const host = createClipCardShellHost()
   const list = document.createElement('div')
