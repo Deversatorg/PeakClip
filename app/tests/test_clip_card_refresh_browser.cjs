@@ -28,6 +28,7 @@ function changedRun(original) {
   const c2 = reply.clips.find(clip => clip.candidate_id === 'c2');
   Object.assign(c2, {
     chat_rank: 1, ml_rank: 2, duration_s: 22,
+    run_id: 'other-run',
     vertical_url: '/files/refresh-job/c2-vertical.mp4', vertical_mode: 'crop',
     subtitle_warning: 'Речи в новом файле нет', description: 'Новое описание второго клипа',
     rating: { grade: 2, reasons: [], note: '' },
@@ -56,6 +57,14 @@ const inspect = page => page.evaluate(() => {
     titleSeconds: card.querySelector('.clip__title-mount')?.dataset.clipSeconds ?? null,
     musicSeconds: card.querySelector('.clip__music')?.dataset.duration ?? null,
     footageVertical: card.querySelector('.clip__footpanel')?.dataset.vertical ?? null,
+    orientation: card.classList.contains('clip--v') ? 'v' : 'h',
+    playerOrientation: player.classList.contains('clip__player--v') ? 'v' : 'h',
+    previewOrientation: card.querySelector('.clip__preview-box')?.classList.contains('clip__preview-box--v') ? 'v' : 'h',
+    titleVerticalUrl: card.querySelector('.clip__title-input')?.dataset.vurl ?? null,
+    inputRunId: card.querySelector('.clip__title-input')?.dataset.runId ?? null,
+    cardRunId: card.dataset.runId,
+    exportFormat: card.querySelector('.clip__export-mount')?.dataset.fmt ?? null,
+    noVerticalNotice: text('.clip__footpanel .clip__panel-empty'),
     subsTab: !!card.querySelector('.clip__tab[data-tab="subs"]'),
   };
 });
@@ -72,9 +81,14 @@ test('a locally edited card follows a later server snapshot without replacing th
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
     const initial = finishedRun();
+    const burns = [];
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'refresh-job' } },
       'GET /api/jobs/refresh-job': { status: 200, body: initial },
+      'POST /api/clips/rerender-title': request => {
+        burns.push(request.postDataJSON());
+        return { status: 400, body: { detail: 'test refusal' } };
+      },
       'GET /api/title-style': { status: 200, body: {
         profiles: { tiktok_classic: { size: 1, duration: 2.5, mode: 'intro' } },
         bounds: {}, base_size: { tiktok_classic: 108 },
@@ -107,6 +121,18 @@ test('a locally edited card follows a later server snapshot without replacing th
     const snapshot = await inspect(page);
     if (process.env.DUMP_CARD_REFRESH) fs.writeFileSync(process.env.DUMP_CARD_REFRESH, JSON.stringify(snapshot, null, 2));
     else assert.deepEqual(snapshot, EXPECTED);
+    await page.evaluate(async () => {
+      const { footageSelectionStore } = await import('/src/features/clip-editor/footageSelectionStore.ts');
+      const key = document.querySelector('#clipsList .clip[data-server-key="uid-c2"]').dataset.clipKey;
+      footageSelectionStore.setPick(key, { id: 'preset-1', title: 'Test footage', position: 'bottom',
+        share: 0.45, focus: 0.5, start: 0, volume: 0, scale: 1, ready: true });
+    });
+    const sent = page.waitForResponse(response => response.request().method() === 'POST'
+      && response.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    await sent;
+    assert.equal(burns.length, 1);
+    assert.equal(burns[0].footage, null, 'a horizontal player cannot burn vertical footage');
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -128,5 +154,8 @@ const EXPECTED = {
     ['16:9', '/files/refresh-job/clip_2_0-02-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c2.mp4'],
     ['Субтитры', '/files/refresh-job/clip_2_0-02-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c2.ass'],
   ],
-  vote: 'true', titleSeconds: '22', musicSeconds: '22', footageVertical: '1', subsTab: true,
+  vote: 'true', titleSeconds: '22', musicSeconds: '22', footageVertical: '0', subsTab: true,
+  orientation: 'h', playerOrientation: 'h', previewOrientation: 'h', titleVerticalUrl: '', exportFormat: '16:9',
+  inputRunId: 'refresh-run', cardRunId: 'refresh-run',
+  noVerticalNotice: 'У этого клипа нет вертикальной версии 9:16, а вставка ложится только на неё. Сделайте её во вкладке «Кадр 9:16».',
 };

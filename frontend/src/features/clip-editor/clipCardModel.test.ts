@@ -58,6 +58,7 @@ it('vertical, native, ranked from a top, with its own run, words and a warning',
   expect(warned.panels.subsWarning).toBe('нет речи')
   expect(warned.tabs.map(tab => tab.id)).toEqual(['title', 'subs', 'color', 'frame', 'footage'])
   expect(clipCardModel({ ...clip, run_id: '' }, 0, 'k5', { ...ctx, runId: '' }).runId).toBe('')
+  expect(clipCardModel({ ...clip, run_id: '' }, 0, 'k6', ctx).header.runId).toBe('')
 })
 
 it('the service vote replaces the rating; no version — no rating and maybe no extras', () => {

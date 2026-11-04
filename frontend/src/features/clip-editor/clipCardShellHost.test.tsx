@@ -50,7 +50,8 @@ it('reuses the mounted React card until its signature changes', () => {
 
 it('updates a retained card model without replacing its mounted media', () => {
   const host = createClipCardShellHost()
-  const model = { ...islandModel(), mainUrl: '/v1.mp4' }
+  const model = { ...islandModel(), className: 'clip clip--h', mainUrl: '/v1.mp4', mainFmt: '16:9',
+    footage: { vertical: false } }
   const card = host.make({ sig: 'v1', model })
   const media = card.querySelector('.clip__media-mount')!
   const log: string[] = []
@@ -59,13 +60,16 @@ it('updates a retained card model without replacing its mounted media', () => {
   act(() => player.click())
   expect(player.textContent).toBe('player 1')
   expect(host.update(card, { ...model, className: 'clip clip--v clip--hero', words: true,
-    mainUrl: '/v2.mp4' })).toBe(true)
+    runId: 'other-run', mainUrl: '/v2.mp4', mainFmt: '9:16', footage: { vertical: true } },
+  { preserveMedia: true })).toBe(true)
   expect(card.querySelector('.clip__media-mount')).toBe(media)
   expect(media.querySelector('button')).toBe(player)
   expect(player.textContent).toBe('player 1')
-  expect(card.querySelector('.clip__export-mount')).toHaveAttribute('data-href', '/v2.mp4')
-  expect(card).toHaveClass('clip--v', 'clip--hero')
-  expect(card).not.toHaveClass('clip--h')
+  expect(card.querySelector('.clip__export-mount')).toHaveAttribute('data-href', '/v1.mp4')
+  expect(card.querySelector('.clip__export-mount')).toHaveAttribute('data-fmt', '16:9')
+  expect(card).toHaveClass('clip--h', 'clip--hero')
+  expect(card).not.toHaveClass('clip--v')
+  expect(card.dataset.runId).toBe('')
   expect(card.dataset.words).toBe('1')
   expect(log).toEqual(['mount player'])
   host.dispose(card)
