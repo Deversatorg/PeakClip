@@ -30,6 +30,7 @@ function changedRun(original) {
     chat_rank: 1, ml_rank: 2, duration_s: 22,
     run_id: 'other-run',
     vertical_url: '/files/refresh-job/c2-vertical.mp4', vertical_mode: 'crop',
+    files: { horizontal: 'c2-wide', vertical: 'c2-vertical' },
     subtitle_warning: 'Речи в новом файле нет', description: 'Новое описание второго клипа',
     rating: { grade: 2, reasons: [], note: '' },
   });
@@ -60,6 +61,8 @@ const inspect = page => page.evaluate(() => {
     orientation: card.classList.contains('clip--v') ? 'v' : 'h',
     playerOrientation: player.classList.contains('clip__player--v') ? 'v' : 'h',
     previewOrientation: card.querySelector('.clip__preview-box')?.classList.contains('clip__preview-box--v') ? 'v' : 'h',
+    playerSrc: new URL(player.src).pathname,
+    playerFileId: player.dataset.fileId || '',
     titleVerticalUrl: card.querySelector('.clip__title-input')?.dataset.vurl ?? null,
     inputRunId: card.querySelector('.clip__title-input')?.dataset.runId ?? null,
     cardRunId: card.dataset.runId,
@@ -132,7 +135,7 @@ test('a locally edited card follows a later server snapshot without replacing th
     await card.first().locator('.clip__title-input').press('Control+Enter');
     await sent;
     assert.equal(burns.length, 1);
-    assert.equal(burns[0].footage, null, 'a horizontal player cannot burn vertical footage');
+    assert.notEqual(burns[0].footage, null, 'a player upgraded to vertical can burn vertical footage');
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -154,8 +157,10 @@ const EXPECTED = {
     ['16:9', '/files/refresh-job/clip_2_0-02-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c2.mp4'],
     ['Субтитры', '/files/refresh-job/clip_2_0-02-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c2.ass'],
   ],
-  vote: 'true', titleSeconds: '22', musicSeconds: '22', footageVertical: '0', subsTab: true,
-  orientation: 'h', playerOrientation: 'h', previewOrientation: 'h', titleVerticalUrl: '', exportFormat: '16:9',
+  vote: 'true', titleSeconds: '22', musicSeconds: '22', footageVertical: '1', subsTab: true,
+  orientation: 'v', playerOrientation: 'v', previewOrientation: 'v',
+  playerSrc: '/files/refresh-job/c2-vertical.mp4', playerFileId: 'c2-vertical',
+  titleVerticalUrl: '/files/refresh-job/c2-vertical.mp4', exportFormat: '9:16',
   inputRunId: 'refresh-run', cardRunId: 'refresh-run',
-  noVerticalNotice: 'У этого клипа нет вертикальной версии 9:16, а вставка ложится только на неё. Сделайте её во вкладке «Кадр 9:16».',
+  noVerticalNotice: null,
 };
