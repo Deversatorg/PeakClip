@@ -139,7 +139,11 @@ test('clip tabs: summaries, open and collapse, clear, and the open tab follows t
     await settle(page);
     check('reopened', await tabs(page));
 
-    if (process.env.DUMP_TABS) console.log('RECORDED ' + JSON.stringify(recorded) + ' ERRORS ' + JSON.stringify(state.errors));
+    if (process.env.DUMP_TABS) {
+      const snapshot = JSON.stringify({ recorded, errors: state.errors, unexpected: state.unexpected }, null, 2) + '\n';
+      if (process.env.DUMP_TABS === '1') console.log('RECORDED ' + snapshot);
+      else fs.writeFileSync(process.env.DUMP_TABS, snapshot);
+    }
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
