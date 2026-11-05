@@ -7,7 +7,9 @@ const snapshot = (run: string): StateReply => ({ kind: 'snapshot', data: {
   status: 'done', run_id: run, clips: [{ candidate_id: 'c1' }], progress: {},
   log_lines: [], log_total: 0, plot_url: null, error: null, run_status: null,
   degradation_reason: '', comparison: null, ranking_groups: null,
-  candidates: {}, feedback_submitted: false,
+  candidates: {}, feedback_submitted: false, extension: null, sequential: false,
+  job: { job_id: run, kind: 'run', parent_id: null, status: 'done', title: run,
+    queued_at: '', started_at: '', finished_at: '', params: {} },
 } satisfies JobStatus })
 
 function deferred<T>() {

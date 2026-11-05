@@ -22,6 +22,7 @@ import { applyClipMediaResult } from './features/clip-editor/clipMediaResult';
 import { applyBurnResultToCard } from './features/clip-editor/burnResultActions';
 import { createTitleBurnPayload } from './features/clip-editor/titleBurnPayload';
 import { createClipTabClear } from './features/clip-editor/clipTabClear';
+import { createHistoryOpen } from './features/clip-editor/historyOpen';
 import * as versionStore from './features/clip-editor/versionStore';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { createExportActions } from './features/clip-editor/exportActions';
@@ -3473,75 +3474,56 @@ function renderPlot(url) {
      (GET /api/jobs/{id}): свежие подписанные ссылки, оформление, цветокор,
      версии кадра. Прогон ложится в стопку окна, и нужный клип открывается —
      человек остаётся на странице истории. */
-  // Отвечает только последнее нажатие: два клипа разных нарезок, открытые
-  // подряд, иначе гонялись бы ответами — медленный первый перерисовывал окно
-  // поверх второго, и открывался не тот клип.
-  let editTicket = 0;
-  async function openRunForEditing(jobId, candidateId, intent = null) {
-    const ticket = ++editTicket;
-    const epoch = runStore.getSnapshot().epoch;
-    const current = () => ticket === editTicket && epoch === runStore.getSnapshot().epoch;
-    let data;
-    try {
-      const reply = await fetchJob(jobId);
-      if (!current()) return;
-      if (reply.kind === 'signin') { askToSignIn(); return; }
-      if (reply.kind !== 'snapshot') throw new Error('job state unavailable');
-      data = reply.data;
-    } catch {
-      if (!current()) return;
-      showBanner(tk('err_edit_open',
-        'Не удалось открыть клип для правки. Вернитесь в историю и попробуйте ещё раз.'));
-      return;
-    }
-    if (!current()) return;
-    const clips = data.clips || [];
-    if (!clips.length) {
-      showBanner(tk('err_edit_empty',
-        'В этом прогоне не осталось клипов: похоже, срок хранения вышел.'));
-      return;
-    }
-    // Ручки оформления строятся по умолчаниям и границам с сервера; без них
-    // панель «Заголовок» вышла бы пустой. Сразу после нарезки они давно
-    // пришли, а здесь страница только что открылась.
-    await titleMetaReady;
-    if (!current()) return;
-    // Другой прогон — другие карточки: состояние ручек прошлого открытого
-    // прогона держалось бы за его ключи и копилось бы от раза к разу.
-    if (CURRENT_JOB !== jobId) {
-      discardJobCards();
-      titleStyles.clear(); titleOverlayViewStore.clearAll();
-      versionStore.clearAll(); exportUiStore.clearAll();
-      clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
-      exportUiStore.setBatchBusy(exportActions.isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
-      musicPicks.clear(); musicLaneStore.clear();
-      footageSelectionStore.clearAll();
-      framingStore.clear();
-      subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
-    }
-    CURRENT_JOB = jobId;
-    CURRENT_RUN_ID = data.run_id || null;
-    // История показывает только законченные прогоны. Колоды здесь нет, и
-    // удаление в этом окне выключено (manageAllowed), но состояние — честное.
-    settleRun(data);
-    // Какой формат заказывали, ответ не говорит; «9:16 не вышло» имеет смысл,
-    // только если вертикаль у прогона вообще есть.
-    LAST_VERTICAL = clips.some(c => c.vertical_url || isNativeVertical(c)) ? 'auto' : 'off';
-    RENDERED_CLIPS = clips.length;
-    renderClips(clips);
-    // Ключ карточки — хэш того же candidate_id (clipDomKey), а в режиме двух
-    // топов перед ним стоит источник: берём первую карточку этого момента.
-    const hash = clipDomKey({ candidate_id: candidateId }, 0);
-    const key = (candidateId && STAGE_KEYS.find(k => k === hash || k.endsWith('-' + hash)))
-      || STAGE_KEYS[0];
-    openStage(key);
-    // «Скачать» в истории у клипа без вшитого оформления (этап 6): «Сначала
-    // подредактировать» открывает вкладку правки, «Вшить и скачать» —
-    // прожиг того, что окно показывает, и файл по готовности.
-    const card = stageCard(key);
-    if (card && intent === 'edit') openDecorTab(card, firstUnbakedTab(card));
-    else if (card && intent === 'burn') exportActions.burnAndDownload(card, currentTr());
-  }
+  // Асинхронное открытие и билет последнего клика принадлежат странице истории;
+  // синхронная укладка ответа в карточки остаётся адаптером до провайдера.
+  const historyOpen = createHistoryOpen({
+    fetchJob,
+    epoch: () => runStore.getSnapshot().epoch,
+    titleMetaReady: () => titleMetaReady,
+    signIn: askToSignIn,
+    unavailable: () => showBanner(tk('err_edit_open',
+      'Не удалось открыть клип для правки. Вернитесь в историю и попробуйте ещё раз.')),
+    empty: () => showBanner(tk('err_edit_empty',
+      'В этом прогоне не осталось клипов: похоже, срок хранения вышел.')),
+    apply: (jobId, candidateId, intent, data) => {
+      const clips = data.clips || [];
+      // Другой прогон — другие карточки: состояние ручек прошлого открытого
+      // прогона держалось бы за его ключи и копилось бы от раза к разу.
+      if (CURRENT_JOB !== jobId) {
+        discardJobCards();
+        titleStyles.clear(); titleOverlayViewStore.clearAll();
+        versionStore.clearAll(); exportUiStore.clearAll();
+        clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
+        exportUiStore.setBatchBusy(exportActions.isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
+        musicPicks.clear(); musicLaneStore.clear();
+        footageSelectionStore.clearAll();
+        framingStore.clear();
+        subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
+      }
+      CURRENT_JOB = jobId;
+      CURRENT_RUN_ID = data.run_id || null;
+      // История показывает только законченные прогоны. Колоды здесь нет, и
+      // удаление в этом окне выключено (manageAllowed), но состояние — честное.
+      settleRun(data);
+      // Какой формат заказывали, ответ не говорит; «9:16 не вышло» имеет смысл,
+      // только если вертикаль у прогона вообще есть.
+      LAST_VERTICAL = clips.some(c => c.vertical_url || isNativeVertical(c)) ? 'auto' : 'off';
+      RENDERED_CLIPS = clips.length;
+      renderClips(clips);
+      // Ключ карточки — хэш того же candidate_id (clipDomKey), а в режиме двух
+      // топов перед ним стоит источник: берём первую карточку этого момента.
+      const hash = clipDomKey({ candidate_id: candidateId }, 0);
+      const key = (candidateId && STAGE_KEYS.find(k => k === hash || k.endsWith('-' + hash)))
+        || STAGE_KEYS[0];
+      openStage(key);
+      // «Скачать» в истории у клипа без вшитого оформления (этап 6): «Сначала
+      // подредактировать» открывает вкладку правки, «Вшить и скачать» —
+      // прожиг того, что окно показывает, и файл по готовности.
+      const card = stageCard(key);
+      if (card && intent === 'edit') openDecorTab(card, firstUnbakedTab(card));
+      else if (card && intent === 'burn') exportActions.burnAndDownload(card, currentTr());
+    },
+  });
 
   if (typeof window !== 'undefined') {
     window.applyBurnResult = applyBurnResult;
@@ -3580,9 +3562,7 @@ function renderPlot(url) {
   // Страница ушла (editorHost.dispose): летящее открытие больше не её — ни
   // окна на чужой странице, ни вшивания с «Вшить и скачать» (M03, порция 5.2).
   // Слушатели и регистрации пока снимает следующий initLegacy (порция 5.7).
-  function dispose() { editTicket += 1; }
-
-  return { openRunForEditing, dispose };
+  return { openRunForEditing: historyOpen.open, dispose: historyOpen.dispose };
 }
 
 /* Протухшая ссылка у открытой вкладки.
