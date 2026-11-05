@@ -421,7 +421,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
           </Fold>
         ) : null}
       </div>
-      <ClipStage />
+      <ClipStage session={editor.session} commands={editor.commands} />
       <ClearHistoryDialog
         open={clearOpen}
         facts={facts}

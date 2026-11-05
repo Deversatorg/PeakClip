@@ -1,8 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { act } from 'react'
+import { fireEvent, render as renderReact, screen } from '@testing-library/react'
+import { act, type ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ClipCardShell from './ClipCardShell'
-import { editorSession } from './editorSession'
+import { EditorSession, EditorSessionContext } from './editorSession'
 import { restoreStore } from './restoreStore'
 import { colorGradeStore } from './colorGradeStore'
 import * as framingStore from './framingStore'
@@ -21,6 +21,10 @@ const common = {
     { id: 'footage', labelKey: 'js_tab_footage', label: 'Footage', content: null },
   ],
 }
+
+const editorSession = new EditorSession()
+const render = (ui: ReactElement) => renderReact(
+  <EditorSessionContext.Provider value={editorSession}>{ui}</EditorSessionContext.Provider>)
 
 describe('ClipCardShell', () => {
   // Открытая вкладка — одна на окно, её держит editorSession.

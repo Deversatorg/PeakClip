@@ -1,8 +1,9 @@
 
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { editorSession } from '../features/clip-editor/editorSession';
-import { stageCommands } from '../features/clip-editor/stageCommands';
 import { useI18n } from '../useI18n';
+
+/** @type {import('../features/clip-editor/editorProvider').StageCommands} */
+const NOOP_COMMANDS = { close() {}, step(_delta) {}, release() {} };
 
 /* Окно правки клипа. Одно на два места: главная (RunForm — сразу после
    нарезки) и вкладка истории в профиле (ClipHistoryTab). React выводит счётчик
@@ -13,7 +14,7 @@ import { useI18n } from '../useI18n';
    то, откуда открыли, — всё это браузер делает сам. В окне входа тот же
    минимум пришлось писать руками (components/auth/AuthModal.jsx), и
    повторять это второй раз незачем. */
-export default function ClipStage({ session = editorSession, commands = stageCommands }) {
+export default function ClipStage({ session, commands = NOOP_COMMANDS }) {
   const { t } = useI18n();
   const dialogRef = useRef(null);
   useEffect(() => {

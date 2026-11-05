@@ -26,7 +26,7 @@ import { createHistoryOpen } from './features/clip-editor/historyOpen';
 import * as versionStore from './features/clip-editor/versionStore';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { createExportActions } from './features/clip-editor/exportActions';
-import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
+import { createClipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
 // График пиков рисует React (PeaksIsland, порция 5.4б); здесь — сверка момента с карточкой.
 import { momentSeconds } from './features/clips/peakChart';
@@ -42,7 +42,6 @@ import { showToastIn } from './features/clips/toastHost.jsx';
 import { createClipRatings } from './features/clips/clipRatings';
 import { createVersionActions } from './features/clip-editor/versionActions';
 import { createEditorOperations } from './features/clip-editor/editorOperations';
-import { createEditorOperationProvider } from './features/clip-editor/editorOperationProvider';
 import { restorableOf, restoreStore } from './features/clip-editor/restoreStore';
 import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
@@ -75,7 +74,6 @@ import { errorText } from './components/auth/messages.js';
 // заголовки и разбор ответа — в shared/api/jobs; страница решает, что показать.
 import { fetchJob } from './shared/api/jobs';
 import { runStore } from './features/run/runStore';
-import { registerResultsPort } from './features/run/resultsPort';
 import {
   SUB_STYLE_LABEL_KEYS as SUB_KEY,
   normalizeSubState, burnedSubtitles,
@@ -86,8 +84,7 @@ import {
   activeDecorVersion, bakedDecorParts, DecorBaselineStore,
   firstUnbakedDecorPart, NO_DECOR, sameDecor,
 } from './features/clip-editor/decorModel';
-import { editorSession } from './features/clip-editor/editorSession';
-import { registerStageCommands } from './features/clip-editor/stageCommands';
+import { createEditorProvider } from './features/clip-editor/editorProvider';
 import { StageMedia } from './features/clip-editor/stageMedia';
 import { refreshExpiredMedia } from './shared/media/refreshExpiredMedia';
 import { MusicPlaybackAdapter } from './shared/media/musicPlayback';
@@ -200,9 +197,10 @@ let stagedAccountHandler = null; // смена человека — заново
 let runWatchStop = null;
 let runAccountHandler = null; // смена человека в шапке, см. конец initLegacy
 let deleteAccountHandler = null; // смена человека снимает его отложенные удаления, см. setDeleteOwner
-let resultsPortStop = null;
 
-export function initLegacy(operationProvider = createEditorOperationProvider()) {
+export function initLegacy(editorProvider = createEditorProvider()) {
+  const editorSession = editorProvider.session;
+  const clipCardShellHost = createClipCardShellHost(editorSession);
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
   const exportActions = createExportActions({
     clipFileLinks, clipTitle, isValidClipUrl, t, unbakedDecor, unbakedCards,
@@ -267,7 +265,7 @@ let RUN_SINGLE = false;       // готовый Twitch Clip: клип один, 
 let RUN_UNION = false;        // два топа: набор только уменьшается
 const LOCAL_OP_HOLD = 15000;  // сколько держать принятую операцию, которой нет в опросе
 const EXT_POLL_MS = 2000;
-const editorOperations = operationProvider.provide(() => createEditorOperations({
+const editorOperations = editorProvider.operations.provide(() => createEditorOperations({
   deletes: clipDeletePorts(),
   extension: clipExtensionPorts(),
   titleBurn: titleBurnPorts(),
@@ -3396,7 +3394,7 @@ clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
 // React owns the dialog controls and native close event. The card and media
 // operations stay here until the editor controller is migrated.
-registerStageCommands({ close: closeStage, step: stepStage, release: releaseStage });
+const stopStageCommands = editorProvider.bindStage({ close: closeStage, step: stepStage, release: releaseStage });
 
 // «Вшить во все клипы» в шапке колоды — React (BurnAllButton, порция 5.6.2):
 // подтверждённый щелчок запускает тот же пакет, что и меню карточки.
@@ -3538,8 +3536,7 @@ function renderPlot(url) {
     window.burnSingleCard = burnSingleCard;
   }
 
-  if (resultsPortStop) resultsPortStop();
-  resultsPortStop = registerResultsPort({
+  const stopResults = editorProvider.resultChannel.bind({
     reset: resetResultsView,
     snapshot: resultSnapshot,
     settle: resultSettle,
@@ -3563,7 +3560,11 @@ function renderPlot(url) {
   // Страница ушла (editorHost.dispose): летящее открытие больше не её — ни
   // окна на чужой странице, ни вшивания с «Вшить и скачать» (M03, порция 5.2).
   // Слушатели и регистрации пока снимает следующий initLegacy (порция 5.7).
-  return { openRunForEditing: historyOpen.open, dispose: historyOpen.dispose };
+  return { openRunForEditing: historyOpen.open, dispose: () => {
+    historyOpen.dispose();
+    stopResults();
+    stopStageCommands();
+  } };
 }
 
 /* Протухшая ссылка у открытой вкладки.

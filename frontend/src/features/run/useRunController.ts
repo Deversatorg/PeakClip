@@ -7,7 +7,7 @@ import { useDevMode } from '../../useDevMode'
 import { useI18n } from '../../useI18n'
 import { runStore } from './runStore'
 import { canStart, type RunFormState } from './formModel'
-import { resultsPort } from './resultsPort'
+import type { ResultsPort } from '../clip-editor/editorResultChannel'
 import { startRun, type LaunchResult } from './startRun'
 import { useHealth } from './useHealth'
 import { HealthContext } from './healthContext'
@@ -19,8 +19,8 @@ import type { WatchEvent } from './jobWatch'
 export type RunNote = 'live' | 'resumed' | 'conflict' | 'finished' | null
 
 /** React owns the launch and status UI. RunStore owns discovery and one poller;
- * legacy keeps only clip/editor island rendering behind resultsPort. */
-export function useRunController(form: RunFormState, youtubeDuration: number | null) {
+ * the page editor provider keeps result delivery until its lazy renderer loads. */
+export function useRunController(form: RunFormState, youtubeDuration: number | null, results: ResultsPort) {
   const { t } = useI18n()
   const devMode = useDevMode()
   const health = useHealth()
@@ -47,9 +47,9 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     if (event.kind === 'snapshot') {
       setWatchEvent(null)
       if (event.data.log_lines?.length) setLogs(previous => [...previous, ...event.data.log_lines])
-      resultsPort.snapshot(event.jobId, event.data)
+      results.snapshot(event.jobId, event.data)
       if (['done', 'error', 'cancelled'].includes(event.data.status)) {
-        resultsPort.settle(event.jobId, event.data)
+        results.settle(event.jobId, event.data)
         setCancelling(false)
         void refreshQuota()
       }
@@ -59,7 +59,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
         window.dispatchEvent(new CustomEvent('peakclip:need-account'))
       if (event.kind === 'gone') setCancelling(false)
     }
-  }, [refreshQuota])
+  }, [refreshQuota, results])
 
   const watch = useCallback((jobId: string, startedAt: string | null, kind: RunNote) => {
     watchStop.current?.()
@@ -74,10 +74,10 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
 
   const restore = useCallback((job: ActiveJob, kind: RunNote) => {
     if (job.kind === 'extend') return
-    resultsPort.reset({ platform: job.params?.platform, burnSubs: job.params?.burn_subs,
+    results.reset({ platform: job.params?.platform, burnSubs: job.params?.burn_subs,
       vertical: job.params?.vertical })
     watch(job.job_id, job.started_at || job.queued_at, kind)
-  }, [watch])
+  }, [watch, results])
 
   useEffect(() => {
     let mounted = true
@@ -86,7 +86,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
       seenEpoch.current = epoch
       watchStop.current?.()
       watchStop.current = null
-      resultsPort.reset()
+      results.reset()
       setLogs([])
       setNote(null)
       setWatchEvent(null)
@@ -103,11 +103,11 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
           const parentId = recovered.job.parent_id
           const parent = await fetchJob(parentId)
           if (!mounted || runStore.getSnapshot().epoch !== epoch || parent.kind !== 'snapshot') return
-          resultsPort.reset({ platform: parent.data.job?.params?.platform,
+          results.reset({ platform: parent.data.job?.params?.platform,
             burnSubs: parent.data.job?.params?.burn_subs, vertical: parent.data.job?.params?.vertical })
           setLogs(parent.data.log_lines || [])
-          resultsPort.snapshot(parentId, parent.data)
-          resultsPort.settle(parentId, parent.data)
+          results.snapshot(parentId, parent.data)
+          results.settle(parentId, parent.data)
           return
         }
         restore(recovered.job, 'resumed')
@@ -120,17 +120,17 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
         restore({ ...(reply.data.job || {}), job_id: recovered.jobId } as ActiveJob, 'resumed')
         return
       }
-      resultsPort.reset({ platform: reply.data.job?.params?.platform,
+      results.reset({ platform: reply.data.job?.params?.platform,
         burnSubs: reply.data.job?.params?.burn_subs, vertical: reply.data.job?.params?.vertical })
       setLogs(reply.data.log_lines || [])
       runStore.adopt(recovered.jobId, reply.data)
-      resultsPort.snapshot(recovered.jobId, reply.data)
-      resultsPort.settle(recovered.jobId, reply.data)
+      results.snapshot(recovered.jobId, reply.data)
+      results.settle(recovered.jobId, reply.data)
       setNote('finished')
       runStore.forget(recovered.jobId)
     }).catch(() => { /* Missing recovery is retried by RunStore discovery. */ })
     return () => { mounted = false; watchStop.current?.(); watchStop.current = null }
-  }, [restore, run.epoch])
+  }, [restore, run.epoch, results])
 
   const ready = Boolean(form.platform) && canStart({ healthReady: health.status === 'ready',
     sending, watching: run.active, quotaBlocked: !!quota.quotaBlock })
@@ -181,7 +181,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
         headers: devHeaders() as Record<string, string>,
       })
       if (result.kind === 'accepted') {
-        resultsPort.reset({ platform: result.body.platform, vertical: result.body.vertical })
+        results.reset({ platform: result.body.platform, vertical: result.body.vertical })
         watch(result.jobId, null, 'live')
       } else if (result.kind === 'existing') {
         const recovered = await runStore.recover({ fresh: true })
@@ -193,7 +193,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
       sendingRef.current = false
       setSending(false)
     }
-  }, [ready, form, quota.quotaBlock, devMode, staged, watch, restore, showFailure, t])
+  }, [ready, form, quota.quotaBlock, devMode, staged, watch, restore, showFailure, t, results])
 
   const cancel = useCallback(async () => {
     const jobId = runStore.getSnapshot().jobId

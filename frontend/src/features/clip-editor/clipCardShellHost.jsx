@@ -2,6 +2,7 @@ import { createElement, Fragment, useSyncExternalStore } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import ClipCardShell from './ClipCardShell'
+import { EditorSession, EditorSessionContext } from './editorSession'
 import { footageCanvasStore } from './footageCanvasStore'
 import { clipMediaStore } from './clipMediaStore'
 
@@ -41,10 +42,14 @@ function releaseAll(entries, phase) {
 /** Mounts a React card body while the result list still owns article ordering.
  * Panels mounted with mountIsland live and die with the card.
  */
-export function createClipCardShellHost() {
+export function createClipCardShellHost(session = new EditorSession()) {
   const cards = new WeakMap()
   const owners = new Map()
   const ownerOf = key => owners.get(key)?.deref()
+  const cardTree = (model, store) => createElement(EditorSessionContext.Provider, { value: session },
+    createElement(Fragment, null,
+      createElement(ClipCardShell, model),
+      createElement(CardIslands, { store })))
 
   const mediaIdentity = src => String(src || '').split(/[?#]/, 1)[0]
   const sameMedia = (previous, next) => !!(previous && next
@@ -87,9 +92,7 @@ export function createClipCardShellHost() {
     card.dataset.clipSig = entry.sig
     const root = createRoot(card)
     const store = createIslandStore()
-    flushSync(() => root.render(createElement(Fragment, null,
-      createElement(ClipCardShell, model),
-      createElement(CardIslands, { store }))))
+    flushSync(() => root.render(cardTree(model, store)))
     cards.set(card, { root, store, model, viewModel: model })
     owners.set(model.domKey, new WeakRef(card))
     return card
@@ -156,9 +159,7 @@ export function createClipCardShellHost() {
           String(model.media.src).split('#')[0] + '#t=' + Math.max(0.1, at),
           model.media.fileId || player.dataset.fileId || '', !wasPaused)
       }
-      mounted.root.render(createElement(Fragment, null,
-        createElement(ClipCardShell, viewModel),
-        createElement(CardIslands, { store: mounted.store })))
+      mounted.root.render(cardTree(viewModel, mounted.store))
     })
     mounted.viewModel = viewModel
     if (changedFile) {
@@ -197,9 +198,7 @@ export function createClipCardShellHost() {
     card.classList.toggle('clip--v', isVertical)
     card.classList.toggle('clip--h', !isVertical)
     mounted.viewModel = viewModel
-    flushSync(() => mounted.root.render(createElement(Fragment, null,
-      createElement(ClipCardShell, viewModel),
-      createElement(CardIslands, { store: mounted.store }))))
+    flushSync(() => mounted.root.render(cardTree(viewModel, mounted.store)))
     return true
   }
 
@@ -281,5 +280,3 @@ export function createClipCardShellHost() {
 
   return { make, update, setMediaView, mediaChanged, dispose, disposeAll, mountIsland, island, unmountIsland, unmountIslands }
 }
-
-export const clipCardShellHost = createClipCardShellHost()

@@ -8,7 +8,7 @@ import RestoreButton from './RestoreButton.jsx';
 import { CardColorPanel, CardFramePanel, CardSubtitlePanel, CardTitlePanel } from './cardPanels.jsx';
 import { CardFootagePanel } from './footagePanels.jsx';
 import { CardMusicPanel } from './musicPanels.jsx';
-import { editorSession } from './editorSession';
+import { useEditorSession } from './editorSession';
 import ClipMedia from './ClipMedia.jsx';
 import ConnectedExportControls from './ConnectedExportControls.jsx';
 
@@ -42,7 +42,8 @@ export default function ClipCardShell({
   header = null, extras = null, voteView = null, media = null, exportControls = null,
   music, footage, panels = /** @type {{ titleSeconds: string | number, subsWarning: string }} */ ({ titleSeconds: '', subsWarning: '' }), missingPanelText, restore = /** @type {{ visible: boolean, label: string } | null} */ (null),
 }) {
-  // Открытая вкладка — одна на окно (editorSession): у карточки её может не быть.
+  const editorSession = useEditorSession();
+  // Открытая вкладка — одна на окно: у карточки её может не быть.
   const tab = useSyncExternalStore(editorSession.subscribe, () => editorSession.getSnapshot().tab);
   return <>
     <div className="clip__body">

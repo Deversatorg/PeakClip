@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { useI18n } from '../../useI18n';
 import ClipTabs from './ClipTabs';
 import { colorGradeStore } from './colorGradeStore';
-import { editorSession } from './editorSession';
+import { useEditorSession } from './editorSession';
 import { footageSelectionStore } from './footageSelectionStore';
 import * as framingStore from './framingStore';
 import { musicPicks } from './musicPickStore';
@@ -34,6 +34,7 @@ export default function ConnectedClipTabs({
   onClear = /** @type {((domKey: string, tab: string, button: HTMLButtonElement) => void) | null} */ (null),
 }) {
   const { t } = useI18n();
+  const editorSession = useEditorSession();
   const active = useSyncExternalStore(editorSession.subscribe, () => editorSession.getSnapshot().tab);
   const sources = {
     title: useKeyed(SOURCES.title, domKey),

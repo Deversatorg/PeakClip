@@ -1,3 +1,5 @@
+import { createContext, useContext } from 'react'
+
 export type ClipKey = string
 
 export interface EditorSessionSnapshot {
@@ -92,5 +94,10 @@ export class EditorSession {
   }
 }
 
-/** Temporary bridge: legacy publishes the ordered deck; React owns shell rendering. */
-export const editorSession = new EditorSession()
+export const EditorSessionContext = createContext<EditorSession | null>(null)
+
+export function useEditorSession(): EditorSession {
+  const session = useContext(EditorSessionContext)
+  if (!session) throw new Error('Clip card is outside its editor session')
+  return session
+}

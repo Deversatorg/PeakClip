@@ -1,8 +1,9 @@
-import { act, fireEvent, render } from '@testing-library/react'
+import { act, fireEvent, render as renderReact } from '@testing-library/react'
+import type { ReactElement } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import ConnectedClipTabs from './ConnectedClipTabs'
 import { colorGradeStore } from './colorGradeStore'
-import { editorSession } from './editorSession'
+import { EditorSession, EditorSessionContext } from './editorSession'
 import { footageSelectionStore } from './footageSelectionStore'
 import * as framingStore from './framingStore'
 import { musicPicks } from './musicPickStore'
@@ -17,6 +18,10 @@ const tabs = [
   { id: 'music', labelKey: 'js_tab_music', label: 'Музыка' },
   { id: 'footage', labelKey: 'js_tab_footage', label: 'Вставка' },
 ]
+
+const editorSession = new EditorSession()
+const render = (ui: ReactElement) => renderReact(
+  <EditorSessionContext.Provider value={editorSession}>{ui}</EditorSessionContext.Provider>)
 
 afterEach(() => {
   editorSession.selectTab(null)

@@ -22,7 +22,10 @@ it('one editor per page: start and open share one initLegacy', async () => {
   await opened
   expect(l.load).toHaveBeenCalledOnce()
   expect(l.module.initLegacy).toHaveBeenCalledOnce()
-  expect(l.module.initLegacy).toHaveBeenCalledWith(expect.objectContaining({ provide: expect.any(Function) }))
+  expect(l.module.initLegacy).toHaveBeenCalledWith(expect.objectContaining({
+    resultChannel: expect.objectContaining({ bind: expect.any(Function) }),
+    session: expect.objectContaining({ open: expect.any(Function) }),
+  }))
   expect(l.editor.openRunForEditing).toHaveBeenCalledWith('run-a', 'c1', 'edit')
 })
 

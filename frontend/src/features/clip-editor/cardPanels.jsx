@@ -6,7 +6,7 @@ import ConnectedFramePanel from './ConnectedFramePanel';
 import ConnectedSubtitlePanel from './ConnectedSubtitlePanel';
 import ConnectedTitlePanel from './ConnectedTitlePanel';
 import { colorGradeStore } from './colorGradeStore';
-import { editorSession } from './editorSession';
+import { useEditorSession } from './editorSession';
 import * as framingStore from './framingStore';
 import { subtitleNoteStore } from './subtitleNoteStore';
 import { subtitleSelectionStore } from './subtitleSelectionStore';
@@ -75,6 +75,7 @@ export function CardFramePanel({ domKey, actions = /** @type {PanelActions | nul
 /** Субтитры — только у карточки, открытой в окне: подпись о превью (речи нет,
  * исходник не открылся) говорит про то, что видно сейчас. */
 export function CardSubtitlePanel({ domKey, actions = /** @type {PanelActions | null} */ (null) }) {
+  const editorSession = useEditorSession();
   const open = useSyncExternalStore(editorSession.subscribe, () => editorSession.getSnapshot().selectedKey === domKey);
   const subscribeNote = useCallback(listener => subtitleNoteStore.subscribe(domKey, listener), [domKey]);
   const readNote = useCallback(() => subtitleNoteStore.getSnapshot(domKey), [domKey]);

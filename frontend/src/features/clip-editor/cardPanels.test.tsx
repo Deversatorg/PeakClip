@@ -1,10 +1,11 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render as renderReact, screen } from '@testing-library/react'
+import type { ReactElement } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { deletePreset, listPresets, savePreset } from '../../titleStyle'
 import { CardColorPanel, CardFramePanel, CardSubtitlePanel, CardTitlePanel } from './cardPanels'
 import type { PanelActions } from './clipCardModel'
 import { colorGradeStore } from './colorGradeStore'
-import { editorSession } from './editorSession'
+import { EditorSession, EditorSessionContext } from './editorSession'
 import { subtitleNoteStore } from './subtitleNoteStore'
 import * as framingStore from './framingStore'
 import { titleStyleMetaStore } from './titleStyleMetaStore'
@@ -16,6 +17,10 @@ import { titleStyleStore } from './titleStyleStore'
 
 const VALUES = { colour: '#ffffff', size: 1, outline: 4, shadow: 2, plate: false, plate_colour: '#000000',
   plate_alpha: 0.5, plate_radius: 16, duration: 2.5, mode: 'intro', position: 'center' }
+
+const editorSession = new EditorSession()
+const render = (ui: ReactElement) => renderReact(
+  <EditorSessionContext.Provider value={editorSession}>{ui}</EditorSessionContext.Provider>)
 
 // Пресеты живут в памяти браузера: у каждого теста своя.
 beforeEach(() => {

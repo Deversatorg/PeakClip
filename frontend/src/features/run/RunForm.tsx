@@ -27,7 +27,8 @@ export default function RunForm() {
   const [state, setState] = useState<RunFormState>(() => ({ ...DEFAULT_FORM, sourceCredit: readSourceCredit() }))
   const [youtubeDuration, setYoutubeDuration] = useState<number | null>(null)
   const onSourceInfo = useCallback((info: SourceInfo | null) => setYoutubeDuration(info?.duration ?? null), [])
-  const controller = useRunController(state, youtubeDuration)
+  const editor = useEditorHost()
+  const controller = useRunController(state, youtubeDuration, editor.results)
   const stateRef = useRef(state)
   useEffect(() => { stateRef.current = state }, [state])
   const applyRetry = useCallback((form: RunFormState) => {
@@ -39,10 +40,9 @@ export default function RunForm() {
   }, [setPlatform])
   const retryNote = useRetryRestore(controller.run.epoch, () => stateRef.current, devMode, applyRetry)
   const hasJob = Boolean(controller.run.jobId)
-  const editor = useEditorHost()
   useEffect(() => {
     // The clip/editor island is needed only once a run exists. The results
-    // port keeps resets and snapshots until this module registers its owner.
+    // provider keeps resets and snapshots until the lazy renderer binds.
     if (hasJob) void editor.start()
   }, [hasJob, editor])
   const onChange = useCallback((patch: Partial<RunFormState>) => {
@@ -137,7 +137,7 @@ export default function RunForm() {
         </div>
         <div className="clipmoments" id="clipMoments" hidden />
         <ClipDeck />
-        <ClipStage />
+        <ClipStage session={editor.session} commands={editor.commands} />
       </div>
       <div id="plot-section" className="panel hidden dev-only">
         <div className="panel__head"><span className="panel__title">{t('panel_plot', 'График вовлечённости')}</span></div>

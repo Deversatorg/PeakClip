@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react'
-import { createEditorOperationProvider, type EditorOperationProvider } from './editorOperationProvider'
-import type { EditorOperations } from './editorOperations'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createEditorProvider, type EditorProvider } from './editorProvider'
 
 /* Один вход в редактор клипа для главной и истории (этап 5, порция 5.2).
    Пока окно рисует legacy.js, хост — тонкая обёртка над initLegacy, и
@@ -14,20 +13,25 @@ export interface LegacyEditor {
   openRunForEditing(jobId: string, candidateId: string | null, intent?: EditorIntent): Promise<void> | void
   dispose?(): void
 }
-export interface LegacyModule { initLegacy(operations?: EditorOperationProvider<EditorOperations>): LegacyEditor }
+export interface LegacyModule { initLegacy(provider?: EditorProvider): LegacyEditor }
 
 export interface EditorHost {
   /** Поднять редактор страницы. false — страница уже ушла или модуль не загрузился. */
   start(): Promise<boolean>
   open(jobId: string, candidateId: string | null, intent?: EditorIntent): Promise<void>
   dispose(): void
+  readonly results: EditorProvider['results']
+  readonly session: EditorProvider['session']
+  readonly commands: EditorProvider['commands']
 }
 
 const loadLegacy = () => import('../../legacy') as Promise<LegacyModule>
 
-export function createEditorHost(load: () => Promise<LegacyModule> = loadLegacy): EditorHost {
+export function createEditorHost(
+  load: () => Promise<LegacyModule> = loadLegacy,
+  provider: EditorProvider = createEditorProvider(),
+): EditorHost {
   // Owned by the React page host, not by the dialog or the legacy module.
-  const operations = createEditorOperationProvider<EditorOperations>()
   let editor: LegacyEditor | null = null
   let starting: Promise<LegacyEditor | null> | null = null
   let disposed = false
@@ -38,7 +42,7 @@ export function createEditorHost(load: () => Promise<LegacyModule> = loadLegacy)
     if (!starting) {
       starting = load().then(module => {
         if (disposed) return null
-        editor = module.initLegacy(operations)
+        editor = module.initLegacy(provider)
         return editor
       }, error => {
         // Следующая попытка грузит модуль заново.
@@ -51,6 +55,9 @@ export function createEditorHost(load: () => Promise<LegacyModule> = loadLegacy)
   }
 
   return {
+    results: provider.results,
+    session: provider.session,
+    commands: provider.commands,
     start: async () => (await start()) !== null,
     async open(jobId, candidateId, intent = null) {
       const mine = ++ticket
@@ -70,18 +77,22 @@ export function createEditorHost(load: () => Promise<LegacyModule> = loadLegacy)
 }
 
 /** Хост на время жизни страницы: снятие страницы — dispose. */
-export function useEditorHost(): Pick<EditorHost, 'start' | 'open'> {
+export function useEditorHost(): Pick<EditorHost, 'start' | 'open' | 'results' | 'session' | 'commands'> {
   const host = useRef<EditorHost | null>(null)
+  const [provider] = useState(createEditorProvider)
   useEffect(() => {
-    const own = createEditorHost()
+    const own = createEditorHost(undefined, provider)
     host.current = own
     return () => {
       own.dispose()
       if (host.current === own) host.current = null
     }
-  }, [])
+  }, [provider])
   return useMemo(() => ({
+    results: provider.results,
+    session: provider.session,
+    commands: provider.commands,
     start: () => host.current?.start() ?? Promise.resolve(false),
     open: (jobId, candidateId, intent) => host.current?.open(jobId, candidateId, intent) ?? Promise.resolve(),
-  }), [])
+  }), [provider])
 }
