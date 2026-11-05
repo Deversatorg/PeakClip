@@ -146,12 +146,12 @@ export default {
   id: 15,
   title: 'дорезка и замена клипов (features/clips/clipExtension)',
   base: '4491859',
-  modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts',
-    'features/clips/clipExtension.ts'],
+  modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
+  directModules: ['features/clips/clipExtension.ts'],
   oldModules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
   functions: ['requestClipOps', 'requestClipAdd', 'requestClipReplace', 'pickMoment', 'adoptExtension', 'applyRunUpdate',
     'announceOps', 'watchExtension', 'stopExtensionWatch', 'openOps', 'extensionBusy', 'replacingTargets', 'pendingTiles'],
-  helpers: ['clipExtensionOfPage'],
+  helpers: ['clipExtensionPorts'],
   oldHelpers: ['pollExtension'],
   async: true,
   hostScope(side) {
@@ -169,6 +169,7 @@ export default {
     const note = (/** @type {unknown[]} */ ...entry) => { cur.log.push(entry) }
     /** @type {Record<string, any>} */
     const box = {
+      createClipExtension: (...args) => tools.exported('createClipExtension')(...args),
       LOCAL_OP_HOLD: 15000,
       EXT_POLL_MS: 2000,
       LOG_AT: 0,
@@ -273,7 +274,7 @@ export default {
         intervals: [], waiting: [], posts: 0, gets: 0 })
       // Модуль новой стороны создаётся заново на каждый случай: время и таймеры
       // он берёт у страницы, а состояние начинается пустым, как и у старой.
-      if (env.side === 'new') world.clipExtension = world.clipExtensionOfPage()
+      if (env.side === 'new') world.clipExtension = world.createClipExtension(world.clipExtensionPorts())
       cur.fetch = (/** @type {unknown} */ url, /** @type {any} */ init) => {
         const method = init?.method ?? 'GET'
         cur.log.push(['fetch', url, method, init?.body ?? null])

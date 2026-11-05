@@ -97,10 +97,11 @@ export default {
   id: 14,
   title: 'удаление клипа с «Отменить» (features/clips/clipDeletes)',
   base: '9448f68',
-  modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'features/clips/clipDeletes.ts'],
+  modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts'],
+  directModules: ['features/clips/clipDeletes.ts'],
   oldModules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts'],
   functions: ['requestClipDelete', 'undoClipDelete', 'setDeleteOwner'],
-  helpers: ['clipHidden', 'clipDeletesOfPage'],
+  helpers: ['clipHidden', 'clipDeletePorts'],
   oldHelpers: ['clipHidden', 'commitClipDelete'],
   async: true,
   hostScope(side) {
@@ -119,6 +120,7 @@ export default {
     const note = (/** @type {unknown[]} */ ...entry) => { cur.log.push(entry) }
     /** @type {Record<string, any>} */
     const box = {
+      createClipDeletes: (...args) => tools.exported('createClipDeletes')(...args),
       DELETE_DELAY: 5000,
       console: { error: (/** @type {unknown} */ what) => note('console.error', String(what)) },
       manageAllowed: () => { note('manageAllowed'); return cur.allowed },
@@ -213,7 +215,7 @@ export default {
         STAGE_KEY: r.pick(['a', 'b', null]), STAGE_KEYS: ['a', 'b', 'c'] })
       if (env.side === 'old') Object.assign(world, { PENDING_DELETES: new Map(), GONE_CLIPS: new Set(), deleteOwner: owner })
       else {
-        world.clipDeletes = world.clipDeletesOfPage()
+        world.clipDeletes = world.createClipDeletes(world.clipDeletePorts())
         world.clipDeletes.knowOwner(owner)
       }
       Object.assign(cur, { allowed: r.chance(0.92), dialog: { open: r.chance(0.3) }, cards, neighbours,

@@ -123,7 +123,7 @@ interface Scope {
   manageAllowed(): boolean
   deleteRefusalText(code: string): string
   requestClipDelete(serverKey: string, focusNext: boolean): void
-  clipDeletesOfPage(): ClipDeletes
+  clipDeletePorts(): Parameters<typeof createClipDeletes>[0]
   undoClipDelete(pkey: string): void
   esc(text: unknown): string
   extendAllowed(): boolean
@@ -140,7 +140,7 @@ interface Scope {
   requestClipReplace(serverKey: string, candidateId?: string): Promise<unknown>
   watchExtension(): void
   stopExtensionWatch(): void
-  clipExtensionOfPage(): ClipExtension
+  clipExtensionPorts(): Parameters<typeof createClipExtension>[0]
   applyRunUpdate(update: RunUpdate): void
 }
 
@@ -173,7 +173,7 @@ beforeEach(() => {
       'manageAllowed',
       'deleteRefusalText',
       'requestClipDelete',
-      'clipDeletesOfPage',
+      'clipDeletePorts',
       'undoClipDelete',
       'extendAllowed',
       'replaceAllowed',
@@ -188,7 +188,7 @@ beforeEach(() => {
       'requestClipReplace',
       'watchExtension',
       'stopExtensionWatch',
-      'clipExtensionOfPage',
+      'clipExtensionPorts',
       'applyRunUpdate',
     ],
     {
@@ -291,9 +291,9 @@ beforeEach(() => {
     },
   )
   // Ожидание и ответ — модуль clipDeletes, проводка к странице — legacy.js.
-  scope.clipDeletes = scope.clipDeletesOfPage()
+  scope.clipDeletes = createClipDeletes(scope.clipDeletePorts())
   // Дорезка, операции и опрос — модуль clipExtension (5.5г), проводка — legacy.js.
-  scope.clipExtension = scope.clipExtensionOfPage()
+  scope.clipExtension = createClipExtension(scope.clipExtensionPorts())
 })
 
 function at<T>(list: readonly T[], index: number): T {

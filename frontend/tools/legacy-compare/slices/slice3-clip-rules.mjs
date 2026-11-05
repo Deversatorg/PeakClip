@@ -243,7 +243,8 @@ export default {
   id: 3,
   title: 'правила клипов и тексты отказов (features/clips/clipRules, shared/api/clipRefusals)',
   base: '9dee480',
-  modules: ['features/clips/clipRules.ts', 'shared/api/clipRefusals.ts', 'features/clips/clipExtension.ts'],
+  modules: ['features/clips/clipRules.ts', 'shared/api/clipRefusals.ts'],
+  directModules: ['features/clips/clipExtension.ts'],
   functions: ['clipServerKey', 'clipHidden', 'manageAllowed', 'clipDomKey', 'extendAllowed', 'replaceAllowed',
     'extensionActive', 'extensionBusy', 'pendingTiles', 'deleteRefusalText', 'clipOpsRefusal'],
   project(label, data, env) {
