@@ -2,9 +2,12 @@
  * the provider stays alive until the page's editor host is released. */
 export function createEditorOperationProvider<T>() {
   let operations: T | null = null
+  let bound = false
   return {
     provide(create: () => T): T {
-      if (operations === null) operations = create()
+      if (bound) throw new Error('Editor operations are already bound to this page')
+      operations = create()
+      bound = true
       return operations
     },
   }
