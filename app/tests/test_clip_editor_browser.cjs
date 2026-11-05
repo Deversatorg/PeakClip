@@ -854,17 +854,20 @@ test('title render settles on a replacement card and keeps duplicate requests bl
       .replaceAll('<uuid:2>', 'replacement-title-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].versions = [{ id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true }];
     reply.clips[0].active_version = 'v1';
+    reply.status = 'running';
+    reply.progress.percent = 72;
+    let runReply = reply;
     let releaseRender, renderPosts = 0;
     const renderResponse = new Promise(resolve => { releaseRender = resolve; });
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'replacement-title-job' } },
-      'GET /api/jobs/replacement-title-job': { status: 200, body: reply },
+      'GET /api/jobs/replacement-title-job': () => ({ status: 200, body: runReply }),
       'POST /api/clips/rerender-title': () => { renderPosts++; return renderResponse; },
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
     await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
-    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip'), null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
@@ -876,16 +879,21 @@ test('title render settles on a replacement card and keeps duplicate requests bl
     // raw clone of React's article has no React root and cannot receive the
     // returned file; the app replaces a card through clipCardShellHost.make.
     const replacement = structuredClone(reply);
+    replacement.status = 'done';
+    replacement.progress.percent = 100;
     replacement.clips[0].duration_s = Number(replacement.clips[0].duration_s || 0) + 1;
-    await page.evaluate(async data => {
+    await page.evaluate(() => {
       const old = document.querySelector('#clipsList .clip:not([hidden])');
       old.dataset.oldCard = '1';
       // Simulate a server replacement of a card with no saved local edit;
       // the pending render lock is independent of the touched marker.
       old.dataset.touched = '';
-      const { resultsPort } = await import('/src/features/run/resultsPort.ts');
-      resultsPort.settle('replacement-title-job', data);
-    }, replacement);
+    });
+    runReply = replacement;
+    await page.evaluate(async () => {
+      const { runStore } = await import('/src/features/run/runStore.ts');
+      await runStore.tick();
+    });
     await page.waitForFunction(() => {
       const current = document.querySelector('#clipsList .clip:not([hidden])');
       return current && current.dataset.oldCard !== '1';

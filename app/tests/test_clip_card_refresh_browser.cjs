@@ -24,6 +24,8 @@ function finishedRun() {
 
 function changedRun(original) {
   const reply = structuredClone(original);
+  reply.status = 'done';
+  reply.progress.percent = 100;
   reply.clips = reply.clips.filter(clip => clip.candidate_id !== 'c1');
   const c2 = reply.clips.find(clip => clip.candidate_id === 'c2');
   Object.assign(c2, {
@@ -84,10 +86,13 @@ test('a locally edited card follows a later server snapshot without replacing th
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
     const initial = finishedRun();
+    initial.status = 'running';
+    initial.progress.percent = 72;
+    let runReply = initial;
     const burns = [];
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'refresh-job' } },
-      'GET /api/jobs/refresh-job': { status: 200, body: initial },
+      'GET /api/jobs/refresh-job': () => ({ status: 200, body: runReply }),
       'POST /api/clips/rerender-title': request => {
         burns.push(request.postDataJSON());
         return { status: 400, body: { detail: 'test refusal' } };
@@ -116,10 +121,11 @@ test('a locally edited card follows a later server snapshot without replacing th
     });
 
     const changed = changedRun(initial);
-    await page.evaluate(async data => {
-      const { resultsPort } = await import('/src/features/run/resultsPort.ts');
-      resultsPort.settle('refresh-job', data);
-    }, changed);
+    runReply = changed;
+    await page.evaluate(async () => {
+      const { runStore } = await import('/src/features/run/runStore.ts');
+      await runStore.tick();
+    });
     await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-server-key="uid-c2"] .clip__rank')
       ?.textContent === '#1' && document.querySelectorAll('#clipsList .clip').length === 3,
     null, { timeout: 15_000 });
