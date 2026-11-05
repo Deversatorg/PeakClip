@@ -39,12 +39,10 @@ import { fetchMoments } from './shared/api/moments';
 import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
 import { showToastIn } from './features/clips/toastHost.jsx';
-import { createClipDeletes } from './features/clips/clipDeletes';
-import { createClipExtension } from './features/clips/clipExtension';
 import { createClipRatings } from './features/clips/clipRatings';
-import { createTitleBurn } from './features/clip-editor/titleBurn';
 import { createVersionActions } from './features/clip-editor/versionActions';
-import { createFramingActions } from './features/clip-editor/framingActions';
+import { createEditorOperations } from './features/clip-editor/editorOperations';
+import { createEditorOperationProvider } from './features/clip-editor/editorOperationProvider';
 import { restorableOf, restoreStore } from './features/clip-editor/restoreStore';
 import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
@@ -204,7 +202,7 @@ let runAccountHandler = null; // смена человека в шапке, см
 let deleteAccountHandler = null; // смена человека снимает его отложенные удаления, см. setDeleteOwner
 let resultsPortStop = null;
 
-export function initLegacy() {
+export function initLegacy(operationProvider = createEditorOperationProvider()) {
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
   const exportActions = createExportActions({
     clipFileLinks, clipTitle, isValidClipUrl, t, unbakedDecor, unbakedCards,
@@ -257,7 +255,6 @@ let RUN_SETTLED = false;      // прогон закончен — набор б
 let RUN_COMPARISON = false;   // слепое сравнение: оценка идёт по всему набору, удалять нельзя
 let LAST_CLIPS = [];          // последний список клипов с сервера, как есть
 let LAST_PARTIAL = false;
-const clipDeletes = clipDeletesOfPage();
 
 /* Дорезка и замена (план управления клипами, этап 6). Правду о том, что
    режется, держит сервер — поле extension прогона: операции с состоянием
@@ -270,11 +267,15 @@ let RUN_SINGLE = false;       // готовый Twitch Clip: клип один, 
 let RUN_UNION = false;        // два топа: набор только уменьшается
 const LOCAL_OP_HOLD = 15000;  // сколько держать принятую операцию, которой нет в опросе
 const EXT_POLL_MS = 2000;
-const clipExtension = clipExtensionOfPage();
+const editorOperations = operationProvider.provide(() => createEditorOperations({
+  deletes: clipDeletePorts(),
+  extension: clipExtensionPorts(),
+  titleBurn: titleBurnPorts(),
+  framing: framingPorts(),
+}));
+const { clipDeletes, clipExtension, titleBurn, framingActions } = editorOperations;
 const clipRatings = clipRatingsOfPage();
-const titleBurn = titleBurnOfPage();
 const versionActions = versionActionsOfPage();
-const framingActions = framingActionsOfPage();
 
 
 
@@ -2468,8 +2469,8 @@ function unmarkTileBurned(card) {
    features/clips/clipDeletes (порция 5.5в); здесь — то, что про страницу:
    последний ответ сервера, окно клипа и фокус. */
 
-function clipDeletesOfPage() {
-  return createClipDeletes({
+function clipDeletePorts() {
+  return {
     job: () => CURRENT_JOB,
     delay: DELETE_DELAY,
     setTimer: (fn, ms) => setTimeout(fn, ms),
@@ -2481,7 +2482,7 @@ function clipDeletesOfPage() {
     rerender: () => renderClips(LAST_CLIPS, LAST_PARTIAL),
     drop: serverKey => { LAST_CLIPS = LAST_CLIPS.filter(c => clipServerKey(c) !== serverKey); },
     signIn: () => askToSignIn(),
-  });
+  };
 }
 
 /* Что страница знает о прогоне — это читают правила набора клипов
@@ -2685,8 +2686,8 @@ function undoClipDelete(pkey) {
    операции и опрос — features/clips/clipExtension (порция 5.5г); здесь — что
    рисовать и что сказать человеку. */
 
-function clipExtensionOfPage() {
-  return createClipExtension({
+function clipExtensionPorts() {
+  return {
     job: () => CURRENT_JOB,
     now: () => Date.now(),
     holdMs: LOCAL_OP_HOLD,
@@ -2699,7 +2700,7 @@ function clipExtensionOfPage() {
     rerender: () => renderClips(LAST_CLIPS, LAST_PARTIAL),
     signIn: () => askToSignIn(),
     refused: (status, detail) => showClipToast(clipOpsRefusal(status, detail), { error: true }),
-  });
+  };
 }
 
 function extendAllowed() {
@@ -3050,8 +3051,8 @@ function framingState(domKey, c = null) {
 /* Перерендер кадра и как новая версия кадра ложится на карточку —
    features/clip-editor/framingActions (порция 5.6.4). Здесь то, что про
    страницу: ссылки карточки, цветокор панели и раскладка ответа. */
-function framingActionsOfPage() {
-  return createFramingActions({
+function framingPorts() {
+  return {
     job: () => CURRENT_JOB,
     store: framingStore,
     links: clipFileLinks,
@@ -3065,7 +3066,7 @@ function framingActionsOfPage() {
     applyBurn: applyBurnResult,
     sessionExpired,
     t,
-  });
+  };
 }
 
 /* Что применено в версии — подписи с цветной меткой под номером: музыка,
@@ -3353,8 +3354,8 @@ async function waitForRender(renderId, onStatus) {
 /* Вшить название в видео одной карточки — features/clip-editor/titleBurn
    (порция 5.6.2). Здесь то, что про страницу: что уходит в запрос из панелей,
    куда ложится ответ и как ждать очередь сервиса. */
-function titleBurnOfPage() {
-  return createTitleBurn({
+function titleBurnPorts() {
+  return {
     job: () => CURRENT_JOB,
     card: stageCard,
     twins: twinCards,
@@ -3377,7 +3378,7 @@ function titleBurnOfPage() {
     apply: applyBurnResult,
     sessionExpired,
     t,
-  });
+  };
 }
 
 function burnSingleCard(card, tr) {

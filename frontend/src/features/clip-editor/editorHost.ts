@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react'
+import { createEditorOperationProvider, type EditorOperationProvider } from './editorOperationProvider'
+import type { EditorOperations } from './editorOperations'
 
 /* Один вход в редактор клипа для главной и истории (этап 5, порция 5.2).
    Пока окно рисует legacy.js, хост — тонкая обёртка над initLegacy, и
@@ -12,7 +14,7 @@ export interface LegacyEditor {
   openRunForEditing(jobId: string, candidateId: string | null, intent?: EditorIntent): Promise<void> | void
   dispose?(): void
 }
-export interface LegacyModule { initLegacy(): LegacyEditor }
+export interface LegacyModule { initLegacy(operations?: EditorOperationProvider<EditorOperations>): LegacyEditor }
 
 export interface EditorHost {
   /** Поднять редактор страницы. false — страница уже ушла или модуль не загрузился. */
@@ -24,6 +26,8 @@ export interface EditorHost {
 const loadLegacy = () => import('../../legacy') as Promise<LegacyModule>
 
 export function createEditorHost(load: () => Promise<LegacyModule> = loadLegacy): EditorHost {
+  // Owned by the React page host, not by the dialog or the legacy module.
+  const operations = createEditorOperationProvider<EditorOperations>()
   let editor: LegacyEditor | null = null
   let starting: Promise<LegacyEditor | null> | null = null
   let disposed = false
@@ -34,7 +38,7 @@ export function createEditorHost(load: () => Promise<LegacyModule> = loadLegacy)
     if (!starting) {
       starting = load().then(module => {
         if (disposed) return null
-        editor = module.initLegacy()
+        editor = module.initLegacy(operations)
         return editor
       }, error => {
         // Следующая попытка грузит модуль заново.
