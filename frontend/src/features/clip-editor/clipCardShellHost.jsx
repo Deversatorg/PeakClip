@@ -39,13 +39,16 @@ function releaseAll(entries, phase) {
   entries.forEach(island => island[phase]?.())
 }
 
+// The media, canvas and export stores are module-wide. A card key can outlive
+// one page host while the next page mounts the same clip.
+const liveOwners = new Map()
+
 /** Mounts a React card body while the result list still owns article ordering.
  * Panels mounted with mountIsland live and die with the card.
  */
 export function createClipCardShellHost(session = new EditorSession()) {
   const cards = new WeakMap()
   const owners = new Map()
-  const ownerOf = key => owners.get(key)?.deref()
   const cardTree = (model, store) => createElement(EditorSessionContext.Provider, { value: session },
     createElement(Fragment, null,
       createElement(ClipCardShell, model),
@@ -70,12 +73,14 @@ export function createClipCardShellHost(session = new EditorSession()) {
 
   function make(entry) {
     const model = entry.model
-    if (owners.has(model.domKey)) {
+    const previousOwner = liveOwners.get(model.domKey)
+    if (previousOwner) {
       // reconcileClips mounts a new article before disposing the old one.
       // A fresh card must not render the outgoing card's live media or canvas.
       footageCanvasStore.delete(model.domKey)
       clipMediaStore.delete(model.domKey)
-      if (ownerOf(model.domKey)) model.exportControls?.store.setOpen(model.domKey, false)
+      if (owners.get(model.domKey) === previousOwner && previousOwner.card.deref())
+        model.exportControls?.store.setOpen(model.domKey, false)
       else model.exportControls?.store.delete(model.domKey)
     }
     model.exportControls?.store.ensure(model.domKey, model.mainUrl, model.mainFmt)
@@ -94,7 +99,9 @@ export function createClipCardShellHost(session = new EditorSession()) {
     const store = createIslandStore()
     flushSync(() => root.render(cardTree(model, store)))
     cards.set(card, { root, store, model, viewModel: model })
-    owners.set(model.domKey, new WeakRef(card))
+    const owner = { card: new WeakRef(card), exportStore: model.exportControls?.store }
+    owners.set(model.domKey, owner)
+    liveOwners.set(model.domKey, owner)
     return card
   }
 
@@ -257,14 +264,15 @@ export function createClipCardShellHost(session = new EditorSession()) {
     const mounted = cards.get(card)
     if (!mounted) return
     const key = mounted.model.domKey
-    const ownsKey = ownerOf(key) === card
+    const ownsKey = liveOwners.get(key)?.card.deref() === card
     const islands = Array.from(mounted.store.islands.values())
     releaseAll(islands, 'beforeRelease')
     mounted.root.unmount()
     mounted.store.islands.clear()
     cards.delete(card)
+    if (owners.get(key)?.card.deref() === card) owners.delete(key)
     if (ownsKey) {
-      owners.delete(key)
+      liveOwners.delete(key)
       footageCanvasStore.delete(key)
       clipMediaStore.delete(key)
       // reconcileClips makes the replacement before disposing its old article.
@@ -278,5 +286,22 @@ export function createClipCardShellHost(session = new EditorSession()) {
     list?.querySelectorAll('.clip').forEach(dispose)
   }
 
-  return { make, update, setMediaView, mediaChanged, dispose, disposeAll, mountIsland, island, unmountIsland, unmountIslands }
+  function disposeOwned() {
+    for (const [key, owner] of owners) {
+      const card = owner.card.deref()
+      if (card && cards.has(card)) dispose(card)
+      else {
+        owners.delete(key)
+        if (liveOwners.get(key) === owner) {
+          liveOwners.delete(key)
+          footageCanvasStore.delete(key)
+          clipMediaStore.delete(key)
+          owner.exportStore?.delete(key)
+        }
+      }
+    }
+  }
+
+  return { make, update, setMediaView, mediaChanged, dispose, disposeAll, disposeOwned,
+    mountIsland, island, unmountIsland, unmountIslands }
 }

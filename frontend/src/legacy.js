@@ -3564,6 +3564,7 @@ function renderPlot(url) {
     historyOpen.dispose();
     stopResults();
     stopStageCommands();
+    clipCardShellHost.disposeOwned();
   } };
 }
 

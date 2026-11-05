@@ -3,7 +3,9 @@
 // во время открытия ничего не делает от имени ушедшей страницы.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome } = require('../../frontend/tools/browser/harness.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
 
 // Снятого ответа GET /api/runs в каталоге нет (pending): история синтетическая,
 // по форме ответа сервера (pages/profile/historyModel).
@@ -117,4 +119,78 @@ browserTest('M03: leaving history while «burn and download» opens a clip sends
     'the history page that was left must not burn or download');
   assert.equal(await page.locator('#clipStage').evaluate(dialog => dialog.open).catch(() => false), false);
   assert.deepEqual(state.errors, []);
+});
+
+browserTest('the same clip opens from history with its server file after leaving the main page', async (page, base) => {
+  const runId = 'hist-same-clip';
+  const reply = jobReply(runId, 'Fresh history clip');
+  const state = await mockHome(page, base, {
+    'POST /api/jobs': { status: 202, body: { job_id: runId } },
+    [`GET /api/jobs/${runId}`]: { status: 200, body: reply },
+    'GET /api/runs': { status: 200, body: { runs: [historyRun(runId, 'History clip')], total: 1, active: null } },
+    'GET /api/account/storage': { status: 200, body: { outputBytes: 0, cacheBytes: 0, freeBytes: 0 } },
+    'GET /api/auth/legal': { status: 200, body: { published: false } },
+  });
+  await page.route('**/old-live.mp4', route => route.fulfill({ status: 200,
+    contentType: 'video/mp4', body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+  await startRun(page, base, state, { url: 'https://www.twitch.tv/example/clip/TestClip',
+    looks: [['resolution', '720p'], ['vertical', 'off']] });
+  await page.locator('#clipsList .clip[data-server-key="uid-c1"]').waitFor({ state: 'attached' });
+  await page.evaluate(async () => {
+    const key = document.querySelector('#clipsList .clip[data-server-key="uid-c1"]').dataset.clipKey;
+    const { clipMediaStore } = await import('/src/features/clip-editor/clipMediaStore.ts');
+    const { footageCanvasStore } = await import('/src/features/clip-editor/footageCanvasStore.ts');
+    clipMediaStore.set(key, '/old-live.mp4', 'old-live', false);
+    footageCanvasStore.set(key, true);
+  });
+  await page.locator('a[href="/history"]').click();
+  await page.locator('.prof__cliptoggle').first().click();
+  await page.locator('.clipline').getByRole('button', { name: 'Редактировать' }).click();
+  const card = page.locator('#clipStage .clip:not([hidden])');
+  await card.locator('.clip__player').waitFor();
+  assert.equal(new URL(await card.locator('.clip__player').getAttribute('src'), base).pathname,
+    new URL(reply.clips[0].url, base).pathname);
+  assert.equal(await card.locator('.clip__preview-box').evaluate(box => box.classList.contains('has-footage')), false);
+  assert.deepEqual(state.errors, []);
+  assert.deepEqual(state.unexpected, []);
+});
+
+browserTest('one history click selects its clip; reopening the run retains color until another run opens', async (page, base) => {
+  const runA = historyRun('hist-color-a', 'Second moment');
+  runA.clips[0].candidateId = 'c2';
+  const answerA = jobReply('hist-color-a', 'First moment');
+  answerA.clips.push({ ...answerA.clips[0], candidate_id: 'c2', uid: 'uid-c2',
+    title: 'Second moment', url: '/files/hist-color-a/second.mp4' });
+  const answerB = jobReply('hist-color-b', 'Other run');
+  const state = await openHistory(page, base, [runA, historyRun('hist-color-b', 'Other run')], {
+    'GET /api/jobs/hist-color-a': { status: 200, body: answerA },
+    'GET /api/jobs/hist-color-b': { status: 200, body: answerB },
+    'GET /api/title-style': { status: 200, body: {
+      profiles: { tiktok_classic: { size: 1, duration: 2.5, mode: 'intro' } },
+      bounds: {}, base_size: { tiktok_classic: 108 },
+      color_grade: { defaults: { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }, bounds: {} },
+    } },
+  });
+  const edit = title => page.locator('.clipline').filter({ hasText: title })
+    .getByRole('button', { name: 'Редактировать' });
+  const brightness = page.locator('#clipStage .clip:not([hidden]) [data-grade="brightness"]');
+  const close = () => page.locator('#clipStageClose').click();
+  await edit('Second moment').click();
+  await page.locator('#clipStage .clip:not([hidden]) .clip__title-input').waitFor();
+  assert.equal(await page.locator('#clipStage .clip:not([hidden]) .clip__title-input').inputValue(), 'Second moment');
+  assert.equal(await page.locator('#clipStageCount').textContent(), '2 из 2');
+  await page.locator('#clipStage .clip:not([hidden]) .clip__tab[data-tab="color"]').click();
+  await brightness.fill('0.2');
+  await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) [data-grade="brightness"]')?.value === '0.2');
+  await close();
+  await edit('Second moment').click();
+  assert.equal(await brightness.inputValue(), '0.2', 'same run retains its local color edit');
+  await close();
+  await edit('Other run').click();
+  assert.equal(await brightness.inputValue(), '0');
+  await close();
+  await edit('Second moment').click();
+  assert.equal(await brightness.inputValue(), '0', 'another run clears the old run color edit');
+  assert.deepEqual(state.errors, []);
+  assert.deepEqual(state.unexpected, []);
 });

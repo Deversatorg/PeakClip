@@ -72,6 +72,35 @@ it('mounts a replacement card from its new media instead of the old card stores'
   host.disposeAll(list)
 })
 
+it('a new page mounts the same clip without media or canvas from the previous page', () => {
+  const previous = createClipCardShellHost()
+  const current = createClipCardShellHost()
+  const exportStore = new ExportUiStore()
+  const actions = { store: exportStore, domKey: 'clip-1', getOtherUnbakedCount: () => 0,
+    onPrimary: () => {}, onBurn: () => {}, onBurnAll: () => {}, onSource: () => {} }
+  const media = { isVertical: false, fileId: 'old', bakedGrade: '', preload: 'metadata' as const,
+    src: '/old.mp4', onVersionSwitch: () => {} }
+  const old = previous.make({ sig: 'old', model: { ...islandModel(), media,
+    mainUrl: '/old.mp4', exportControls: actions } })
+  const oldPageList = document.createElement('div')
+  oldPageList.append(old)
+  clipMediaStore.set('clip-1', '/old-live.mp4', 'old-live', false)
+  footageCanvasStore.set('clip-1', true)
+  exportStore.setBusy('clip-1', true)
+  oldPageList.replaceChildren() // Route unmounts its list before the old editor host is disposed.
+
+  const card = current.make({ sig: 'fresh', model: { ...islandModel(), media: { ...media,
+    fileId: 'fresh', src: '/fresh.mp4' }, mainUrl: '/fresh.mp4', exportControls: actions } })
+  expect(card.querySelector('.clip__player')).toHaveAttribute('src', '/fresh.mp4')
+  expect(card.querySelector('.clip__preview-box')).not.toHaveClass('has-footage')
+  expect(exportStore.getSnapshot('clip-1')).toMatchObject({ href: '/fresh.mp4', busy: false })
+  previous.disposeOwned()
+  expect(card.querySelector('.clip__player')).toHaveAttribute('src', '/fresh.mp4')
+  expect(exportStore.getSnapshot('clip-1')?.href).toBe('/fresh.mp4')
+  current.disposeOwned()
+  expect(exportStore.getSnapshot('clip-1')).toBeNull()
+})
+
 it('mounts the shell in a stable article and releases it when the list resets', () => {
   const host = createClipCardShellHost()
   const list = document.createElement('div')
