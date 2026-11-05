@@ -21,6 +21,7 @@ import { createFootageMediaActions } from './features/clip-editor/footageMediaAc
 import { applyClipMediaResult } from './features/clip-editor/clipMediaResult';
 import { applyBurnResultToCard } from './features/clip-editor/burnResultActions';
 import { createTitleBurnPayload } from './features/clip-editor/titleBurnPayload';
+import { createClipTabClear } from './features/clip-editor/clipTabClear';
 import * as versionStore from './features/clip-editor/versionStore';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { createExportActions } from './features/clip-editor/exportActions';
@@ -854,7 +855,7 @@ function clipCardModel(c, i, tr, domKey, opts = {}, wantVertical = false) {
     music: MUSIC_TRENDS_ENABLED,
     ratings: clipRatings,
     onTabSelect: selectClipTab,
-    onTabClear: (key, id, button) => clearClipTab(button.closest('.clip'), id, button),
+    onTabClear: (key, id, button) => clipTabClear(button.closest('.clip'), id, button),
     onRestore: (key, button) => versionActions.restore(button.closest('.clip'), currentTr()),
     panelActions,
     musicPort,
@@ -906,56 +907,31 @@ function clipCardModel(c, i, tr, domKey, opts = {}, wantVertical = false) {
 const MUSIC_TRENDS_ENABLED = import.meta.env.VITE_MUSIC_TRENDS_ENABLED !== 'false';
 /* Сводки на кнопках вкладок считает ConnectedClipTabs из хранилищ карточки
    (features/clip-editor/tabSummary, порция 5.6.1): правка в панели обновляет
-   кнопку сама. Крестик «убрать» — clearClipTab ниже. */
+   кнопку сама. Крестик «убрать» — createClipTabClear ниже. */
 
 /* Крестик на кнопке вкладки: убрать функцию из видео. Те же действия, что у
    «Убрать заголовок», выключателя субтитров, «Сбросить цветокор», снятия
    трека и «Убрать вставку» в панелях. Решения, общие у пары карточек одного
    момента (заголовок, субтитры, цвет), применяются к обеим. */
-function clearClipTab(card, id, btn) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  const pair = [card, ...twinCards(card)];
-  if (id === 'title') {
-    pair.forEach(one => {
-      const field = one.querySelector('.clip__title-input');
-      if (!field) return;
-      titleStyles.setOff(field.dataset.clipId, true);
-      one.dataset.touched = '1';
-      syncDownloadCta(one);
-    });
-  } else if (id === 'subs') {
-    const prev = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
-    const next = normalizeSubState({ ...prev, enabled: false });
-    pair.forEach(one => {
-      storeSubtitleState(one, next);
-      one.dataset.touched = '1';
-      syncDownloadCta(one);
-    });
-    applySubtitlePreview(card);
-  } else if (id === 'color') {
-    const key = card.dataset.clipKey;
-    const values = colorGrades.get(key);
-    const fresh = colorDefaults(titleStyleMeta);
-    if (!values || !fresh) return;
-    colorGrades.set(key, fresh);
-    card.dataset.touched = '1';
-    syncDownloadCta(card);
-    applyColorPreview(card);
-    syncTwinColor(card, colorGrades.get(key));
-  } else if (id === 'music') {
-    if (musicPlay.card === card) stopMusic();
-    saveMusicPick(card, null);
-    syncMusicPick(card);
-  } else if (id === 'footage') {
-    footageSelectionStore.setPick(card.dataset.clipKey, null);
-    commitFootage(card);
-    syncFootagePick(card);
-  }
-  // Крестик спрятался вместе с функцией — фокус остаётся на её вкладке.
-  const tab = card.querySelector(`.clip__tab[data-tab="${id}"]`);
-  if (tab && document.activeElement === btn) tab.focus();
-}
+const clipTabClear = createClipTabClear({
+  twinCards,
+  titleStyles,
+  subtitleStates,
+  storeSubtitleState,
+  applySubtitlePreview,
+  colorGrades,
+  colorDefaults: () => colorDefaults(titleStyleMeta),
+  syncTwinColor,
+  applyColorPreview,
+  isMusicPlaying: card => musicPlay.card === card,
+  stopMusic,
+  saveMusicPick,
+  syncMusicPick,
+  footageSelectionStore,
+  commitFootage,
+  syncFootagePick,
+  syncDownloadCta,
+});
 
 /* «Вернуть» в панели убранного заголовка — обратное крестику действие. */
 function returnTitle(card) {
