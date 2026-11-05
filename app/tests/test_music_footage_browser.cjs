@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { playwrightModule, startSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
 // Каждый сценарий запускает прогон с одним видом: 720p, без вертикали.
 const LOOKS = [['resolution', '720p'], ['vertical', 'off']];
 
@@ -56,7 +56,7 @@ async function openClip(t, jobId, reply, handlers, setup) {
     assert.equal(burns.length, before + 1, 'one burn request per Ctrl+Enter');
     return burns[burns.length - 1];
   };
-  const close = async () => { await browser.close(); await site.close(); };
+  const close = async () => { await closeBrowserSite(browser, site); };
   return { page, card, state, burn, close };
 }
 

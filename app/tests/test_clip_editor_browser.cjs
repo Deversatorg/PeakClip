@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { playwrightModule, startSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
 // Каждый сценарий запускает прогон с одним видом: 720p, без вертикали.
 const LOOKS = [['resolution', '720p'], ['vertical', 'off']];
 
@@ -147,8 +147,7 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -236,8 +235,7 @@ test('legacy clip editor subtitle panel updates once and retains its preference'
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -291,8 +289,7 @@ test('undoing deletion restores the server version instead of a removed card sel
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -381,8 +378,7 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -484,8 +480,7 @@ test('switching clip versions restores the baked title style before further edit
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -554,8 +549,7 @@ test('manual framing controls keep crop state in the rerender request', { timeou
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -594,8 +588,7 @@ test('manual crop editor reads the clean master of a storage-signed clip from th
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -703,8 +696,7 @@ test('framing render resolves queued success, refusal, error and expired session
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -778,8 +770,7 @@ test('stale framing response cannot update a clip after a new run starts', { tim
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -846,8 +837,7 @@ test('stale title render cannot update a clip after a new run starts', { timeout
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -914,8 +904,7 @@ test('title render settles on a replacement card and keeps duplicate requests bl
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1018,8 +1007,7 @@ test('color controls update the preview and burn request, then reset to neutral'
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1062,8 +1050,7 @@ test('color edits stay in sync between the chat and ML cards for one clip', { ti
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1143,8 +1130,7 @@ test('color edits, version changes, and reset stay paired across chat and ML', {
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1214,8 +1200,7 @@ test('color metadata arriving after a card initializes its panel and preview', {
     assert.deepEqual(state.unexpected, []);
   } finally {
     releaseMeta?.();
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1297,8 +1282,7 @@ test('a fresh card and a clip restored after undo take their color from the serv
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1412,8 +1396,7 @@ test('music chart search and picks remain linked to the selected clip', { timeou
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1570,8 +1553,7 @@ test('footage selection controls persist layout and clear the preview', { timeou
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1653,8 +1635,7 @@ for (const [next, title] of Object.entries(deletionCases)) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -1744,8 +1725,7 @@ for (const [outcome, title] of Object.entries(lostSwitchCases)) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -1787,8 +1767,7 @@ test('a double click on replace sends one request', { timeout: 60_000 }, async t
     assert.equal(await page.locator('.cliptoast--error').count(), 0);
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1832,8 +1811,7 @@ test('add placeholders follow the extension state in the deck', { timeout: 60_00
     assert.equal(await page.locator('#clipDeck .cliptile:last-child').getAttribute('data-clip-key'), 'op-op-2');
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1902,8 +1880,7 @@ test('a replaced card reads the new file links after an extension update', { tim
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1946,8 +1923,7 @@ test('history editor replaces a touched card when another job reuses its clip ke
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2022,8 +1998,7 @@ test('free moments panel lists, adds, replaces and reports failures', { timeout:
     assert.equal(await page.locator('#clipMoments').isHidden(), true);
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2123,8 +2098,7 @@ test('verdict, group headings and the empty deck line', { timeout: 90_000 }, asy
     assert.equal(await page.locator('#clipsCount').textContent(), '0');
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2192,8 +2166,7 @@ test('clip messages: undo, placement in the clip window and refusal', { timeout:
     await page.waitForFunction(() => !document.querySelector('#clipToasts .cliptoast'), null, { timeout: 9_000 });
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2331,8 +2304,7 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     assert.equal(burns.length, 1);
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2417,8 +2389,7 @@ test('late title-style metadata updates an existing clip overlay and controls', 
     assert.deepEqual(state.unexpected, []);
   } finally {
     releaseMeta?.();
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2445,8 +2416,7 @@ test('title panel explains failed style metadata instead of going blank', { time
     await card.locator('.clip__panel[data-tab="title"] .clip__panel-empty')
       .getByText(/Настройки не загрузились|Settings.*load/i).waitFor({ timeout: 3_000 });
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2513,8 +2483,7 @@ test('title presets stay in sync across the chat/ml pair and all open panels', {
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2567,7 +2536,6 @@ test('title profile from the clip reaches the burn request', { timeout: 60_000 }
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });

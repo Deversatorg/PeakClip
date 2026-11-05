@@ -1,7 +1,7 @@
 // Е0. Обязательный в выделенном CI-шаге; обычные Node-тесты могут идти без браузера.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { playwrightModule, startSite, fixture, mockHome } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome } = require('../../frontend/tools/browser/harness.cjs');
 
 // These three requests were accepted by the M backend. Legacy keeps its older
 // pool and Kick method defaults; every other field must match the fixture.
@@ -74,8 +74,7 @@ for (const mode of ['react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -100,8 +99,7 @@ test('старой формы нет: любой ?runForm и старый фла
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -143,8 +141,7 @@ test('форма по умолчанию монтирует один карка�
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -187,8 +184,7 @@ test('React-форма запускает один прогон и показы�
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -241,8 +237,7 @@ for (const form of ['react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -279,8 +274,7 @@ test('React-форма восстанавливает клипы родител�
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -322,8 +316,7 @@ test('поздний ответ родительского прогона не �
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -372,8 +365,7 @@ test('React-форма находит принятое задание после
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -425,8 +417,7 @@ for (const form of ['react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -473,8 +464,7 @@ test('React-форма восстанавливает запуск после с
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -522,8 +512,7 @@ test('React-форма объясняет production-отказы запуска
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -599,8 +588,7 @@ for (const form of ['react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -657,8 +645,7 @@ for (const form of ['react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -703,8 +690,7 @@ for (const form of ['react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -747,8 +733,7 @@ test('React-форма после ответа без job_id повторяет 
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -787,8 +772,7 @@ test('React-форма держит publishing активным и показы�
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -824,8 +808,7 @@ test('P 22ed99d: React-форма показывает уже сохранённ
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -876,8 +859,7 @@ test('P f52b3c1: «Повторить» из истории заполняет �
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -912,8 +894,7 @@ test('React-форма держит потолки тарифа в полях: �
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -944,8 +925,7 @@ test('три перезагрузки главной сохраняют акти
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -978,8 +958,7 @@ test('карточки React-формы занимают две колонки �
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1029,8 +1008,7 @@ for (const form of ['react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -1070,8 +1048,7 @@ for (const mode of ['react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -1097,8 +1074,7 @@ for (const mode of ['react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -1131,8 +1107,7 @@ for (const form of ['react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -1167,8 +1142,7 @@ test(`общий сценарий: ${form} сохраняет ввод и жив
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 }
@@ -1234,8 +1208,7 @@ test('общий сценарий: Kick и YouTube запускаются со �
       await page.close();
     }
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1287,8 +1260,7 @@ test(`общий сценарий: ${form} сохраняет запрос и и
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 }

@@ -4,7 +4,7 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { playwrightModule, startSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
 
 const VIDEO = fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4'));
 const LOOKS = [['resolution', '720p'], ['vertical', 'off']];
@@ -62,7 +62,7 @@ async function open(t, jobId, handlers, reply = jobReply(jobId)) {
     await page.locator('#clipStageClose').click();
     await page.waitForFunction(() => !document.querySelector('#clipStage')?.open);
   };
-  return { page, state, show, hide, close: async () => { await browser.close(); await site.close(); } };
+  return { page, state, show, hide, close: async () => { await closeBrowserSite(browser, site); } };
 }
 
 test('a title burn finishes after its dialog closes and is visible when reopened', { timeout: 90_000 }, async t => {

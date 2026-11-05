@@ -3,7 +3,7 @@
 // во время открытия ничего не делает от имени ушедшей страницы.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { playwrightModule, startSite, fixture, mockHome } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome } = require('../../frontend/tools/browser/harness.cjs');
 
 // Снятого ответа GET /api/runs в каталоге нет (pending): история синтетическая,
 // по форме ответа сервера (pages/profile/historyModel).
@@ -70,8 +70,7 @@ const browserTest = (name, body) => test(name, { timeout: 60_000 }, async t => {
     await page.route('**/files/**', route => route.abort());
     await body(page, site.base);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 

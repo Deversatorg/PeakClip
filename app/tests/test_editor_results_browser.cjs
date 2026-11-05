@@ -2,7 +2,7 @@
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { playwrightModule, startSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
 
 const recorded = {};
 after(() => {
@@ -78,7 +78,6 @@ test('a partial snapshot settles around the open card, then account reset closes
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });

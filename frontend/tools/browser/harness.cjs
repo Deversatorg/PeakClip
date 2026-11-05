@@ -7,6 +7,57 @@ const path = require('node:path');
 
 const FRONTEND = path.resolve(__dirname, '../..');
 
+function within(promise, ms, label, onTimeout = () => {}) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(async () => {
+        try { await onTimeout(); } catch { /* retain the close timeout as the failure */ }
+        reject(new Error(`${label} close timed out after ${ms}ms`));
+      }, ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function killOwnTree(child) {
+  if (!child?.pid || child.pid === process.pid || child.exitCode !== null) return;
+  if (process.platform !== 'win32') { child.kill('SIGKILL'); return; }
+  // A PID from our own spawn (or Playwright's browser.process), never a process name.
+  const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'],
+    { windowsHide: true, stdio: 'ignore' });
+  await within(new Promise(resolve => {
+    killer.once('exit', resolve);
+    killer.once('error', resolve);
+  }), 3000, 'Process tree');
+}
+
+async function stopChild(child, { timeoutMs = 10_000 } = {}) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise(resolve => {
+    child.once('exit', resolve);
+    child.once('error', resolve);
+  });
+  child.kill();
+  await within(exited, timeoutMs, 'Vite', () => killOwnTree(child));
+}
+
+async function closeBrowserSite(browser, site, { browserTimeoutMs = 10_000, siteTimeoutMs = 15_000 } = {}) {
+  const errors = [];
+  if (browser) {
+    try {
+      await within(browser.close(), browserTimeoutMs, 'Browser',
+        () => killOwnTree(browser.process?.()));
+    } catch (error) { errors.push(error); }
+  }
+  if (site) {
+    try { await within(site.close(), siteTimeoutMs, 'Vite'); }
+    catch (error) { errors.push(error); }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, 'Browser and Vite close failed');
+}
+
 function playwrightModule() {
   try { return require(process.env.PEAKCLIP_PLAYWRIGHT_PATH || path.join(FRONTEND, 'node_modules/playwright')); }
   catch (error) {
@@ -24,11 +75,10 @@ async function startSite({ frontend = FRONTEND, preview = false } = {}) {
   const args = [path.join(FRONTEND, 'node_modules/vite/bin/vite.js'), ...(preview ? ['preview'] : []),
     '--host', '127.0.0.1', '--port', String(port), '--strictPort'];
   const child = spawn(process.execPath, args, { cwd: frontend, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  const exited = once(child, 'exit');
   let output = '';
   child.stdout.on('data', b => { output = (output + b).slice(-5000); });
   child.stderr.on('data', b => { output = (output + b).slice(-5000); });
-  const close = async () => { if (child.exitCode === null) child.kill(); await exited; };
+  const close = () => stopChild(child);
   const base = `http://127.0.0.1:${port}`;
   try {
     const deadline = Date.now() + 30_000;
@@ -140,4 +190,4 @@ async function startRun(page, base, state, { platform = 'twitch', mode = 'clip',
   await page.locator('#startBtn').click();
 }
 
-module.exports = { FRONTEND, playwrightModule, startSite, fixture, mockHome, formReady, startRun };
+module.exports = { FRONTEND, playwrightModule, startSite, stopChild, closeBrowserSite, fixture, mockHome, formReady, startRun };

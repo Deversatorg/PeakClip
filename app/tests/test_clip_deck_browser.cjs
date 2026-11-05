@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { playwrightModule, startSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
 
 const LOOKS = [['resolution', '720p'], ['vertical', 'off']];
 const VIDEO = fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4'));
@@ -110,8 +110,7 @@ test('clip deck: tiles, open, rename, burn mark, delete shifts ranks and focus',
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -510,7 +509,6 @@ test('a clip opened right after closing the window stays open', { timeout: 90_00
     assert.deepEqual(results, [{ open: true, clip: 'uid-c1' }, { open: true, clip: 'uid-c2' }, { open: true, clip: 'uid-c3' }]);
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
