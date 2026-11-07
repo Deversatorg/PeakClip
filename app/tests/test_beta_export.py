@@ -511,6 +511,122 @@ try:
           sorted(row["label"] for row in main_votes if row["candidate_id"] == "c7"), [1, 2])
 
     print()
+    print("оценка у идущей «двумя способами» нарезки: групп выдачи в снимке нет")
+    check("без групп «два способа» — unknown, а не имя метода",
+          clip_feedback.pick_source("c1", {}, None, {"reranker": "local_ml"}), "unknown")
+    final_groups = {"mode": "chat_ml_union", "chat": ["c1"], "ml": ["c2"],
+                    "model_track": "staged_v3", "model_experiment_id": "exp-late"}
+
+    def running_moment(candidate_id, picked):
+        """Снимок, снятый до конца прогона: групп нет, picked_by — как писали."""
+        return {"run": {"job_id": str(JM_V3), "params": {"reranker": "local_ml",
+                                                         "model_track": "staged_v3"},
+                        "ranking_groups": None, "status": "running"},
+                "clip": {}, "position": {"picked_by": picked, "model_track": "staged_v3",
+                                         "model_experiment_id": None}}
+
+    check("по группам закончившегося прогона: чат, модель; эксперимент — оттуда же",
+          [(lambda got: (got["picked_by"], got["model_experiment_id"]))(
+              beta_export._provenance(running_moment(cid, picked), cid, final_groups))
+           for cid, picked in (("c1", "local_ml"), ("c2", "unknown"))],
+          [("chat", "exp-late"), ("model", "exp-late")])
+    check("прогона нет (удалён) — unknown, имя метода не остаётся",
+          beta_export._provenance(running_moment("c1", "local_ml"), "c1")["picked_by"],
+          "unknown")
+    check("дорезка, выбранная человеком, — человек и без групп",
+          beta_export._provenance(running_moment("c1", "user"), "c1",
+                                  final_groups)["picked_by"], "user")
+
+    print()
+    print("готовый клип Twitch: признаков момента нет — свой список, не набор")
+    import twitch_clip
+    info = {"slug": "SlugNew-abc", "url": "https://clips.twitch.tv/SlugNew-abc",
+            "title": "клип", "duration": 30.0, "channel": "chan",
+            "created_at": "2026-10-01T10:00:00Z", "vod_id": "777", "vod_offset": 1530}
+    where = {"start": 1500.0, "end": 1530.0, "from_vod": True}
+    check("запись стрима: номер, подсказка Twitch и окно в записи",
+          twitch_clip.twitch_stream(info, where),
+          {"slug": "SlugNew-abc", "channel": "chan", "created_at": "2026-10-01T10:00:00Z",
+           "vod_id": "777", "vod_offset": 1530.0, "window": {"start": 1500.0, "end": 1530.0}})
+    check("клип не нашёлся в записи — окна нет, подсказка остаётся",
+          twitch_clip.twitch_stream(info, {"start": 0.0, "end": 30.0, "from_vod": False})["window"],
+          None)
+    check("кэш метаданных по чужому имени не открывается",
+          [twitch_clip.cached_stream(slug) for slug in ("../etc", "", None)], [None] * 3)
+
+    def ready_job(slug, info_, where_, stream):
+        candidate = twitch_clip.moment(info_, where_)
+        candidate["clip_source"] = {"from_vod": where_["from_vod"], "reason": "…",
+                                    "captions_cropped": False, "kept_height": 1.0, "note": ""}
+        if stream:
+            candidate["clip_source"]["stream"] = twitch_clip.twitch_stream(info_, where_)
+        record = clip_record(f"r-{slug}", candidate["candidate_id"])
+        job = SimpleNamespace(
+            id=uuid.uuid4(), user_id=U1, kind="run", platform="twitch", vod_id=slug,
+            status="done", result={"clips": [record], "candidates": [candidate]},
+            params={"platform": "twitch", "mode": "clip", "reranker": "off"}, facts={},
+            started_at=at(60), finished_at=at(61))
+        return job, record
+
+    new_job, new_record = ready_job("SlugNew-abc", info, where, stream=True)
+    # Прежний снимок: записи стрима в моменте нет, она — в кэше метаданных клипа.
+    old_info = dict(info, slug="SlugOld-xyz", vod_id="888", vod_offset=200)
+    with open(os.path.join(CACHE, "twitch_clip_SlugOld-xyz.json"), "w",
+              encoding="utf-8") as handle:
+        json.dump(old_info, handle)
+    old_job, old_record = ready_job("SlugOld-xyz", old_info,
+                                    {"start": 170.0, "end": 200.0, "from_vod": True},
+                                    stream=False)
+    lost_job, lost_record = ready_job("SlugNone-q", dict(info, slug="SlugNone-q"),
+                                      {"start": 0.0, "end": 30.0, "from_vod": False},
+                                      stream=False)
+
+    def ready_rating(job, record, grade, minute):
+        return {"user_id": U1, "job_id": job.id, "clip_key": record["uid"],
+                "candidate_id": record["candidate_id"], "grade": grade, "reasons": [],
+                "note": "", "moment": clip_feedback.snapshot(job, record),
+                "created_at": at(minute), "updated_at": at(minute)}
+
+    ready_ratings = [ready_rating(new_job, new_record, 3, 62),
+                     ready_rating(old_job, old_record, 2, 63),
+                     ready_rating(lost_job, lost_record, 2, 64)]
+    check("снимок готового клипа несёт запись стрима",
+          ready_ratings[0]["moment"]["candidate"]["clip_source"]["stream"]["vod_id"], "777")
+    mixed = ratings + ready_ratings
+    mixed_rows, mixed_report = beta_export.build(mixed, events, gone={GONE})
+    check("в обучающий набор готовые клипы не идут — строки те же",
+          brief(mixed_rows), EXPECTED)
+    check("и не потеря: свой счёт и свой список",
+          (dict(mixed_report.ready), mixed_report.lost == report.lost,
+           mixed_report.matched), ({"rating": 3}, True, report.matched))
+    check("в списке: запись стрима, окно, откуда она известна, метка",
+          [(row["slug"], row["stream_vod_id"], row["vod_offset"], row["window_start"],
+            row["window_end"], row["link_from"], row["label"], row["grade"])
+           for row in mixed_report.ready_rows],
+          [("SlugNew-abc", "777", 1530.0, 1500.0, 1530.0, "snapshot", 3, 3),
+           ("SlugNone-q", "", "", "", "", "none", 2, 2),
+           ("SlugOld-xyz", "888", 200.0, 170.0, 200.0, "cache", 2, 2)])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        beta_export.print_report(mixed_report, mixed_rows)
+    check("напечатано: отложено и у скольких известна запись",
+          ("готовых клипов отложено 3" in out.getvalue(),
+           "запись известна у 2 из 3" in out.getvalue()), (True, True))
+    ready_csv = os.path.join(work, "ready.csv")
+    beta_export.write(ready_csv, mixed_report.ready_rows, beta_export.READY_FIELDS)
+    check("список пишется своими колонками", len(read(ready_csv)), 3)
+    ready_votes, _ = beta_export.build_votes(ready_ratings, [], gone={GONE})
+    check("в голосах готовый клип есть, но без признаков",
+          sorted(row["has_features"] for row in ready_votes), [0, 0, 0])
+    featured_clip = dict(ready_ratings[0], moment=dict(
+        ready_ratings[0]["moment"], candidate={**chat("x", 1500, 1),
+                                               **ready_ratings[0]["moment"]["candidate"]}))
+    check("готовый клип с собранными признаками — уже строка набора",
+          [(row["candidate_id"], row["relevance"])
+           for row in beta_export.build([featured_clip], [], gone={GONE})[0]],
+          [("SlugNew-abc-clip", 3)])
+
+    print()
     print("счёт: что не легло в набор и почему")
     check("в Postgres: оценки, скачивания, удаления",
           dict(report.source), {"rating": 14, "download": 6, "delete": 2})
