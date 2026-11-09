@@ -84,7 +84,6 @@ import {
   activeDecorVersion, bakedDecorParts, DecorBaselineStore,
   firstUnbakedDecorPart, NO_DECOR, sameDecor,
 } from './features/clip-editor/decorModel';
-import { createEditorProvider } from './features/clip-editor/editorProvider';
 import { StageMedia } from './features/clip-editor/stageMedia';
 import { refreshExpiredMedia } from './shared/media/refreshExpiredMedia';
 import { MusicPlaybackAdapter } from './shared/media/musicPlayback';
@@ -184,7 +183,7 @@ const subtitleStates = subtitleSelectionStore;
 const CLIP_STORE = new Map();
 
 
-export function initLegacy(editorProvider = createEditorProvider()) {
+export function initLegacy(editorProvider) {
   const pageListeners = new AbortController();
   const pageSignal = pageListeners.signal;
   const editorSession = editorProvider.session;
@@ -194,8 +193,8 @@ export function initLegacy(editorProvider = createEditorProvider()) {
     clipFileLinks, clipTitle, isValidClipUrl, t, unbakedDecor, unbakedCards,
     burnSingleCard, stageCard, currentJob: () => CURRENT_JOB,
   });
-  // initLegacy поднимает результаты и окно клипа: на главной (форма запуска —
-  // React, этап 5.3 удалил старую) и во вкладке истории профиля (ClipStage).
+  // Провайдер страницы подключает результаты и окно клипа на главной и в
+  // истории профиля; форма запуска уже принадлежит React.
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
   // Панели карточки подписаны на titleStyleMetaStore: пока грузится — молчат,
@@ -3431,7 +3430,7 @@ function renderPlot(url) {
   loadAccount().then(account => clipDeletes.knowOwner(ownerTag(account)));
 
   /* Правка клипа из истории. Окно то же, что сразу после нарезки: вкладка
-     истории ставит у себя ClipStage и зовёт initLegacy — без формы запуска
+     истории ставит у себя ClipStage и подключает провайдер — без формы запуска
      (ON_FORM) остаются ровно окно и его обработчики. Сервер отдаёт
      законченный прогон тем же ответом, что и во время нарезки
      (GET /api/jobs/{id}): свежие подписанные ссылки, оформление, цветокор,

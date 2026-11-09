@@ -1,19 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createEditorProvider, type EditorProvider } from './editorProvider'
+import type { EditorIntent, EditorModule, EditorRuntime } from './editorRuntime'
 
 /* Один вход в редактор клипа для главной и истории (этап 5, порция 5.2).
-   Пока окно рисует legacy.js, хост — тонкая обёртка над initLegacy, и
-   страницы не импортируют legacy.js сами. Последний клик побеждает; после
+   Провайдер владеет редактором страницы; хост только загружает его лениво.
+   Страницы не импортируют legacy.js сами. Последний клик побеждает; после
    dispose (уход со страницы) ни загрузка модуля, ни летящий ответ не
    открывают окно и ничего не отправляют от имени ушедшей страницы (M03). */
 
-export type EditorIntent = 'edit' | 'burn' | null
-
-export interface LegacyEditor {
-  openRunForEditing(jobId: string, candidateId: string | null, intent?: EditorIntent): Promise<void> | void
-  dispose?(): void
-}
-export interface LegacyModule { initLegacy(provider?: EditorProvider): LegacyEditor }
+export type { EditorIntent } from './editorRuntime'
+export type LegacyEditor = EditorRuntime
+export type LegacyModule = EditorModule
 
 export interface EditorHost {
   /** Поднять редактор страницы. false — страница уже ушла или модуль не загрузился. */
@@ -25,30 +22,29 @@ export interface EditorHost {
   readonly commands: EditorProvider['commands']
 }
 
-const loadLegacy = () => import('../../legacy') as Promise<LegacyModule>
+const loadLegacy = () => import('../../legacy') as Promise<EditorModule>
 
 export function createEditorHost(
-  load: () => Promise<LegacyModule> = loadLegacy,
+  load: () => Promise<EditorModule> = loadLegacy,
   provider: EditorProvider = createEditorProvider(),
 ): EditorHost {
   // Owned by the React page host, not by the dialog or the legacy module.
-  let editor: LegacyEditor | null = null
-  let starting: Promise<LegacyEditor | null> | null = null
+  let starting: Promise<boolean> | null = null
   let disposed = false
   let ticket = 0
 
-  function start(): Promise<LegacyEditor | null> {
-    if (disposed) return Promise.resolve(null)
+  function start(): Promise<boolean> {
+    if (disposed) return Promise.resolve(false)
     if (!starting) {
       starting = load().then(module => {
-        if (disposed) return null
-        editor = module.initLegacy(provider)
-        return editor
+        if (disposed) return false
+        provider.mount(module)
+        return true
       }, error => {
         // Следующая попытка грузит модуль заново.
         starting = null
         console.warn('Legacy init:', error)
-        return null
+        return false
       })
     }
     return starting
@@ -58,20 +54,19 @@ export function createEditorHost(
     results: provider.results,
     session: provider.session,
     commands: provider.commands,
-    start: async () => (await start()) !== null,
+    start,
     async open(jobId, candidateId, intent = null) {
       const mine = ++ticket
       // Редактор уже поднят — открыть сразу, в том же такте, что клик.
-      if (editor && !disposed) return void await editor.openRunForEditing(jobId, candidateId, intent)
+      if (provider.ready && !disposed) return void await provider.open(jobId, candidateId, intent)
       const current = await start()
       if (!current || disposed || mine !== ticket) return
-      await current.openRunForEditing(jobId, candidateId, intent)
+      await provider.open(jobId, candidateId, intent)
     },
     dispose() {
       disposed = true
       ticket += 1
-      editor?.dispose?.()
-      editor = null
+      provider.dispose()
     },
   }
 }
