@@ -184,21 +184,9 @@ const subtitleStates = subtitleSelectionStore;
 const CLIP_STORE = new Map();
 
 
-let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
-let downloadClickHandler = null; // «Скачать»: один на документ, сколько бы раз ни звали initLegacy
-let clipInputHandlers = null;
-let devModeHandler = null;    // слушатель peakclip:devmode из шапки, см. setDevMode
-let stagedAccountHandler = null; // смена человека — заново спросить про graded v3, см. loadStagedModel
-/* Слежение за прогоном переживает пересоздание initLegacy (план 2026-10-07).
-   Почти весь этот файл — тело initLegacy, и каждый вызов (возврат на главную
-   через SPA-переход, вкладка истории) заводит свои переменные. Интервал
-   опроса прошлого вызова при этом продолжал бы тикать в старом замыкании —
-   здесь лежит, как его остановить. */
-let runWatchStop = null;
-let runAccountHandler = null; // смена человека в шапке, см. конец initLegacy
-let deleteAccountHandler = null; // смена человека снимает его отложенные удаления, см. setDeleteOwner
-
 export function initLegacy(editorProvider = createEditorProvider()) {
+  const pageListeners = new AbortController();
+  const pageSignal = pageListeners.signal;
   const editorSession = editorProvider.session;
   const clipCardShellHost = createClipCardShellHost(editorSession);
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
@@ -208,7 +196,6 @@ export function initLegacy(editorProvider = createEditorProvider()) {
   });
   // initLegacy поднимает результаты и окно клипа: на главной (форма запуска —
   // React, этап 5.3 удалил старую) и во вкладке истории профиля (ClipStage).
-  if (runWatchStop) { runWatchStop(); runWatchStop = null; }
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
   // Панели карточки подписаны на titleStyleMetaStore: пока грузится — молчат,
@@ -319,15 +306,6 @@ function showBanner(text) {
 
 
 
-// initLegacy запускается при каждом заходе на главную, а window живёт дольше:
-// старый слушатель снимаем, а на других страницах (формы нет) новый молчит.
-if (devModeHandler) window.removeEventListener('peakclip:devmode', devModeHandler);
-devModeHandler = null;
-if (devModeHandler) window.addEventListener('peakclip:devmode', devModeHandler);
-// Вошёл другой человек — к graded v3 его могут и не пускать (или наоборот).
-if (stagedAccountHandler) window.removeEventListener('peakclip:account', stagedAccountHandler);
-stagedAccountHandler = null;
-if (stagedAccountHandler) window.addEventListener('peakclip:account', stagedAccountHandler);
 
 
 
@@ -369,8 +347,8 @@ if (stagedAccountHandler) window.addEventListener('peakclip:account', stagedAcco
   }
   function onTick() { if (!queued) { queued = true; requestAnimationFrame(check); } }
 
-  window.addEventListener('scroll', onTick, { passive: true });
-  window.addEventListener('resize', onTick);
+  window.addEventListener('scroll', onTick, { passive: true, signal: pageSignal });
+  window.addEventListener('resize', onTick, { signal: pageSignal });
   check();
 })();
 
@@ -598,9 +576,7 @@ function handleRevealTab(e) {
 
 
 
-const _origUpdateDynamicI18n = window.updateDynamicI18n;
-window.updateDynamicI18n = function() {
-  if (typeof _origUpdateDynamicI18n === 'function') _origUpdateDynamicI18n();
+window.addEventListener('peakclip:lang', () => {
   // Та же причина, что и выше: списка моментов и окна клипа нет на других
   // страницах, а смену языка они получают вместе со всеми.
   if (!document.getElementById('clipsList')) return;
@@ -609,7 +585,7 @@ window.updateDynamicI18n = function() {
   // Счётчик сцены собран из словаря («2 из 10»), а не из разметки: обход по
   // data-i18n до него не доходит.
   syncStage();
-};
+}, { signal: pageSignal });
 
 
 /* ---------------- Готовые клипы ----------------
@@ -3383,14 +3359,9 @@ function burnSingleCard(card, tr) {
   return titleBurn.burn(card, tr);
 }
 
-// initLegacy запускается при каждом заходе на главную, а document живёт
-// дольше: без снятия старых обработчиков «детали» переключались бы дважды
-// (то есть не открывались), а оценка уходила бы на сервер повторно.
-if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleRevealTab, handleTileClick,
-                     handleClipManageClick,
-                     handleCtaSync];
-clipClickHandlers.forEach(h => document.addEventListener('click', h));
+for (const handler of [handleRevealTab, handleTileClick, handleClipManageClick, handleCtaSync]) {
+  document.addEventListener('click', handler, { signal: pageSignal });
+}
 
 // React owns the dialog controls and native close event. The card and media
 // operations stay here until the editor controller is migrated.
@@ -3413,9 +3384,7 @@ peakChartStore.setPort({
   },
 });
 
-if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
-clipInputHandlers = [handleCtaSync];
-clipInputHandlers.forEach(h => document.addEventListener('input', h));
+document.addEventListener('input', handleCtaSync, { signal: pageSignal });
 
 function renderPlot(url) {
   if (!url) return;
@@ -3457,13 +3426,8 @@ function renderPlot(url) {
      главной, а опрос продолжал стучаться за ним. Теперь экран сбрасывается,
      а у вошедшего ищется его собственный идущий прогон. Тот же человек после
      истёкшей сессии — не смена: опрос просто продолжается. */
-  if (runAccountHandler) window.removeEventListener('peakclip:account', runAccountHandler);
-  runAccountHandler = null;
-  if (runAccountHandler) window.addEventListener('peakclip:account', runAccountHandler);
-
-  if (deleteAccountHandler) window.removeEventListener('peakclip:account', deleteAccountHandler);
-  deleteAccountHandler = event => setDeleteOwner(ownerTag(event && event.detail ? event.detail.account : null));
-  window.addEventListener('peakclip:account', deleteAccountHandler);
+  const deleteAccountHandler = event => setDeleteOwner(ownerTag(event && event.detail ? event.detail.account : null));
+  window.addEventListener('peakclip:account', deleteAccountHandler, { signal: pageSignal });
   loadAccount().then(account => clipDeletes.knowOwner(ownerTag(account)));
 
   /* Правка клипа из истории. Окно то же, что сразу после нарезки: вкладка
@@ -3524,28 +3488,13 @@ function renderPlot(url) {
     },
   });
 
-  if (typeof window !== 'undefined') {
-    window.applyBurnResult = applyBurnResult;
-    window.applyFramingResult = applyFramingResult;
-    window.recoverClipUrl = recoverClipUrl;
-    window.isValidClipUrl = isValidClipUrl;
-    window.isNonEmptyString = isNonEmptyString;
-    window.CLIP_STORE = CLIP_STORE;
-    window.storeClipData = storeClipData;
-    window.switchCardVersion = switchCardVersion;
-    window.burnSingleCard = burnSingleCard;
-  }
-
   const stopResults = editorProvider.resultChannel.bind({
     reset: resetResultsView,
     snapshot: resultSnapshot,
     settle: resultSettle,
   });
 
-  // initLegacy runs on every visit to the home page and history. Replace the
-  // previous handler so one click never starts several downloads.
-  if (downloadClickHandler) document.removeEventListener('click', downloadClickHandler);
-  downloadClickHandler = (event) => {
+  const downloadClickHandler = (event) => {
     const btn = event.target.closest('.clip__download, a[download]');
     if (!btn || !btn.href) return;
     if (btn.href.startsWith('blob:') || btn.href.startsWith('data:')) return;
@@ -3554,16 +3503,18 @@ function renderPlot(url) {
     event.stopPropagation();
     exportActions.startDownload(btn);
   };
-  document.addEventListener('click', downloadClickHandler);
+  document.addEventListener('click', downloadClickHandler, { signal: pageSignal });
+  // Media errors do not bubble, so this page listens during capture only.
+  document.addEventListener('error', refreshExpiredMedia, { capture: true, signal: pageSignal });
 
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
   // Страница ушла (editorHost.dispose): летящее открытие больше не её — ни
   // окна на чужой странице, ни вшивания с «Вшить и скачать» (M03, порция 5.2).
-  // Слушатели и регистрации пока снимает следующий initLegacy (порция 5.7).
   return { openRunForEditing: historyOpen.open, dispose: () => {
     historyOpen.dispose();
     stopResults();
     stopStageCommands();
+    pageListeners.abort();
     clipCardShellHost.disposeOwned();
   } };
 }
@@ -3575,6 +3526,4 @@ function renderPlot(url) {
    хранилище отвечает отказом. Плеер в этот момент получает событие error;
    тогда просим у сервера свежую ссылку на этот же файл и продолжаем с того же
    места. После временного отказа API или новой ссылки повтор разрешён (P b414d15). */
-// Ошибки медиа не всплывают, поэтому слушаем на погружении.
-document.addEventListener('error', refreshExpiredMedia, true);
 

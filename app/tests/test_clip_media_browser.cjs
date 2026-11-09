@@ -29,24 +29,33 @@ test('player keeps its video and updates source, links and baked grade after bur
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'media-job' } },
       'GET /api/jobs/media-job': { status: 200, body: finishedRun() },
-    });
-    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO }));
-    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
-    await page.waitForFunction(() => document.querySelector('#clipsList .clip .clip__player'), null, { timeout: 15_000 });
-    const key = await page.locator('#clipsList .clip').first().getAttribute('data-clip-key');
-    await page.locator(`#clipDeck .cliptile[data-clip-key="${key}"]`).click();
-    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
-    await page.evaluate(key => {
-      const card = document.querySelector(`#clipsList .clip[data-clip-key="${key}"]`);
-      const player = card.querySelector('.clip__player');
-      player.dataset.mediaIdentity = 'same';
-      window.applyBurnResult(card, {
+      'POST /api/clips/rerender-title': { status: 200, body: {
         url: '/files/media-job/reburned-wide.mp4',
         vertical_url: '/files/media-job/reburned-vertical.mp4',
         files: { vertical: 'media-file-v2' },
         color_grade: { brightness: 0.3, contrast: 1, saturation: 1, gamma: 1 },
-      }, 'После прожига', {});
+      } },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO }));
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip .clip__player'), null, { timeout: 15_000 })
+      .catch(async error => { throw new Error(`Player did not mount: ${JSON.stringify({
+        requests: state.seen.map(item => `${item.method} ${item.path}`), errors: state.errors,
+        unexpected: state.unexpected, status: await page.locator('#status-section').textContent(),
+      })}`, { cause: error }); });
+    const key = await page.locator('#clipsList .clip').first().getAttribute('data-clip-key');
+    await page.locator(`#clipDeck .cliptile[data-clip-key="${key}"]`).click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    assert.deepEqual(await page.evaluate(() => ['applyBurnResult', 'applyFramingResult', 'recoverClipUrl',
+      'isValidClipUrl', 'isNonEmptyString', 'CLIP_STORE', 'storeClipData', 'switchCardVersion',
+      'burnSingleCard', 'updateDynamicI18n'].filter(name => Object.hasOwn(window, name))), []);
+    await page.evaluate(key => {
+      const card = document.querySelector(`#clipsList .clip[data-clip-key="${key}"]`);
+      const player = card.querySelector('.clip__player');
+      player.dataset.mediaIdentity = 'same';
     }, key);
+    await page.locator('#clipStage .clip:not([hidden]) .clip__title-input').fill('После прожига');
+    await page.locator('#clipStage .clip:not([hidden]) .clip__title-input').press('Control+Enter');
     await page.waitForFunction(key => {
       const card = document.querySelector(`#clipsList .clip[data-clip-key="${key}"]`);
       return card?.querySelector('.clip__player')?.dataset.bakedGrade?.includes('0.3')

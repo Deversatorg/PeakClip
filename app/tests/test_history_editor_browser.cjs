@@ -144,6 +144,17 @@ browserTest('the same clip opens from history with its server file after leaving
     footageCanvasStore.set(key, true);
   });
   await page.locator('a[href="/history"]').click();
+  await page.locator('.prof__cliptoggle').first().waitFor();
+  await page.evaluate(() => {
+    const retired = document.createElement('video');
+    retired.dataset.fileId = 'retired-media';
+    document.body.append(retired);
+    retired.dispatchEvent(new Event('error'));
+    retired.remove();
+  });
+  await page.waitForTimeout(150);
+  assert.equal(state.seen.filter(request => request.path === '/api/clips/retired-media/url').length, 0,
+    'the editor on the page we left must release its media error listener');
   await page.locator('.prof__cliptoggle').first().click();
   await page.locator('.clipline').getByRole('button', { name: 'Редактировать' }).click();
   const card = page.locator('#clipStage .clip:not([hidden])');
@@ -179,6 +190,10 @@ browserTest('one history click selects its clip; reopening the run retains color
   await page.locator('#clipStage .clip:not([hidden]) .clip__title-input').waitFor();
   assert.equal(await page.locator('#clipStage .clip:not([hidden]) .clip__title-input').inputValue(), 'Second moment');
   assert.equal(await page.locator('#clipStageCount').textContent(), '2 из 2');
+  await page.evaluate(() => window.setLanguage('en'));
+  await page.waitForFunction(() => document.querySelector('#clipStageCount')?.textContent === '2 of 2');
+  await page.evaluate(() => window.setLanguage('ru'));
+  await page.waitForFunction(() => document.querySelector('#clipStageCount')?.textContent === '2 из 2');
   await page.locator('#clipStage .clip:not([hidden]) .clip__tab[data-tab="color"]').click();
   await brightness.fill('0.2');
   await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) [data-grade="brightness"]')?.value === '0.2');

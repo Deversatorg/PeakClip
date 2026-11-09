@@ -6183,8 +6183,6 @@ function setLanguage(lang) {
     if (val !== undefined) el.setAttribute('content', val);
   });
   
-  // Custom logic for dynamic JS text replacements
-  if (window.updateDynamicI18n) window.updateDynamicI18n();
   document.querySelectorAll('.subprev__line').forEach(el => delete el.dataset.chunk);
 
   // Обход выше правит только то, что уже есть в документе. Окно входа и профиль

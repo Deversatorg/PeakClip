@@ -1907,24 +1907,32 @@ test('history editor replaces a touched card when another job reuses its clip ke
     second.run_id = 'history-run-b';
     second.clips[0].url = '/files/history-job-b/second.mp4';
     second.clips[0].title = 'Second job title';
+    const historyRun = (runId, title) => ({ runId, title, sourceUrl: 'https://twitch.tv/videos/1',
+      platform: 'twitch', status: 'done', startedAt: '2026-10-12T10:00:00Z', vodDurationSec: 600,
+      elapsedSec: 20, reranker: 'off', expiresAt: null, pinned: false, pinnedAt: null,
+      clips: [{ key: `clip-${runId}`, favorite: false, candidateId: 'c1', atSec: 10, durationSec: 15,
+        title, vertical: 'off', subtitleStyle: '', resolution: '720p', burnSubs: false, bare: false,
+        thumb: null, url: `/files/${runId}/a.mp4`, mainUrl: `/files/${runId}/a.mp4`,
+        downloadUrl: `/files/${runId}/a.mp4`, clipIds: {} }] });
     const state = await mockHome(page, site.base, {
-      'GET /api/runs': { status: 200, body: { runs: [], total: 0 } },
+      'GET /api/runs': { status: 200, body: { runs: [historyRun('history-job-a', 'First history job'),
+        historyRun('history-job-b', 'Second history job')], total: 2, active: null } },
       'GET /api/account/storage': { status: 200, body: { outputBytes: 0, cacheBytes: 0, freeBytes: 0 } },
+      'GET /api/auth/legal': { status: 200, body: { published: false } },
       'GET /api/jobs/history-job-a': { status: 200, body: first },
       'GET /api/jobs/history-job-b': { status: 200, body: second },
     });
-    await page.goto(`${site.base}/profile?tab=history`, { waitUntil: 'domcontentloaded' });
-    await page.locator('#clipsList').waitFor({ state: 'attached' });
-    await page.evaluate(async () => {
-      const { initLegacy } = await import('/src/legacy.js');
-      window.__historyEditor = initLegacy();
-      await window.__historyEditor.openRunForEditing('history-job-a', 'c1');
-    });
+    await page.goto(`${site.base}/profile`, { waitUntil: 'domcontentloaded' });
+    await page.locator('.prof__cliptoggle').first().waitFor({ timeout: 10_000 });
+    for (const toggle of await page.locator('.prof__cliptoggle').all()) await toggle.click();
+    await page.locator('.clipline').filter({ hasText: 'First history job' })
+      .getByRole('button', { name: 'Редактировать' }).click();
     const card = page.locator('#clipsList .clip[data-server-key="uid-c1"]');
     await card.locator('.clip__title-input').fill('Edited first job');
     assert.equal(await card.getAttribute('data-touched'), '1');
     await page.locator('#clipStageClose').click();
-    await page.evaluate(() => window.__historyEditor.openRunForEditing('history-job-b', 'c1'));
+    await page.locator('.clipline').filter({ hasText: 'Second history job' })
+      .getByRole('button', { name: 'Редактировать' }).click();
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-url'), second.clips[0].url);
     assert.equal(await card.locator('.clip__title-input').inputValue(), second.clips[0].title);
     assert.ok((await card.locator('.clip__player').getAttribute('src')).includes('second.mp4'));

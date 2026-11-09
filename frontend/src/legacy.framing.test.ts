@@ -523,7 +523,7 @@ it('обёртки: storeClipData берёт прогон страницы, reco
   expect(sb.recoverClipUrl(cardVerticalOnly)).toBeNull()
 })
 
-it('мосты window.* на месте, а проверки ссылок legacy.js берёт из модуля', () => {
+it('тестовые мосты window.* удалены, а проверки ссылок legacy.js берёт из модуля', () => {
   for (const name of [
     'applyBurnResult',
     'applyFramingResult',
@@ -533,7 +533,7 @@ it('мосты window.* на месте, а проверки ссылок legacy
     'CLIP_STORE',
     'storeClipData',
   ]) {
-    expect(legacySource.includes(`window.${name} = ${name};`), `window.${name}`).toBe(true)
+    expect(legacySource.includes(`window.${name} = ${name};`), `window.${name}`).toBe(false)
   }
   // Копии проверок ссылок в legacy.js не осталось: он импортирует их из shared/api.
   expect(legacySource).not.toMatch(/function (isNonEmptyString|isValidClipUrl)\(/)
