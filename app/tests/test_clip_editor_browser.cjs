@@ -1933,6 +1933,8 @@ test('history editor replaces a touched card when another job reuses its clip ke
     await page.locator('#clipStageClose').click();
     await page.locator('.clipline').filter({ hasText: 'Second history job' })
       .getByRole('button', { name: 'Редактировать' }).click();
+    await page.waitForFunction(url => document.querySelector('#clipsList .clip[data-server-key="uid-c1"] .clip__title-input')
+      ?.dataset.url === url, second.clips[0].url, { timeout: 15_000 });
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-url'), second.clips[0].url);
     assert.equal(await card.locator('.clip__title-input').inputValue(), second.clips[0].title);
     assert.ok((await card.locator('.clip__player').getAttribute('src')).includes('second.mp4'));
