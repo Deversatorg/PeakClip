@@ -73,7 +73,7 @@ interface FramingState {
 interface Scope {
   syncRestore: unknown
   CLIP_STORE: Map<string, { url: string }>
-  CURRENT_RUN_ID?: string | null
+  runResults: { runId: string | null }
   framingState(key: string): FramingState
   twinCards(card: Card): Card[]
   recoverClipUrl(card: Card): string | null
@@ -97,6 +97,8 @@ function createSandbox(): Scope {
     {
       console,
       CLIP_STORE: new Map(),
+      // Прогон страницы с 6.1б — у runResults; обёрткам нужен только его id.
+      runResults: { runId: null },
       // Export panel state is empty here; these tests exercise clip URLs and titles.
       exportUiStore: new ExportUiStore(),
       // «Вернуть исходное видео» с 5.6.3 — restoreStore (RestoreButton); ссылкам клипа не нужна.
@@ -494,7 +496,7 @@ it('обёртки: storeClipData берёт прогон страницы, reco
   const clip = { candidate_id: 'cand_9', clip: 'clip_9.mp4', url: '/files/p/clip_9.mp4' }
 
   // Прогон страницы ещё не открыт: записи общие
-  sb.CURRENT_RUN_ID = null
+  sb.runResults.runId = null
   sb.storeClipData(clip, 0)
   expect(sb.CLIP_STORE.get('cand:cand_9')?.url).toBe('/files/p/clip_9.mp4')
   const cardNoRun = createCard('cand_9', 'undefined', '', 'Без прогона', '')
@@ -503,7 +505,7 @@ it('обёртки: storeClipData берёт прогон страницы, reco
   expect(cardNoRun.field.dataset.url, 'найденная ссылка записана в карточку').toBe('/files/p/clip_9.mp4')
 
   // Открыт прогон: запись идёт в него, карточка без своего прогона ищет в нём же
-  sb.CURRENT_RUN_ID = 'run_P'
+  sb.runResults.runId = 'run_P'
   sb.storeClipData({ ...clip, url: '/files/run_P/clip_9.mp4' }, 0)
   expect([...sb.CLIP_STORE.keys()].filter((key) => key.startsWith('run:run_P:cand:'))).toEqual(['run:run_P:cand:cand_9'])
   const cardPage = createCard('cand_9', 'undefined', '', 'Прогон страницы', '')

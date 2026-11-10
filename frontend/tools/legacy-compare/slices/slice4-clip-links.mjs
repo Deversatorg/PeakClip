@@ -269,12 +269,16 @@ function buildCard(spec, log) {
 }
 
 /**
- * Прогон страницы: CURRENT_RUN_ID бывает не определён вовсе.
+ * Прогон страницы: на старой стороне CURRENT_RUN_ID бывает не определён вовсе.
+ * С 6.1б прогон страницы — runResults.runId: он есть всегда, «не определён» —
+ * это undefined в нём.
  * @param {Record<string, any>} sb
  * @param {{ hasRun: boolean, currentRun: unknown }} spec
+ * @param {'old' | 'new'} side
  */
-function setRun(sb, spec) {
-  if (spec.hasRun) sb.CURRENT_RUN_ID = spec.currentRun
+function setRun(sb, spec, side) {
+  if (side === 'new') sb.runResults = { runId: spec.hasRun ? spec.currentRun : undefined }
+  else if (spec.hasRun) sb.CURRENT_RUN_ID = spec.currentRun
   else delete sb.CURRENT_RUN_ID
 }
 
@@ -309,7 +313,7 @@ export default {
       sb.CLIP_STORE = store
       sb.mediaUrl = (/** @type {unknown} */ u) => { log.push(`mediaUrl ${show(u)}`); return `M(${String(u)})` }
       delete sb.twinCards
-      setRun(sb, spec)
+      setRun(sb, spec, env.side)
       const c = spec.c && typeof spec.c === 'object' ? logged(spec.c, 'c', log) : spec.c
       return { args: [c, spec.i, spec.runId], input: spec, watch: null, after: () => ({ store, clip: spec.c }) }
     },
@@ -324,7 +328,7 @@ export default {
       sb.mediaUrl = null
       if (spec.hasTwinCards) sb.twinCards = () => { log.push('twinCards'); return built.twins }
       else delete sb.twinCards
-      setRun(sb, spec)
+      setRun(sb, spec, env.side)
       return { args: [built.card], input: spec, watch: null, after: () => ({ card: built.snap(), store }) }
     },
   },
@@ -371,7 +375,7 @@ export default {
     {
       id: 'legacy-store-no-page-run',
       file: 'legacy.js',
-      from: "storeClipDataOf(CLIP_STORE, c, i, runId, typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '', mediaUrl);",
+      from: "storeClipDataOf(CLIP_STORE, c, i, runId, runResults.runId || '', mediaUrl);",
       to: "storeClipDataOf(CLIP_STORE, c, i, runId, '', mediaUrl);",
     },
   ],

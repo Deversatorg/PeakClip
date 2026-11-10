@@ -92,7 +92,7 @@ import {
   MUSIC_DEFAULTS, musicPicks, restoreMusicPick as restoreStoredMusicPick,
   setMusicPick, persistMusicPick,
 } from './features/clip-editor/musicPickStore';
-import { isTerminalJob } from './features/run/jobStatus';
+import { createRunResults } from './features/run/runResults';
 import { ownerTag } from './shared/storage/runMark';
 import { healthStore } from './features/run/healthStore';
 // Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
@@ -189,6 +189,21 @@ export function initLegacy(editorProvider) {
   // Задание и последний список клипов с сервера — у провайдера страницы
   // (features/run/editorRunSnapshot): закрытие окна их не стирает.
   const runSnapshot = editorProvider.runSnapshot;
+  // Что следует из ответов прогона для окна — features/run/runResults (6.1б);
+  // здесь — карточки, хранилища по ключу карточки и сообщения страницы.
+  const runResults = createRunResults({
+    snapshot: runSnapshot,
+    resetView: platform => resetResultsView(platform),
+    clearJob: () => discardRunCards(),
+    peaks: peakChartStore,
+    renderClips: (clips, partial) => renderClips(clips, partial),
+    settleRun: data => settleRun(data),
+    plot: url => renderPlot(url),
+    banner: kind => showBanner(tk(kind === 'partial' ? 'msg_partial' : 'msg_no_subs')),
+    noMoments: () => {
+      if ($('clipsList')) $('clipsList').innerHTML = '<p class="muted">' + tk('msg_no_moments') + '</p>';
+    },
+  });
   const clipCardShellHost = createClipCardShellHost(editorSession);
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
   const exportActions = createExportActions({
@@ -212,11 +227,7 @@ export function initLegacy(editorProvider) {
       document.querySelectorAll('#clipsList .clip').forEach(applyColorPreview);
     }
   });
-let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
 let LOG_AT = 0;
-let CURRENT_RUN_ID = null;
-let LAST_VERTICAL = 'off'; // и какой формат — блок результатов сверяет с тем, что вышло
-let RENDERED_CLIPS = 0;   // сколько клипов уже показано: список перерисовывается
 
 /* Сцена — окно с одной карточкой. Порядок ключей повторяет порядок дека, и
    листание ‹ › работает по нему, а не по DOM: карточки лежат в #clipsList все
@@ -435,13 +446,9 @@ function discardJobCards() {
 
 /* Экран прогона в исходное состояние: новый запуск и возвращение к идущему
    прогону начинают с одного и того же чистого листа. Параметры — то, что
-   страница ждёт от результата (вшитые субтитры, формат) и чем подписывает
-   график (площадка). */
-function resetResultsView({ platform, burnSubs, vertical } = {}) {
-  LAST_BURN = !!burnSubs;
-  LAST_VERTICAL = vertical || 'off';
-  runSnapshot.setJob(null);
-  CURRENT_RUN_ID = null;
+   страница ждёт от результата (вшитые субтитры, формат), помнит
+   runResults.reset; здесь — окно, карточки и график (подписан площадкой). */
+function resetResultsView(platform) {
   // График пиков рисует React (порция 5.4б): новый прогон — пустой график.
   peakChartStore.reset(platform || '');
   // Новый прогон — новые клипы: окно предыдущего закрывается до того, как из
@@ -466,11 +473,9 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   framingStore.clear();
   subtitleStates.clear();
   bakedDecor.clear();
-  RENDERED_CLIPS = 0;
   // Набор нового прогона пополняется до самого конца: удалять из него можно
   // только потом. Отложенные удаления прошлого прогона доходят сами — у
   // каждого свой прогон в ключе.
-  runSnapshot.setClips([], runSnapshot.partial);
   RUN_SETTLED = false;
   RUN_COMPARISON = false;
   RUN_SEQUENTIAL = false;
@@ -665,7 +670,7 @@ function twinCards(card) {
 
 // Обёртка над features/clips/clipStore: прогон страницы берётся здесь.
 function storeClipData(c, i, runId = '') {
-  storeClipDataOf(CLIP_STORE, c, i, runId, typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '', mediaUrl);
+  storeClipDataOf(CLIP_STORE, c, i, runId, runResults.runId || '', mediaUrl);
 }
 
 /* Название клипа — то, что уйдёт в файл. Держит его clipTitleStore по ключу
@@ -755,7 +760,7 @@ function recoverClipUrl(card) {
   }
 
   // 3. Сохранённые данные прогона в CLIP_STORE, строго по (run_id, clip_id / candidate_id)
-  const currentRun = typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '';
+  const currentRun = runResults.runId || '';
   const runId = (card.dataset && card.dataset.runId) || (input && input.dataset && input.dataset.runId) || currentRun || '';
   const candId = (card.dataset && card.dataset.candidate) || (input && input.dataset && input.dataset.candidateId) || null;
   const clipKey = (card.dataset && card.dataset.clipKey) || (input && input.dataset && input.dataset.clipId) || null;
@@ -791,7 +796,7 @@ function prepareClipEditorState(c, domKey, tr) {
   const styleId = c.title_profile || c.subtitle_style || 'tiktok_classic';
   titleStyleState(domKey, styleId, c.title_style);
   colorGradeState(domKey, parseColorGrade(c.color_grade));
-  const runId = c.run_id || CURRENT_RUN_ID || '';
+  const runId = c.run_id || runResults.runId || '';
   // Без каталога выбранный раньше трек не поднимается: иначе он попал бы в
   // decorParts, и «Скачать» вечно просило бы перепрожечь (ошибка P).
   if (MUSIC_TRENDS_ENABLED) restoreMusicPick(domKey, runId, c.candidate_id);
@@ -825,7 +830,7 @@ const panelActions = {
 function clipCardModel(c, i, tr, domKey, opts = {}, wantVertical = false) {
   const model = clipCardModelOf(c, i, domKey, {
     say: sayIn(tr),
-    runId: CURRENT_RUN_ID || '',
+    runId: runResults.runId || '',
     music: MUSIC_TRENDS_ENABLED,
     ratings: clipRatings,
     onTabSelect: selectClipTab,
@@ -2064,10 +2069,10 @@ function renderClips(clips, partial) {
   // в стопке окна. Всё, что про дек и итог, делается, только если они есть.
   if ($('clips-section')) show('clips-section');
   const tr = currentTr();
-  const wantVertical = LAST_VERTICAL && LAST_VERTICAL !== 'off';
+  const wantVertical = runResults.wantVertical;
 
   // Сохраняем исходные данные клипов для восстановления повреждённых карточек
-  const curRun = CURRENT_RUN_ID || '';
+  const curRun = runResults.runId || '';
   (clips || []).forEach((c, i) => storeClipData(c, i, curRun));
 
   // Пока нарезка идёт, итог не показывается: он подводит черту («столько-то
@@ -2452,54 +2457,18 @@ function settleRun(data) {
   if (manageAllowed() && extensionBusy()) watchExtension();
 }
 
-/* The React run page owns progress, logs, quota and polling. This adapter only
-   mirrors job context into the legacy clip/editor islands and renders clips. */
-function resultSnapshot(jobId, data) {
-  if (!jobId || !data) return;
-  if (runSnapshot.jobId && runSnapshot.jobId !== jobId) {
-    discardJobCards();
-    titleStyles.clear(); titleOverlayViewStore.clearAll();
-    versionStore.clearAll(); exportUiStore.clearAll();
-    clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
-    exportUiStore.setBatchBusy(exportActions.isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
-    musicPicks.clear(); musicLaneStore.clear();
-    footageSelectionStore.clearAll();
-    framingStore.clear();
-    subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
-    RENDERED_CLIPS = 0;
-  }
-  runSnapshot.setJob(jobId);
-  if (data.run_id) CURRENT_RUN_ID = data.run_id;
-  const progress = data.progress || {};
-  if (progress.vod && progress.vod.duration) peakChartStore.setVodDuration(progress.vod.duration);
-  if (progress.signal) peakChartStore.setSignal(progress.signal);
-  if (progress.moments) peakChartStore.setMoments(progress.moments);
-  if (!Array.isArray(data.clips)) return;
-  const terminal = isTerminalJob(data.status);
-  if (!terminal && data.clips.length && data.clips.length !== RENDERED_CLIPS) {
-    RENDERED_CLIPS = data.clips.length;
-    renderClips(data.clips, true);
-  }
-}
-
-function resultSettle(jobId, data) {
-  if (!jobId || !data) return;
-  resultSnapshot(jobId, data);
-  runSnapshot.setJob(jobId);
-  if (data.run_id) CURRENT_RUN_ID = data.run_id;
-  settleRun(data);
-  if (data.status === 'done') {
-    renderPlot(data.plot_url);
-    if (data.run_status === 'partial') showBanner(tk('msg_partial'));
-    else if (LAST_BURN && Array.isArray(data.clips) && data.clips.length &&
-      data.clips.every(c => !c.subtitle_lines)) showBanner(tk('msg_no_subs'));
-  }
-  if (Array.isArray(data.clips)) {
-    RENDERED_CLIPS = data.clips.length;
-    renderClips(data.clips, false);
-    if (data.status === 'done' && !data.clips.length && $('clipsList'))
-      $('clipsList').innerHTML = '<p class="muted">' + tk('msg_no_moments') + '</p>';
-  }
+/* Пришёл другой прогон: карточки и состояние ручек прошлого держались бы за
+   его ключи и копились бы от раза к разу (runResults.clearJob). */
+function discardRunCards() {
+  discardJobCards();
+  titleStyles.clear(); titleOverlayViewStore.clearAll();
+  versionStore.clearAll(); exportUiStore.clearAll();
+  clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
+  exportUiStore.setBatchBusy(exportActions.isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
+  musicPicks.clear(); musicLaneStore.clear();
+  footageSelectionStore.clearAll();
+  framingStore.clear();
+  subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
 }
 
 /* Всплывающие сообщения внизу экрана. Контейнер один на страницу и
@@ -2913,7 +2882,7 @@ function handleClipManageClick(e) {
    пересборку, и оба топа одного момента помечаются вместе. */
 function clipRatingsOfPage() {
   return createClipRatings({
-    runId: () => CURRENT_RUN_ID || '',
+    runId: () => runResults.runId || '',
     save: saveRating,
     touched: (candidate, version) => {
       document.querySelectorAll('.clip__rating').forEach(box => {
@@ -3352,29 +3321,10 @@ function renderPlot(url) {
     empty: () => showBanner(tk('err_edit_empty',
       'В этом прогоне не осталось клипов: похоже, срок хранения вышел.')),
     apply: (jobId, candidateId, intent, data) => {
-      const clips = data.clips || [];
-      // Другой прогон — другие карточки: состояние ручек прошлого открытого
-      // прогона держалось бы за его ключи и копилось бы от раза к разу.
-      if (runSnapshot.jobId !== jobId) {
-        discardJobCards();
-        titleStyles.clear(); titleOverlayViewStore.clearAll();
-        versionStore.clearAll(); exportUiStore.clearAll();
-        clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
-        exportUiStore.setBatchBusy(exportActions.isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
-        musicPicks.clear(); musicLaneStore.clear();
-        footageSelectionStore.clearAll();
-        framingStore.clear();
-        subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
-      }
-      runSnapshot.setJob(jobId);
-      CURRENT_RUN_ID = data.run_id || null;
       // История показывает только законченные прогоны. Колоды здесь нет, и
-      // удаление в этом окне выключено (manageAllowed), но состояние — честное.
-      settleRun(data);
-      // Какой формат заказывали, ответ не говорит; «9:16 не вышло» имеет смысл,
-      // только если вертикаль у прогона вообще есть.
-      LAST_VERTICAL = clips.some(c => c.vertical_url || isNativeVertical(c)) ? 'auto' : 'off';
-      RENDERED_CLIPS = clips.length;
+      // удаление в этом окне выключено (manageAllowed), но состояние — честное:
+      // другой прогон сбрасывает карточки прошлого, правила набора — по ответу.
+      const clips = runResults.openFinished(jobId, data);
       renderClips(clips);
       // Ключ карточки — хэш того же candidate_id (clipDomKey), а в режиме двух
       // топов перед ним стоит источник: берём первую карточку этого момента.
@@ -3392,9 +3342,9 @@ function renderPlot(url) {
   });
 
   const stopResults = editorProvider.resultChannel.bind({
-    reset: resetResultsView,
-    snapshot: resultSnapshot,
-    settle: resultSettle,
+    reset: expect => runResults.reset(expect),
+    snapshot: (jobId, data) => runResults.snapshot(jobId, data),
+    settle: (jobId, data) => runResults.settle(jobId, data),
   });
 
   const downloadClickHandler = (event) => {
