@@ -7,7 +7,7 @@
 
 export interface TileMark { text: string; kind?: string; title?: string }
 
-/** Модель плитки — clipTileModel в legacy.js. */
+/** Модель плитки — clipTileModel в features/clips/clipTileModel.ts. */
 export interface TileModel {
   domKey: string
   serverKey: string

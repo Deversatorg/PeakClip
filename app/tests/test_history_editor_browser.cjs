@@ -128,9 +128,14 @@ browserTest('the same clip opens from history with its server file after leaving
   running.status = 'running';
   running.progress.percent = 72;
   let currentReply = running;
+  let resumeOnHome = false;
+  const activeJob = JSON.parse(JSON.stringify(fixture('GET /api/jobs/active', 'running').response.body)
+    .replaceAll('<uuid:1>', runId).replaceAll('<ts>', '2026-10-21T19:00:00Z'));
   const state = await mockHome(page, base, {
     'POST /api/jobs': { status: 202, body: { job_id: runId } },
     [`GET /api/jobs/${runId}`]: () => ({ status: 200, body: currentReply }),
+    'GET /api/jobs/active': () => ({ status: 200,
+      body: resumeOnHome ? activeJob : fixture('GET /api/jobs/active', 'none').response.body }),
     'GET /api/runs': { status: 200, body: { runs: [historyRun(runId, 'History clip')], total: 1, active: null } },
     'GET /api/account/storage': { status: 200, body: { outputBytes: 0, cacheBytes: 0, freeBytes: 0 } },
     'GET /api/auth/legal': { status: 200, body: { published: false } },
@@ -195,10 +200,30 @@ browserTest('the same clip opens from history with its server file after leaving
   assert.equal(await card.locator('.clip__preview-box').evaluate(box => box.classList.contains('has-footage')), false);
   const recorded = { afterSnapshot, historyTitle: await card.locator('.clip__title-input').inputValue(),
     historyFile: new URL(await card.locator('.clip__player').getAttribute('src'), base).pathname };
-  if (process.env.DUMP_RUN_SNAPSHOT) fs.writeFileSync(process.env.DUMP_RUN_SNAPSHOT,
-    JSON.stringify(recorded, null, 2) + '\n');
   assert.equal(recorded.historyTitle, 'Fresh history clip');
   assert.equal(recorded.historyFile, new URL(reply.clips[0].url, base).pathname);
+  await page.locator('#clipStageClose').click();
+  currentReply = running;
+  resumeOnHome = true;
+  await page.evaluate(async () => {
+    const { runStore } = await import('/src/features/run/runStore.ts');
+    await runStore.discover();
+  });
+  await page.locator('a[href="/"]').first().click();
+  await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
+  await page.clock.install();
+  await page.clock.pauseAt(new Date());
+  const beforeTicks = state.seen.filter(request => request.path === `/api/jobs/${runId}`).length;
+  await page.evaluate(async () => {
+    const { runStore } = await import('/src/features/run/runStore.ts');
+    await runStore.tick();
+    await runStore.tick();
+  });
+  const afterTicks = state.seen.filter(request => request.path === `/api/jobs/${runId}`).length;
+  assert.equal(afterTicks - beforeTicks, 2, 'two explicit ticks after history must issue exactly two GETs');
+  recorded.pollsAfterReturn = afterTicks - beforeTicks;
+  if (process.env.DUMP_RUN_SNAPSHOT) fs.writeFileSync(process.env.DUMP_RUN_SNAPSHOT,
+    JSON.stringify(recorded, null, 2) + '\n');
   assert.deepEqual(state.errors, []);
   assert.deepEqual(state.unexpected, []);
 });
