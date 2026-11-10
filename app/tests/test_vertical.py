@@ -526,7 +526,8 @@ check("API принимает те же режимы",
 
 import ui_sources
 main_src = ui_sources.page_source("main")
-check_true("форма содержит auto режим каскада", 'defaultValue="auto"' in main_src)
+# Умолчание формы — formModel.ts (React-форма с 5.3).
+check_true("форма содержит auto режим каскада", "vertical: 'auto'" in main_src and "'auto'] as const" in main_src)
 check_true("layout есть в VERT_KEY", "layout:'js_rung_layout'" in main_src or 'layout: "js_rung_layout"' in main_src or "layout: 'js_rung_layout'" in main_src)
 check_true("карточка результата показывает внутренний шаблон",
            "vertical_template" in main_src and "TEMPLATE_KEY" in main_src)

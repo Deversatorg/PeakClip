@@ -491,7 +491,9 @@ class LocalMlOutputTests(unittest.TestCase):
         html = page_source("main")
         # «Умный отбор» — пользовательский метод; объединение с чатом включает
         # только служебный тумблер «Нарезать двумя способами».
-        self.assertIn('name="method" defaultValue="local_ml_only"', html)
+        # Умолчание формы — formModel.ts (React-форма с 5.3).
+        self.assertIn("method: 'local_ml_only'", html)
+        self.assertIn('name="method"', html)
         self.assertIn('id="dualCut"', html)
         # Выбор local_ml из переключателя теперь проверяет formModel.test.ts.
         self.assertIn("chatClips.length", html)
@@ -503,10 +505,11 @@ class LocalMlOutputTests(unittest.TestCase):
         self.assertIn("'ml-' + clipDomKey", html)
         self.assertIn("clip__rating", html)
         self.assertIn("clip__grade", html)
-        self.assertIn("CURRENT_RUN_ID", html)
+        # Прогон страницы, к которому привязаны записи карточек (с 6.1б).
+        self.assertIn("runResults.runId", html)
         # Модель умного отбора выбирается в DEV и уходит полем model_track;
         # graded v3 доступна, только когда сервер ответил «можно».
-        self.assertIn('name="mlModel" defaultValue="staged_v3"', html)
+        self.assertIn('name="mlModel" value="staged_v3"', html)
         # Допуск staged-модели и поле запроса проверяет поведенческий
         # frontend/src/features/run/formModel.test.ts. Текст старого
         # startJob больше не содержит сборку тела запроса.
