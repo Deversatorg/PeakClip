@@ -1,0 +1,104 @@
+// @vitest-environment node
+import { beforeEach, expect, it } from 'vitest'
+import { EditorSession } from './editorSessionState'
+import { createStageController, type StageCard, type StageController, type StageDialog } from './stageController'
+
+let log: unknown[][]
+let session: EditorSession
+let cards: Record<string, StageCard & { player: object }>
+let dialog: StageDialog & { body: { scrollTop: number } }
+let stage: StageController
+
+const makeCard = (key: string) => {
+  const player = { key }
+  return { hidden: false, dataset: { clipKey: key }, player,
+    querySelector: (sel: string) => (sel === '.clip__player' ? player : null) as unknown as Element }
+}
+
+beforeEach(() => {
+  log = []
+  session = new EditorSession()
+  cards = { a: makeCard('a'), b: makeCard('b'), c: makeCard('c') }
+  session.replaceClips(['a', 'b', 'c'])
+  const body = { scrollTop: 40 }
+  dialog = {
+    open: false, body,
+    showModal() { this.open = true; log.push(['showModal']) },
+    close() { this.open = false; log.push(['dialog.close']); stage.release() },
+    setAttribute: (name, value) => log.push(['set', name, value]),
+    removeAttribute: name => log.push(['remove', name]),
+    querySelector: sel => (sel === '.clips' ? body : null),
+  }
+  stage = createStageController({
+    session,
+    dialog: () => dialog,
+    card: key => (key && cards[key]) || null,
+    cards: () => Object.values(cards),
+    label: card => 'Место ' + card.dataset.clipKey,
+    deck: { setOpen: key => log.push(['deck.open', key]), flash: key => log.push(['deck.flash', key]) },
+    media: { activate: player => log.push(['media.activate', (player as unknown as { key: string } | null)?.key]),
+      close: () => log.push(['media.close']) },
+    subtitles: { apply: card => log.push(['subs', card.dataset.clipKey]), close: () => log.push(['subs.close']) },
+    tabOpened: (card, tab) => log.push(['tab', card.dataset.clipKey, tab]),
+    placeToasts: () => log.push(['toasts']),
+    syncOpsMarks: () => undefined,
+    closeDownloadMenus: () => log.push(['menus']),
+  })
+})
+
+const visible = () => Object.values(cards).filter(card => !card.hidden).map(card => card.dataset.clipKey)
+
+it('opens one card: session, tab, visibility and name first, then the dialog, media and subtitles', () => {
+  session.selectTab('music')
+  stage.open('b')
+  expect(log).toEqual([
+    ['tab', 'b', 'music'],
+    ['deck.open', 'b'], ['set', 'aria-label', 'Место b'],
+    ['showModal'], ['toasts'], ['media.activate', 'b'], ['subs', 'b'],
+  ])
+  expect(session.getSnapshot().selectedKey).toBe('b')
+  expect(visible()).toEqual(['b'])
+  expect(dialog.body.scrollTop).toBe(0)
+})
+
+it('a missing card or dialog opens nothing', () => {
+  stage.open('missing')
+  expect(log).toEqual([])
+  expect(session.getSnapshot().selectedKey).toBeNull()
+})
+
+it('closing goes through the dialog; release clears media, menus and flashes the closed tile', () => {
+  stage.open('a')
+  log = []
+  stage.close()
+  expect(log).toEqual([
+    ['dialog.close'], ['media.close'], ['subs.close'], ['menus'], ['toasts'],
+    ['deck.open', null], ['remove', 'aria-label'], ['deck.flash', 'a'],
+  ])
+  expect(session.getSnapshot().selectedKey).toBeNull()
+  expect(visible()).toEqual([])
+})
+
+it('steps around the order and stays put with one card or none open', () => {
+  stage.step(1)
+  expect(session.getSnapshot().selectedKey, 'nothing open').toBeNull()
+  stage.open('c')
+  stage.step(1)
+  expect(session.getSnapshot().selectedKey).toBe('a')
+  stage.step(-1)
+  expect(session.getSnapshot().selectedKey).toBe('c')
+  session.replaceClips(['c'])
+  log = []
+  stage.step(1)
+  expect(log).toEqual([])
+})
+
+it('an open dialog whose card vanished from the order closes itself', () => {
+  stage.open('b')
+  session.replaceClips(['a', 'c'])
+  log = []
+  stage.sync()
+  expect(log[0]).toEqual(['deck.open', null])
+  expect(log).toContainEqual(['dialog.close'])
+  expect(dialog.open).toBe(false)
+})

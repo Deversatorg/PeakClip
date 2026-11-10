@@ -86,6 +86,7 @@ import {
   firstUnbakedDecorPart, NO_DECOR, sameDecor,
 } from './features/clip-editor/decorModel';
 import { StageMedia } from './features/clip-editor/stageMedia';
+import { createStageController } from './features/clip-editor/stageController';
 import { refreshExpiredMedia } from './shared/media/refreshExpiredMedia';
 import { MusicPlaybackAdapter } from './shared/media/musicPlayback';
 import {
@@ -238,6 +239,22 @@ let LOG_AT = 0;
 function stageKeys() { return editorSession.getSnapshot().clipKeys; }
 function stageKey() { return editorSession.getSnapshot().selectedKey; }
 const stageMedia = new StageMedia(() => stopMusic());
+// Окно с одной карточкой: открыть, закрыть, листать — features/clip-editor/stageController (6.2).
+const stage = createStageController({
+  session: editorSession,
+  dialog: () => $('clipStage'),
+  card: key => stageCard(key),
+  cards: () => document.querySelectorAll('#clipsList .clip'),
+  label: card => stageLabel(card),
+  deck: { setOpen: key => deckStore.setOpen(key), flash: key => deckStore.flash(key) },
+  media: { activate: player => stageMedia.activate(player), close: () => stageMedia.close() },
+  subtitles: { apply: card => applySubtitlePreview(card), close: () => subtitlePreview.close() },
+  tabOpened: (card, tab) => tabOpened(card, tab),
+  placeToasts: () => placeClipToasts(),
+  syncOpsMarks: () => syncOpsMarks(),
+  closeDownloadMenus: () => document.querySelectorAll('#clipsList .clip__dl-menu')
+    .forEach(menu => closeDownloadMenu(menu.closest('.clip'))),
+});
 /* Открытая вкладка инспектора одна на всё окно: настроили цвет у одного клипа
    и перелистнули — у следующего открыт тот же «Цвет». null — все свёрнуты,
    так окно и открывается. Живёт вне DOM, потому что карточка может
@@ -2247,10 +2264,9 @@ function renderClips(clips, partial, follow = null) {
 }
 
 /* ---------------- Сцена: одна карточка крупно ----------------
-   Карточки лежат в #clipsList все сразу и все, кроме активной, помечены
-   hidden. Это не «список, из которого вынимают», а «стопка, в которой видна
-   верхняя»: переносить <video> по дереву нельзя — браузер на этом перезапускает
-   буфер, а вместе с ним и воспроизведение. */
+   Стопка карточек в #clipsList, видна верхняя: features/clip-editor/stageController.
+   Здесь — поиск карточки по ключу и имя окна для читалки; остальное — обёртки
+   с прежними именами для тех, кто их зовёт. */
 
 function stageCard(key) {
   if (!key) return null;
@@ -2258,96 +2274,20 @@ function stageCard(key) {
   return document.querySelector(`#clipsList .clip[data-clip-key="${safe}"]`);
 }
 
-
-/* Видимость карточек остаётся здесь; React получает выбор через editorSession. */
-function syncStage() {
-  const dialog = $('clipStage');
-  if (!dialog) return;
-  document.querySelectorAll('#clipsList .clip').forEach(card => {
-    card.hidden = card.dataset.clipKey !== stageKey();
-  });
-  deckStore.setOpen(stageKey());
-
-  // Прогон мог отдать последний клип, пока окно открыто на предпоследнем:
-  // счётчик обязан догнать, иначе он врёт про «3 из 3».
+/* Имя окна читалке: номер в шапке говорит «второй из десяти», а место в топе и
+   название клипа — что именно открыли. */
+function stageLabel(card) {
   const tr = currentTr();
-  const card = stageCard(stageKey());
-  // Имя окна читалке: номер в шапке говорит «второй из десяти», а место в
-  // топе и название клипа — что именно открыли.
-  if (card) {
-    const src = card.dataset.srcName ? card.dataset.srcName + ', ' : '';
-    const name = clipTitle(card).trim();
-    dialog.setAttribute('aria-label',
-      `${src}${t(tr, 'js_rank', 'Место')} ${card.dataset.rank || ''}${name ? '. ' + name : ''}`);
-  } else {
-    dialog.removeAttribute('aria-label');
-  }
-  syncOpsMarks();
-
-  if (dialog.open && !card) closeStage();
+  const src = card.dataset.srcName ? card.dataset.srcName + ', ' : '';
+  const name = clipTitle(card).trim();
+  return `${src}${t(tr, 'js_rank', 'Место')} ${card.dataset.rank || ''}${name ? '. ' + name : ''}`;
 }
 
-function openStage(key) {
-  const dialog = $('clipStage');
-  const card = stageCard(key);
-  if (!dialog || !card) return;
-
-  editorSession.open(key);
-  // Открытая вкладка — одна на окно (editorSession): карточка показывает ту, на
-  // которой человек остановился, а списки панели грузятся при открытии.
-  tabOpened(card, editorSession.getSnapshot().tab);
-  syncStage();
-  // showModal даёт ловушку фокуса, Esc и inert для фона даром. Если его нет
-  // (браузер старше поддержки <dialog>), окно открывается обычным блоком под
-  // деком: не так удобно, но клип по-прежнему достижим.
-  if (!dialog.open) {
-    if (typeof dialog.showModal === 'function') dialog.showModal();
-    else dialog.setAttribute('open', '');
-  }
-  placeClipToasts();
-
-  // Кадр карточки до этого момента не запрашивался: внутри закрытого окна она
-  // на экране не появляется, и наблюдатель до неё не доходит.
-  const player = card.querySelector('.clip__player');
-  stageMedia.activate(player);
-  // Субтитры — поверх плеера этого клипа (и убираются с прошлого).
-  applySubtitlePreview(card);
-  const body = dialog.querySelector('.clips');
-  if (body) body.scrollTop = 0;
-}
-
-/* Esc закрывает <dialog> сам, кнопка — через close(). Разбирать оба пути в
-   двух местах значит однажды забыть в одном из них поставить плеер на паузу,
-   поэтому уборка живёт в обработчике close, а здесь только просьба закрыться. */
-function closeStage() {
-  const dialog = $('clipStage');
-  if (!dialog) return;
-  if (dialog.open && typeof dialog.close === 'function') dialog.close();
-  else { dialog.removeAttribute('open'); releaseStage(); }
-}
-
-function releaseStage() {
-  stageMedia.close();
-  subtitlePreview.close();
-  // Меню «Скачать» живёт, пока окно открыто.
-  document.querySelectorAll('#clipsList .clip__dl-menu').forEach(menu => closeDownloadMenu(menu.closest('.clip')));
-  placeClipToasts();
-  // В деке на двадцать плиток вернувшийся взгляд теряет место, откуда ушёл.
-  // Подсветка держится ровно столько, сколько нужно, чтобы его найти.
-  const closed = stageKey();
-  editorSession.close();
-  syncStage();
-  deckStore.flash(closed);
-}
-
-function stepStage(delta) {
-  const keys = stageKeys();
-  if (keys.length < 2) return;
-  const at = keys.indexOf(stageKey());
-  if (at < 0) return;
-  const next = (at + delta + keys.length) % keys.length;
-  openStage(keys[next]);
-}
+function syncStage() { stage.sync(); }
+function openStage(key) { stage.open(key); }
+function closeStage() { stage.close(); }
+function releaseStage() { stage.release(); }
+function stepStage(delta) { stage.step(delta); }
 
 function handleTileClick(e) {
   // Вся плитка открывает клип, кроме панели действий — у неё своё
