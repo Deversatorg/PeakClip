@@ -21,6 +21,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { FRONTEND_DIR } from '../lib/source.mjs'
+import { stageOver } from '../lib/stage.mjs'
 
 /** @typedef {import('../lib/observe.mjs').Rng} Rng */
 
@@ -97,7 +98,7 @@ export default {
   id: 14,
   title: 'удаление клипа с «Отменить» (features/clips/clipDeletes)',
   base: '9448f68',
-  modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts'],
+  modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'features/clip-editor/stageController.ts'],
   directModules: ['features/clips/clipDeletes.ts'],
   runSnapshot: true,
   editorSession: true,
@@ -219,6 +220,8 @@ export default {
       else {
         world.clipDeletes = world.createClipDeletes(world.clipDeletePorts())
         world.clipDeletes.knowOwner(owner)
+        // Куда уходит окно после удаления открытого клипа — stageController (6.3г).
+        world.stage = stageOver(world)
       }
       Object.assign(cur, { allowed: r.chance(0.92), dialog: { open: r.chance(0.3) }, cards, neighbours,
         timers: [], waiting: [], toasts: 0, fetches: 0 })
@@ -293,6 +296,15 @@ export default {
       from: '  if (neighbourKey) deckStore.focus(neighbourKey);', to: '' },
     { id: 'deletes-owner-change-no-redraw', file: 'legacy.js',
       from: 'if (clipDeletes.setOwner(owner) && runSnapshot.jobId) renderClips', to: 'if (clipDeletes.setOwner(owner) && false) renderClips' },
+    // --- features/clip-editor/stageController.ts (6.3г)
+    { id: 'stage-leave-other-clip', file: 'features/clip-editor/stageController.ts',
+      from: "if (!card || card.dataset.serverKey !== serverKey) return", to: 'if (!card) return' },
+    { id: 'stage-leave-same-clip-next', file: 'features/clip-editor/stageController.ts',
+      from: 'return other && other.dataset.serverKey !== serverKey', to: 'return other' },
+    { id: 'stage-leave-backwards', file: 'features/clip-editor/stageController.ts',
+      from: 'keys.slice(at + 1).concat(keys.slice(0, at))', to: 'keys.slice(0, at).reverse().concat(keys.slice(at + 1).reverse())' },
+    { id: 'stage-leave-last-stays', file: 'features/clip-editor/stageController.ts',
+      from: '    if (next) open(next)\n    else close()', to: '    if (next) open(next)' },
     { id: 'deletes-drop-keeps-clip', file: 'legacy.js',
       from: 'drop: serverKey => runSnapshot.dropClip(serverKey),', to: 'drop: () => {},' },
   ],

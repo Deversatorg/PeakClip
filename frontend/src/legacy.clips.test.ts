@@ -29,6 +29,7 @@ import { sliceLegacy } from './test/legacySlice'
 import { createEditorRunSnapshot, type EditorRunSnapshotStore } from './features/run/editorRunSnapshot'
 import { EditorSession } from './features/clip-editor/editorSession'
 import { createRunFlags, type RunFlagsStore } from './features/clips/runFlags'
+import { createStageController, type StageCard, type StageController, type StageDialog } from './features/clip-editor/stageController'
 
 // Удаление, дорезка и замена клипов в legacy.js (план управления клипами, этапы 2
 // и 6). Обещание человеку про удаление одно: «Отменить» в течение DELETE_DELAY
@@ -116,6 +117,7 @@ interface Scope {
   neighbourTile: () => unknown
   stageCard: (key: string) => unknown
   openStage: (key: string) => void
+  stage: StageController
   focused?: unknown
   deckStore?: unknown
   askedToSignIn?: boolean
@@ -223,7 +225,6 @@ beforeEach(() => {
       stageCard: () => null,
       stopStagePlayer: () => undefined,
       openStage: () => undefined,
-      closeStage: () => undefined,
       // Колода — React (5.5б): соседа и фокус ведёт её хранилище.
       deckStore: {
         neighbour: () => '',
@@ -307,7 +308,30 @@ beforeEach(() => {
   scope.clipDeletes = createClipDeletes(scope.clipDeletePorts())
   // Дорезка, операции и опрос — модуль clipExtension (5.5г), проводка — legacy.js.
   scope.clipExtension = createClipExtension(scope.clipExtensionPorts())
+  // Окно — настоящий stageController (6.3г) над подменами страницы: оно
+  // открыто, когда так говорит scope.$('clipStage'), карточки — scope.stageCard.
+  const openDialog: StageDialog = {
+    open: true, setAttribute: () => undefined, removeAttribute: () => undefined, querySelector: () => null,
+  }
+  scope.stage = createStageController({
+    session: scope.editorSession,
+    dialog: () => ((scope.$('clipStage') as { open?: boolean } | null)?.open ? openDialog : null),
+    card: key => (key ? (scope.stageCard(key) as StageCard | null) : null),
+    cards: () => [],
+    label: () => '',
+    deck: { setOpen: () => undefined, flash: () => undefined },
+    media: { activate: () => undefined, close: () => undefined },
+    subtitles: { apply: () => undefined, close: () => undefined },
+    tabOpened: () => undefined,
+    placeToasts: () => undefined,
+    syncOpsMarks: () => undefined,
+    closeDownloadMenus: () => undefined,
+  })
 })
+
+// Карточка окна: ключ сервера, остальное окну не нужно.
+const stageCardOf = (serverKey: string): StageCard =>
+  ({ hidden: true, dataset: { serverKey }, querySelector: () => null })
 
 function at<T>(list: readonly T[], index: number): T {
   const item = list.at(index)
@@ -433,20 +457,14 @@ it('повторное нажатие на уже удаляемый клип н
 })
 
 it('удаление открытого на сцене клипа открывает следующий', () => {
-  const cards: Record<string, { dataset: { serverKey: string } }> = {
-    a: { dataset: { serverKey: 'u1' } },
-    b: { dataset: { serverKey: 'clip_2_старый.mp4' } },
-  }
+  const cards: Record<string, StageCard> = { a: stageCardOf('u1'), b: stageCardOf('clip_2_старый.mp4') }
   scope.editorSession.replaceClips(['a', 'b'])
   scope.editorSession.open('a')
   scope.stageCard = (key) => cards[key] || null
   scope.$ = stageOpen
-  let opened: string | null = null
-  scope.openStage = (key) => {
-    opened = key
-  }
   scope.requestClipDelete('u1', false)
-  expect(opened).toBe('b')
+  expect(scope.editorSession.getSnapshot().selectedKey).toBe('b')
+  expect(at(timers, 0).ms, 'удаление отложено как обычно').toBe(5000)
 })
 
 // --- Дорезка и замена (этап 6) ---------------------------------------------
@@ -556,9 +574,7 @@ it('первое знакомство с прогоном: прошлые исх
 })
 
 it('окно открыто на заменённом клипе — переходит на замену', async () => {
-  const cards: Record<string, { dataset: { serverKey: string } }> = {
-    old: { dataset: { serverKey: 'u1' } },
-  }
+  const cards: Record<string, StageCard> = { old: stageCardOf('u1') }
   scope.editorSession.replaceClips(['old'])
   scope.editorSession.open('old')
   scope.stageCard = (key) => cards[key] || null

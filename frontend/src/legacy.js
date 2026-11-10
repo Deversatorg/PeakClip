@@ -2442,21 +2442,8 @@ function deleteRefusalText(code) {
 function requestClipDelete(serverKey, fromTile) {
   if (!serverKey || !manageAllowed() || clipDeletes.busy(serverKey)) return;
 
-  // Открытый на сцене клип уступает место следующему, а если клип последний —
-  // окно закрывается: показывать в нём больше нечего.
-  const dialog = $('clipStage');
-  const open = stageCard(stageKey());
-  if (dialog && dialog.open && open && open.dataset.serverKey === serverKey) {
-    const keys = stageKeys();
-    const at = keys.indexOf(stageKey());
-    const order = keys.slice(at + 1).concat(keys.slice(0, at));
-    const next = order.find(key => {
-      const card = stageCard(key);
-      return card && card.dataset.serverKey !== serverKey;
-    });
-    if (next) openStage(next);
-    else closeStage();
-  }
+  // Открытый в окне клип уступает место следующему (stageController.leave).
+  stage.leave(serverKey);
 
   // Соседа запоминаем ключом, а не узлом: у него сменится место, и
   // перерисовка заменит его плитку новой — старый узел уйдёт со страницы.
@@ -2636,8 +2623,7 @@ function applyRunUpdate(data) {
   if (changed) {
     // Окно открыто на клипе, который только что заменили: оно переходит на
     // замену, а не закрывается от того, что открытая карточка исчезла.
-    const dialog = $('clipStage');
-    const open = dialog && dialog.open ? stageCard(stageKey()) : null;
+    const open = stage.current();
     let follow = null;
     if (open) {
       const op = news.done.find(o => o.op === 'replace' && o.target === open.dataset.serverKey);

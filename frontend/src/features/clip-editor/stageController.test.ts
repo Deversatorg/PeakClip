@@ -102,3 +102,36 @@ it('an open dialog whose card vanished from the order closes itself', () => {
   expect(log).toContainEqual(['dialog.close'])
   expect(dialog.open).toBe(false)
 })
+
+it('current is the open card only while the dialog is open', () => {
+  expect(stage.current()).toBeNull()
+  stage.open('b')
+  expect(stage.current()).toBe(cards.b)
+  stage.close()
+  expect(stage.current()).toBeNull()
+})
+
+it('deleting the open clip moves on around the order, skipping cards of the same clip', () => {
+  cards.a!.dataset.serverKey = 'u1'
+  cards.b!.dataset.serverKey = 'u2'
+  // Пара карточек одного клипа (два топа): обе уходят вместе.
+  cards.c!.dataset.serverKey = 'u2'
+  stage.open('b')
+  stage.leave('u2')
+  expect(session.getSnapshot().selectedKey, 'c — тот же клип, следующий по кругу — a').toBe('a')
+  expect(dialog.open).toBe(true)
+})
+
+it('deleting the last open clip closes the dialog; another or with the dialog closed — nothing', () => {
+  for (const card of Object.values(cards)) card.dataset.serverKey = 'u1'
+  stage.leave('u1')
+  expect(log, 'окно закрыто').toEqual([])
+  stage.open('a')
+  log = []
+  stage.leave('u9')
+  expect(log, 'удаляют другой клип').toEqual([])
+  stage.leave('u1')
+  expect(log).toContainEqual(['dialog.close'])
+  expect(dialog.open).toBe(false)
+  expect(session.getSnapshot().selectedKey).toBeNull()
+})

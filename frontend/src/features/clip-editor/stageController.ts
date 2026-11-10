@@ -119,7 +119,30 @@ export function createStageController(ports: StagePorts) {
     if (next !== undefined) open(next)
   }
 
-  return { open, close, release, step, sync }
+  /** Карточка, которую окно показывает сейчас; null, если окно закрыто. */
+  function current(): StageCard | null {
+    const dialog = ports.dialog()
+    return dialog && dialog.open ? ports.card(openKey()) : null
+  }
+
+  /* Открытый клип удаляют (6.3г): окно уступает место следующему по кругу
+     клипу с другим ключом сервера, а если такого нет — закрывается:
+     показывать в нём больше нечего. Удаление чужого клипа окно не трогает. */
+  function leave(serverKey: string): void {
+    const card = current()
+    if (!card || card.dataset.serverKey !== serverKey) return
+    const keys = session.getSnapshot().clipKeys
+    const at = keys.indexOf(openKey() as string)
+    const order = keys.slice(at + 1).concat(keys.slice(0, at))
+    const next = order.find(key => {
+      const other = ports.card(key)
+      return other && other.dataset.serverKey !== serverKey
+    })
+    if (next) open(next)
+    else close()
+  }
+
+  return { open, close, release, step, sync, current, leave }
 }
 
 export type StageController = ReturnType<typeof createStageController>

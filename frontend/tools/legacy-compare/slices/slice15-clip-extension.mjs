@@ -28,6 +28,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { stageOver } from '../lib/stage.mjs'
 import { FRONTEND_DIR } from '../lib/source.mjs'
 
 /** @typedef {import('../lib/observe.mjs').Rng} Rng */
@@ -147,7 +148,7 @@ export default {
   title: 'дорезка и замена клипов (features/clips/clipExtension)',
   base: '4491859',
   modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts',
-    'features/clips/momentsPanelState.ts'],
+    'features/clips/momentsPanelState.ts', 'features/clip-editor/stageController.ts'],
   directModules: ['features/clips/clipExtension.ts'],
   runSnapshot: true,
   editorSession: true,
@@ -296,6 +297,8 @@ export default {
         world.momentsPanel = world.createMomentsPanel({ ...world.momentsPanelPorts(),
           box: () => ({ hidden: false }), button: () => null, draw: () => undefined, clear: () => undefined,
           listView: () => null })
+        // Что открыто в окне — stageController (6.3г).
+        world.stage = stageOver(world)
       }
       cur.fetch = (/** @type {unknown} */ url, /** @type {any} */ init) => {
         const method = init?.method ?? 'GET'
