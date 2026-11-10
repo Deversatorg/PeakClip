@@ -99,6 +99,7 @@ export default {
   base: '9448f68',
   modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts'],
   directModules: ['features/clips/clipDeletes.ts'],
+  runSnapshot: true,
   oldModules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts'],
   functions: ['requestClipDelete', 'undoClipDelete', 'setDeleteOwner'],
   helpers: ['clipHidden', 'clipDeletePorts'],
@@ -290,8 +291,8 @@ export default {
     { id: 'deletes-neighbour-focus-lost', file: 'legacy.js',
       from: '  if (neighbourKey) deckStore.focus(neighbourKey);', to: '' },
     { id: 'deletes-owner-change-no-redraw', file: 'legacy.js',
-      from: 'if (clipDeletes.setOwner(owner) && CURRENT_JOB) renderClips', to: 'if (clipDeletes.setOwner(owner) && false) renderClips' },
+      from: 'if (clipDeletes.setOwner(owner) && runSnapshot.jobId) renderClips', to: 'if (clipDeletes.setOwner(owner) && false) renderClips' },
     { id: 'deletes-drop-keeps-clip', file: 'legacy.js',
-      from: 'LAST_CLIPS = LAST_CLIPS.filter(c => clipServerKey(c) !== serverKey); },', to: '},' },
+      from: 'drop: serverKey => runSnapshot.dropClip(serverKey),', to: 'drop: () => {},' },
   ],
 }

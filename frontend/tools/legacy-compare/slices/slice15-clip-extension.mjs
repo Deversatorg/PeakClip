@@ -148,6 +148,7 @@ export default {
   base: '4491859',
   modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
   directModules: ['features/clips/clipExtension.ts'],
+  runSnapshot: true,
   oldModules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
   functions: ['requestClipOps', 'requestClipAdd', 'requestClipReplace', 'pickMoment', 'adoptExtension', 'applyRunUpdate',
     'announceOps', 'watchExtension', 'stopExtensionWatch', 'openOps', 'extensionBusy', 'replacingTargets', 'pendingTiles'],

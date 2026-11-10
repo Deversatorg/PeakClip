@@ -186,11 +186,14 @@ export function initLegacy(editorProvider) {
   const pageListeners = new AbortController();
   const pageSignal = pageListeners.signal;
   const editorSession = editorProvider.session;
+  // Задание и последний список клипов с сервера — у провайдера страницы
+  // (features/run/editorRunSnapshot): закрытие окна их не стирает.
+  const runSnapshot = editorProvider.runSnapshot;
   const clipCardShellHost = createClipCardShellHost(editorSession);
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
   const exportActions = createExportActions({
     clipFileLinks, clipTitle, isValidClipUrl, t, unbakedDecor, unbakedCards,
-    burnSingleCard, stageCard, currentJob: () => CURRENT_JOB,
+    burnSingleCard, stageCard, currentJob: () => runSnapshot.jobId,
   });
   // Провайдер страницы подключает результаты и окно клипа на главной и в
   // истории профиля; форма запуска уже принадлежит React.
@@ -202,15 +205,14 @@ export function initLegacy(editorProvider) {
   const titleMetaReady = loadTitleStyleMeta().then(meta => {
     titleStyleMeta = meta;
     titleStyleMetaStore.set(meta);
-    if (meta && LAST_CLIPS.length && $('clipsList')?.querySelector('.clip')) {
+    if (meta && runSnapshot.clips.length && $('clipsList')?.querySelector('.clip')) {
       // Cards can arrive while metadata is still loading. Populate editor
       // state without replacing the video or losing local edits.
-      renderClips(LAST_CLIPS, LAST_PARTIAL);
+      renderClips(runSnapshot.clips, runSnapshot.partial);
       document.querySelectorAll('#clipsList .clip').forEach(applyColorPreview);
     }
   });
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
-let CURRENT_JOB = null;
 let LOG_AT = 0;
 let CURRENT_RUN_ID = null;
 let LAST_VERTICAL = 'off'; // и какой формат — блок результатов сверяет с тем, что вышло
@@ -236,8 +238,6 @@ const DELETE_DELAY = 5000;
 let SERVICE_MODE = false;     // аккаунты и база есть (/api/health → auth): удалять есть где
 let RUN_SETTLED = false;      // прогон закончен — набор больше не пополняется
 let RUN_COMPARISON = false;   // слепое сравнение: оценка идёт по всему набору, удалять нельзя
-let LAST_CLIPS = [];          // последний список клипов с сервера, как есть
-let LAST_PARTIAL = false;
 
 /* Дорезка и замена (план управления клипами, этап 6). Правду о том, что
    режется, держит сервер — поле extension прогона: операции с состоянием
@@ -440,7 +440,7 @@ function discardJobCards() {
 function resetResultsView({ platform, burnSubs, vertical } = {}) {
   LAST_BURN = !!burnSubs;
   LAST_VERTICAL = vertical || 'off';
-  CURRENT_JOB = null;
+  runSnapshot.setJob(null);
   CURRENT_RUN_ID = null;
   // График пиков рисует React (порция 5.4б): новый прогон — пустой график.
   peakChartStore.reset(platform || '');
@@ -470,7 +470,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // Набор нового прогона пополняется до самого конца: удалять из него можно
   // только потом. Отложенные удаления прошлого прогона доходят сами — у
   // каждого свой прогон в ключе.
-  LAST_CLIPS = [];
+  runSnapshot.setClips([], runSnapshot.partial);
   RUN_SETTLED = false;
   RUN_COMPARISON = false;
   RUN_SEQUENTIAL = false;
@@ -964,12 +964,12 @@ function clipVoteView(c) {
   const clipKey = clipServerKey(c);
   // The rating route resolves the Job by ID, even though its URL names this
   // segment run_id (app/jobs/clip_feedback.py:_run).
-  const jobId = CURRENT_JOB || '';
+  const jobId = runSnapshot.jobId || '';
   const id = JSON.stringify([jobId, clipKey]);
   let controller = voteControllers.get(id);
   if (!controller) {
     controller = new ClipVoteController(c.rating || null, undefined, rating => {
-      LAST_CLIPS.forEach(clip => { if (clipServerKey(clip) === clipKey) clip.rating = rating; });
+      runSnapshot.clips.forEach(clip => { if (clipServerKey(clip) === clipKey) clip.rating = rating; });
     });
     voteControllers.set(id, controller);
   }
@@ -2056,9 +2056,8 @@ function renderClips(clips, partial) {
   // Список с сервера запоминается целиком: «Отменить» возвращает клип из
   // него, а не просит сервер заново. Рисуются только клипы, которые сейчас не
   // удаляются и не удалены.
-  LAST_CLIPS = clips || [];
-  LAST_PARTIAL = !!partial;
-  clips = LAST_CLIPS.filter(c => !clipHidden(c));
+  runSnapshot.setClips(clips, partial);
+  clips = runSnapshot.clips.filter(c => !clipHidden(c));
 
   // Раздела «Готовые клипы» с деком и итогом нет в истории: там окно правки
   // открывается само по себе (ClipStage без дека), и карточки нужны только
@@ -2129,8 +2128,8 @@ function renderClips(clips, partial) {
   const placeholders = pendingTiles(tr, clips);
   placeholders.forEach(entry => tiles.push(entry));
   // Удалили всё: пустая колода без слов выглядела бы поломкой.
-  if (!cards.length && !placeholders.length && (LAST_CLIPS.length ||
-      Array.from(clipDeletes.gone).some(k => k.startsWith(CURRENT_JOB + ':')))) {
+  if (!cards.length && !placeholders.length && (runSnapshot.clips.length ||
+      Array.from(clipDeletes.gone).some(k => k.startsWith(runSnapshot.jobId + ':')))) {
     tiles.push({ empty: t(tr, 'js_clips_all_deleted', 'Все клипы удалены') });
   }
 
@@ -2217,7 +2216,7 @@ function renderClips(clips, partial) {
   // карточкам оно применено при их появлении — повторять нечего.
   fresh.forEach(card => {
     syncExportDetails(card);
-    if (titleBurn.pending(CURRENT_JOB, card.dataset.clipKey)) {
+    if (titleBurn.pending(runSnapshot.jobId, card.dataset.clipKey)) {
       setDownloadBusy(card, true);
       const input = card.querySelector('.clip__title-input');
       if (input) input.disabled = true;
@@ -2379,7 +2378,7 @@ function unmarkTileBurned(card) {
 
 function clipDeletePorts() {
   return {
-    job: () => CURRENT_JOB,
+    job: () => runSnapshot.jobId,
     delay: DELETE_DELAY,
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: timer => clearTimeout(timer),
@@ -2387,8 +2386,8 @@ function clipDeletePorts() {
     toast: (text, options) => showClipToast(text, options),
     text: (key, fallback) => t(currentTr(), key, fallback),
     refusal: code => deleteRefusalText(code),
-    rerender: () => renderClips(LAST_CLIPS, LAST_PARTIAL),
-    drop: serverKey => { LAST_CLIPS = LAST_CLIPS.filter(c => clipServerKey(c) !== serverKey); },
+    rerender: () => renderClips(runSnapshot.clips, runSnapshot.partial),
+    drop: serverKey => runSnapshot.dropClip(serverKey),
     signIn: () => askToSignIn(),
   };
 }
@@ -2400,7 +2399,7 @@ function runRules() {
     serviceMode: SERVICE_MODE,
     settled: RUN_SETTLED,
     comparison: RUN_COMPARISON,
-    job: CURRENT_JOB,
+    job: runSnapshot.jobId,
     union: RUN_UNION,
     single: RUN_SINGLE,
     sequential: RUN_SEQUENTIAL,
@@ -2409,7 +2408,7 @@ function runRules() {
 }
 
 function clipHidden(c) {
-  return clipHiddenOf(c, CURRENT_JOB, clipDeletes.pending, clipDeletes.gone);
+  return clipHiddenOf(c, runSnapshot.jobId, clipDeletes.pending, clipDeletes.gone);
 }
 
 function manageAllowed() {
@@ -2457,7 +2456,7 @@ function settleRun(data) {
    mirrors job context into the legacy clip/editor islands and renders clips. */
 function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
-  if (CURRENT_JOB && CURRENT_JOB !== jobId) {
+  if (runSnapshot.jobId && runSnapshot.jobId !== jobId) {
     discardJobCards();
     titleStyles.clear(); titleOverlayViewStore.clearAll();
     versionStore.clearAll(); exportUiStore.clearAll();
@@ -2469,7 +2468,7 @@ function resultSnapshot(jobId, data) {
     subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
     RENDERED_CLIPS = 0;
   }
-  CURRENT_JOB = jobId;
+  runSnapshot.setJob(jobId);
   if (data.run_id) CURRENT_RUN_ID = data.run_id;
   const progress = data.progress || {};
   if (progress.vod && progress.vod.duration) peakChartStore.setVodDuration(progress.vod.duration);
@@ -2486,7 +2485,7 @@ function resultSnapshot(jobId, data) {
 function resultSettle(jobId, data) {
   if (!jobId || !data) return;
   resultSnapshot(jobId, data);
-  CURRENT_JOB = jobId;
+  runSnapshot.setJob(jobId);
   if (data.run_id) CURRENT_RUN_ID = data.run_id;
   settleRun(data);
   if (data.status === 'done') {
@@ -2576,7 +2575,7 @@ function requestClipDelete(serverKey, fromTile) {
 
 /* Сменился человек — его отложенные удаления сняты, клипы вернулись. */
 function setDeleteOwner(owner) {
-  if (clipDeletes.setOwner(owner) && CURRENT_JOB) renderClips(LAST_CLIPS, LAST_PARTIAL);
+  if (clipDeletes.setOwner(owner) && runSnapshot.jobId) renderClips(runSnapshot.clips, runSnapshot.partial);
 }
 
 function undoClipDelete(pkey) {
@@ -2596,7 +2595,7 @@ function undoClipDelete(pkey) {
 
 function clipExtensionPorts() {
   return {
-    job: () => CURRENT_JOB,
+    job: () => runSnapshot.jobId,
     now: () => Date.now(),
     holdMs: LOCAL_OP_HOLD,
     pollMs: EXT_POLL_MS,
@@ -2605,7 +2604,7 @@ function clipExtensionPorts() {
     send: (jobId, path, body) => sendClipOps(jobId, path, body, devHeaders),
     fetch: jobId => fetchJob(jobId, LOG_AT),
     apply: data => applyRunUpdate(data),
-    rerender: () => renderClips(LAST_CLIPS, LAST_PARTIAL),
+    rerender: () => renderClips(runSnapshot.clips, runSnapshot.partial),
     signIn: () => askToSignIn(),
     refused: (status, detail) => showClipToast(clipOpsRefusal(status, detail), { error: true }),
   };
@@ -2792,12 +2791,12 @@ async function loadMoments() {
   if (!box || box.hidden) return;
   const tr = currentTr();
   const token = ++MOMENTS_TOKEN;
-  const jobId = CURRENT_JOB;
+  const jobId = runSnapshot.jobId;
   if (!MOMENTS_LIST) {
     renderMomentsPanel(box, { kind: 'loading', text: t(tr, 'js_moments_loading', 'Загружаю моменты…') });
   }
   const reply = await fetchMoments(jobId);
-  if (token !== MOMENTS_TOKEN || jobId !== CURRENT_JOB) return;
+  if (token !== MOMENTS_TOKEN || jobId !== runSnapshot.jobId) return;
   if (reply.kind === 'signin') { closeMoments(); askToSignIn(); return; }
   if (reply.kind === 'failed') {
     renderMomentsPanel(box, { kind: 'error',
@@ -2810,7 +2809,7 @@ async function loadMoments() {
 /* Клипы, вместо которых можно поставить момент: видимые и не занятые заменой. */
 function replaceChoices() {
   const busy = replacingTargets();
-  return LAST_CLIPS.filter(c => !clipHidden(c))
+  return runSnapshot.clips.filter(c => !clipHidden(c))
     .map((c, i) => ({ key: clipServerKey(c), label: `${i + 1}. ${c.title || c.clip || ''}` }))
     .filter(choice => choice.key && !busy.has(choice.key));
 }
@@ -2961,7 +2960,7 @@ function framingState(domKey, c = null) {
    страницу: ссылки карточки, цветокор панели и раскладка ответа. */
 function framingPorts() {
   return {
-    job: () => CURRENT_JOB,
+    job: () => runSnapshot.jobId,
     store: framingStore,
     links: clipFileLinks,
     recover: recoverClipUrl,
@@ -3002,7 +3001,7 @@ function setClipVersions(card, versions, active) {
    страницу: как новая версия ложится на карточку и откуда брать прогон. */
 function versionActionsOfPage() {
   return createVersionActions({
-    job: () => CURRENT_JOB,
+    job: () => runSnapshot.jobId,
     versions: versionStore,
     restores: restoreStore,
     links: clipFileLinks,
@@ -3264,7 +3263,7 @@ async function waitForRender(renderId, onStatus) {
    куда ложится ответ и как ждать очередь сервиса. */
 function titleBurnPorts() {
   return {
-    job: () => CURRENT_JOB,
+    job: () => runSnapshot.jobId,
     card: stageCard,
     twins: twinCards,
     title: clipTitle,
@@ -3356,7 +3355,7 @@ function renderPlot(url) {
       const clips = data.clips || [];
       // Другой прогон — другие карточки: состояние ручек прошлого открытого
       // прогона держалось бы за его ключи и копилось бы от раза к разу.
-      if (CURRENT_JOB !== jobId) {
+      if (runSnapshot.jobId !== jobId) {
         discardJobCards();
         titleStyles.clear(); titleOverlayViewStore.clearAll();
         versionStore.clearAll(); exportUiStore.clearAll();
@@ -3367,7 +3366,7 @@ function renderPlot(url) {
         framingStore.clear();
         subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
       }
-      CURRENT_JOB = jobId;
+      runSnapshot.setJob(jobId);
       CURRENT_RUN_ID = data.run_id || null;
       // История показывает только законченные прогоны. Колоды здесь нет, и
       // удаление в этом окне выключено (manageAllowed), но состояние — честное.

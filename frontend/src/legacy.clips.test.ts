@@ -26,6 +26,7 @@ import { fetchJob } from './shared/api/jobs'
 import { createClipDeletes, type ClipDeletes } from './features/clips/clipDeletes'
 import { createClipExtension, type ClipExtension } from './features/clips/clipExtension'
 import { sliceLegacy } from './test/legacySlice'
+import { createEditorRunSnapshot, type EditorRunSnapshotStore } from './features/run/editorRunSnapshot'
 
 // Удаление, дорезка и замена клипов в legacy.js (план управления клипами, этапы 2
 // и 6). Обещание человеку про удаление одно: «Отменить» в течение DELETE_DELAY
@@ -102,13 +103,12 @@ interface Answer {
 
 // Всё, что тест берёт у вырезанного legacy.js или подменяет в нём по ходу.
 interface Scope {
-  CURRENT_JOB: string | null
   RUN_SETTLED: boolean
   RUN_UNION: boolean
   RUN_SEQUENTIAL: boolean
   STAGE_KEY: string | null
   STAGE_KEYS: string[]
-  LAST_CLIPS: Clip[]
+  runSnapshot: EditorRunSnapshotStore
   clipExtension: ClipExtension
   clipDeletes: ClipDeletes
   $: (id: string) => unknown
@@ -145,6 +145,14 @@ interface Scope {
 }
 
 let scope: Scope
+
+// Задание и последний ответ сервера держит снимок провайдера страницы (6.1б).
+function runSnapshotWith(jobId: string, clips: Clip[]): EditorRunSnapshotStore {
+  const snapshot = createEditorRunSnapshot()
+  snapshot.setJob(jobId)
+  snapshot.setClips(clips, false)
+  return snapshot
+}
 let timers: Timer[]
 let intervals: Timer[]
 let fetches: Request[]
@@ -196,11 +204,9 @@ beforeEach(() => {
       SERVICE_MODE: true,
       RUN_SETTLED: true,
       RUN_COMPARISON: false,
-      CURRENT_JOB: 'job-1',
       STAGE_KEY: null,
       STAGE_KEYS: [],
-      LAST_CLIPS: [{ uid: 'u1', clip: 'clip_1.mp4' }, { clip: 'clip_2_старый.mp4' }],
-      LAST_PARTIAL: false,
+      runSnapshot: runSnapshotWith('job-1', [{ uid: 'u1', clip: 'clip_1.mp4' }, { clip: 'clip_2_старый.mp4' }]),
       RANK_SRC: { chat: 'Чат', ml: 'ML' },
       $: (id: string) => (id === 'clipDeck' ? { classList: { toggle: () => undefined } } : null),
       currentTr: () => ({}),
@@ -317,7 +323,7 @@ const op = (id: string, kind: string, state: string, extra: Partial<Op> = {}): O
   target: null,
   ...extra,
 })
-const tileKeys = () => Array.from(scope.pendingTiles({}, scope.LAST_CLIPS), (entry) => entry.key)
+const tileKeys = () => Array.from(scope.pendingTiles({}, scope.runSnapshot.clips as Clip[]), (entry) => entry.key)
 const activePollers = () => intervals.filter((i) => !i.cleared).length
 
 it('клип исчезает сразу, а запрос уходит только через DELETE_DELAY', async () => {
@@ -335,7 +341,7 @@ it('клип исчезает сразу, а запрос уходит толь�
   expect(scope.clipDeletes.gone.has('job-1:u1')).toBe(true)
   expect(scope.clipDeletes.pending.size).toBe(0)
   expect(at(toasts, 0).removed, 'сообщение с «Отменить» убрано').toBe(true)
-  expect(scope.LAST_CLIPS.map((c) => clipServerKey(c))).toEqual(['clip_2_старый.mp4'])
+  expect((scope.runSnapshot.clips as Clip[]).map((c) => clipServerKey(c))).toEqual(['clip_2_старый.mp4'])
 })
 
 it('«Отменить» возвращает клип и не отправляет запрос вовсе', async () => {
@@ -386,8 +392,8 @@ it('сессия кончилась — клип возвращается, че�
 it('новый прогон во время задержки: удаление уходит в старый, новый не перерисовывается', async () => {
   scope.requestClipDelete('u1', true)
   const before = renders.length
-  scope.CURRENT_JOB = 'job-2'
-  scope.LAST_CLIPS = [{ uid: 'n1', clip: 'clip_1.mp4' }]
+  scope.runSnapshot.setJob('job-2')
+  scope.runSnapshot.setClips([{ uid: 'n1', clip: 'clip_1.mp4' }], false)
   await at(timers, 0).fn()
   expect(at(fetches, 0).url, 'адрес — прогона, где нажали').toBe('/api/jobs/job-1/clips/u1')
   expect(renders.length, 'список нового прогона не тронут').toBe(before)
@@ -599,7 +605,7 @@ it('сессия кончилась — предложение войти, бе�
 it('новый прогон — опрос старой дорезки останавливается сам', async () => {
   fetchAnswer = accepted([op('a', 'add', 'pending')])
   await scope.requestClipOps('/clips', { count: 1 })
-  scope.CURRENT_JOB = 'job-2'
+  scope.runSnapshot.setJob('job-2')
   await at(intervals, 0).fn()
   expect(activePollers()).toBe(0)
   expect(fetches.length, 'опрос в чужой прогон не ушёл').toBe(1)

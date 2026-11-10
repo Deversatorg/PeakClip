@@ -94,6 +94,23 @@ export async function buildSide(kind, slice, { reader }) {
     }
   }
 
+  // С 6.1б задание и последний ответ сервера живут в снимке провайдера страницы
+  // (features/run/editorRunSnapshot). Случаи срезов задают и читают их прежними
+  // именами страницы; на новой стороне эти имена — свойства настоящего снимка.
+  if (kind === 'new' && slice.runSnapshot) {
+    const { exports } = await loader.load('features/run/editorRunSnapshot.ts')
+    const snapshot = exports.createEditorRunSnapshot()
+    sandbox.runSnapshot = snapshot
+    Object.defineProperties(sandbox, {
+      CURRENT_JOB: { configurable: true, enumerable: true,
+        get: () => snapshot.jobId, set: (/** @type {any} */ value) => snapshot.setJob(value) },
+      LAST_CLIPS: { configurable: true, enumerable: true,
+        get: () => snapshot.clips, set: (/** @type {any} */ value) => snapshot.setClips(value, snapshot.partial) },
+      LAST_PARTIAL: { configurable: true, enumerable: true,
+        get: () => snapshot.partial, set: (/** @type {any} */ value) => snapshot.setClips(snapshot.clips, value) },
+    })
+  }
+
   if (kind === 'old') {
     for (const name of slice.oldConsts ?? []) {
       sandbox[name] = vm.runInContext(`(${cutConst(legacy, name)})`, sandbox)

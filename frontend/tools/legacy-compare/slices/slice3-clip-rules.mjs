@@ -245,6 +245,7 @@ export default {
   base: '9dee480',
   modules: ['features/clips/clipRules.ts', 'shared/api/clipRefusals.ts'],
   directModules: ['features/clips/clipExtension.ts'],
+  runSnapshot: true,
   functions: ['clipServerKey', 'clipHidden', 'manageAllowed', 'clipDomKey', 'extendAllowed', 'replaceAllowed',
     'extensionActive', 'extensionBusy', 'pendingTiles', 'deleteRefusalText', 'clipOpsRefusal'],
   project(label, data, env) {
