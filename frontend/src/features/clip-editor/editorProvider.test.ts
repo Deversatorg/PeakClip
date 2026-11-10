@@ -40,3 +40,20 @@ it('owns one lazy editor runtime per page and releases it on page disposal', asy
   await first.open('run-b', 'c2', 'edit')
   expect(openRunForEditing).toHaveBeenCalledOnce()
 })
+
+it('keeps run clips and job context on their own page through a dialog close', () => {
+  const first = createEditorProvider()
+  const second = createEditorProvider()
+  const clips = [{ uid: 'a', title: 'First' }, { uid: 'b', title: 'Second' }]
+
+  first.runSnapshot.setJob('job-a')
+  first.runSnapshot.setClips(clips, true)
+  first.commands.close()
+  expect(first.runSnapshot.getSnapshot()).toEqual({ jobId: 'job-a', clips, partial: true })
+  expect(second.runSnapshot.getSnapshot()).toEqual({ jobId: null, clips: [], partial: false })
+
+  first.runSnapshot.dropClip('a')
+  expect(first.runSnapshot.getSnapshot().clips).toEqual([clips[1]])
+  first.dispose()
+  expect(first.runSnapshot.getSnapshot()).toEqual({ jobId: null, clips: [], partial: false })
+})
