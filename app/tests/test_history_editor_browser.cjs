@@ -205,23 +205,32 @@ browserTest('the same clip opens from history with its server file after leaving
   await page.locator('#clipStageClose').click();
   currentReply = running;
   resumeOnHome = true;
+  // Duplicate polling is an extra timer, so the timers of the resumed run must
+  // be created under the test clock: install it before the run is resumed.
+  await page.clock.install();
   await page.evaluate(async () => {
     const { runStore } = await import('/src/features/run/runStore.ts');
     await runStore.discover();
   });
   await page.locator('a[href="/"]').first().click();
   await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
-  await page.clock.install();
-  await page.clock.pauseAt(new Date());
-  const beforeTicks = state.seen.filter(request => request.path === `/api/jobs/${runId}`).length;
-  await page.evaluate(async () => {
-    const { runStore } = await import('/src/features/run/runStore.ts');
-    await runStore.tick();
-    await runStore.tick();
-  });
-  const afterTicks = state.seen.filter(request => request.path === `/api/jobs/${runId}`).length;
-  assert.equal(afterTicks - beforeTicks, 2, 'two explicit ticks after history must issue exactly two GETs');
-  recorded.pollsAfterReturn = afterTicks - beforeTicks;
+  await page.clock.pauseAt(Date.now() + 60_000);
+  if (process.env.SNAPSHOT_EXTRA_POLLER) await page.evaluate(id => {
+    // Control: a second poller must turn this scenario red.
+    setInterval(() => { void fetch(`/api/jobs/${id}`) }, 1200);
+  }, runId);
+  const jobGets = () => state.seen.filter(request => request.path === `/api/jobs/${runId}`).length;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 400));
+  await settle();
+  const polls = [];
+  for (let i = 0; i < 3; i++) {
+    const before = jobGets();
+    await page.clock.runFor(1200);
+    await settle();
+    polls.push(jobGets() - before);
+  }
+  assert.deepEqual(polls, [1, 1, 1], 'one poll interval after history must issue exactly one job GET');
+  recorded.pollsAfterReturn = polls;
   if (process.env.DUMP_RUN_SNAPSHOT) fs.writeFileSync(process.env.DUMP_RUN_SNAPSHOT,
     JSON.stringify(recorded, null, 2) + '\n');
   assert.deepEqual(state.errors, []);
