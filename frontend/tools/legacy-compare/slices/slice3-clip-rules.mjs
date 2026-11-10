@@ -246,6 +246,7 @@ export default {
   modules: ['features/clips/clipRules.ts', 'shared/api/clipRefusals.ts'],
   directModules: ['features/clips/clipExtension.ts'],
   runSnapshot: true,
+  runFlags: true,
   functions: ['clipServerKey', 'clipHidden', 'manageAllowed', 'clipDomKey', 'extendAllowed', 'replaceAllowed',
     'extensionActive', 'extensionBusy', 'pendingTiles', 'deleteRefusalText', 'clipOpsRefusal'],
   project(label, data, env) {
@@ -364,7 +365,7 @@ export default {
       from: 'return replaceAllowedOf(runRules())',
       to: 'return extendAllowedOf(runRules())',
     },
-    { id: 'legacy-run-rules-single', file: 'legacy.js', from: 'single: RUN_SINGLE', to: 'single: RUN_UNION' },
+    { id: 'legacy-run-rules-single', file: 'legacy.js', from: 'single: runFlags.single', to: 'single: runFlags.union' },
     { id: 'legacy-refusal-loses-quota', file: 'legacy.js', from: 'quota: quotaRefusal', to: "quota: () => ''" },
   ],
 }

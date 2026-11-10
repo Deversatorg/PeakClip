@@ -107,6 +107,7 @@ npm run compare:legacy -- --slice all --mutations      # плюс проверк
 
 С этапа 6 часть состояния страницы живёт не в переменных `legacy.js`, а у провайдера страницы. Случаи срезов по-прежнему задают его старыми именами. На новой стороне эти имена — свойства настоящих объектов:
 - `runSnapshot: true` — `CURRENT_JOB`, `LAST_CLIPS` и `LAST_PARTIAL` у `features/run/editorRunSnapshot` (6.1б, срезы 3, 14, 15);
+- `runFlags: true` — `RUN_SETTLED`, `RUN_COMPARISON`, `RUN_SEQUENTIAL`, `RUN_SINGLE`, `RUN_UNION` — поля объекта флагов страницы, без приведения к boolean: срез кладёт в них сырые значения (6.3, срез 3);
 - `editorSession: true` — `STAGE_KEYS` и `STAGE_KEY` у `features/clip-editor/editorSessionState` (6.2, срезы 14, 15).
 
 ## Что и как сравнивается

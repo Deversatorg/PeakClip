@@ -28,6 +28,7 @@ import { createClipExtension, type ClipExtension } from './features/clips/clipEx
 import { sliceLegacy } from './test/legacySlice'
 import { createEditorRunSnapshot, type EditorRunSnapshotStore } from './features/run/editorRunSnapshot'
 import { EditorSession } from './features/clip-editor/editorSession'
+import { createRunFlags, type RunFlagsStore } from './features/clips/runFlags'
 
 // Удаление, дорезка и замена клипов в legacy.js (план управления клипами, этапы 2
 // и 6). Обещание человеку про удаление одно: «Отменить» в течение DELETE_DELAY
@@ -104,9 +105,7 @@ interface Answer {
 
 // Всё, что тест берёт у вырезанного legacy.js или подменяет в нём по ходу.
 interface Scope {
-  RUN_SETTLED: boolean
-  RUN_UNION: boolean
-  RUN_SEQUENTIAL: boolean
+  runFlags: RunFlagsStore
   editorSession: EditorSession
   stageKeys(): readonly string[]
   stageKey(): string | null
@@ -147,6 +146,12 @@ interface Scope {
 }
 
 let scope: Scope
+
+function settledFlags(data: Parameters<RunFlagsStore['settle']>[0]): RunFlagsStore {
+  const flags = createRunFlags()
+  flags.settle(data)
+  return flags
+}
 
 // Задание и последний ответ сервера держит снимок провайдера страницы (6.1б).
 function runSnapshotWith(jobId: string, clips: Clip[]): EditorRunSnapshotStore {
@@ -206,8 +211,8 @@ beforeEach(() => {
     {
       DELETE_DELAY: 5000,
       SERVICE_MODE: true,
-      RUN_SETTLED: true,
-      RUN_COMPARISON: false,
+      // Флаги прогона (6.3): законченный обычный прогон.
+      runFlags: settledFlags({}),
       // Порядок карточек и открытая на сцене — у сессии окна (6.2).
       editorSession: new EditorSession(),
       runSnapshot: runSnapshotWith('job-1', [{ uid: 'u1', clip: 'clip_1.mp4' }, { clip: 'clip_2_старый.mp4' }]),
@@ -255,9 +260,6 @@ beforeEach(() => {
       encodeURIComponent,
       console,
       // Дорезка и замена (этап 6)
-      RUN_SEQUENTIAL: false,
-      RUN_SINGLE: false,
-      RUN_UNION: false,
       LOCAL_OP_HOLD: 15000,
       EXT_POLL_MS: 2000,
       MOMENTS_LIST: null,
@@ -406,7 +408,7 @@ it('новый прогон во время задержки: удаление �
 })
 
 it('нельзя удалять — ничего не происходит', () => {
-  scope.RUN_SETTLED = false
+  scope.runFlags.reset()
   scope.requestClipDelete('u1', true)
   expect(timers.length).toBe(0)
   expect(renders.length).toBe(0)
@@ -580,10 +582,9 @@ it('окно открыто на заменённом клипе — перех�
 })
 
 it('нельзя дорезать — запрос не уходит', async () => {
-  scope.RUN_UNION = true
+  scope.runFlags.settle({ ranking_groups: { mode: 'chat_ml_union' } })
   expect(await scope.requestClipOps('/clips', { count: 1 })).toBeNull()
-  scope.RUN_UNION = false
-  scope.RUN_SEQUENTIAL = true
+  scope.runFlags.settle({ sequential: true })
   expect(await scope.requestClipReplace('u1')).toBeNull()
   expect(fetches.length).toBe(0)
 })

@@ -111,6 +111,22 @@ export async function buildSide(kind, slice, { reader }) {
     })
   }
 
+  // С 6.3 флаги прогона — у runFlags страницы (features/clips/runFlags). Срез 3
+  // нарочно кладёт в них сырые значения (0, 'yes', NaN): правила обязаны
+  // вести себя как раньше на любом входе. Поэтому здесь не настоящее
+  // хранилище, а объект с теми же полями без приведения к boolean —
+  // само хранилище проверяет runFlags.test.ts.
+  if (kind === 'new' && slice.runFlags) {
+    /** @type {Record<string, unknown>} */
+    const flags = {}
+    sandbox.runFlags = flags
+    for (const [name, field] of [['RUN_SETTLED', 'settled'], ['RUN_COMPARISON', 'comparison'],
+      ['RUN_SEQUENTIAL', 'sequential'], ['RUN_SINGLE', 'single'], ['RUN_UNION', 'union']]) {
+      Object.defineProperty(sandbox, name, { configurable: true, enumerable: true,
+        get: () => flags[field], set: (/** @type {unknown} */ value) => { flags[field] = value } })
+    }
+  }
+
   // С 6.2 порядок карточек и открытая на сцене — у editorSession. Случаи задают
   // их прежними STAGE_KEYS и STAGE_KEY; на новой стороне это свойства настоящей
   // сессии. Ключ, которого нет в порядке, страница открыть не может: случай,

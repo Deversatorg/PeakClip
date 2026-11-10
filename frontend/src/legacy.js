@@ -94,6 +94,7 @@ import {
   setMusicPick, persistMusicPick,
 } from './features/clip-editor/musicPickStore';
 import { createRunResults } from './features/run/runResults';
+import { createRunFlags } from './features/clips/runFlags';
 import { ownerTag } from './shared/storage/runMark';
 import { healthStore } from './features/run/healthStore';
 // Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
@@ -266,8 +267,9 @@ const stage = createStageController({
    (features/clips/clipDeletes, ниже — clipDeletes). */
 const DELETE_DELAY = 5000;
 let SERVICE_MODE = false;     // аккаунты и база есть (/api/health → auth): удалять есть где
-let RUN_SETTLED = false;      // прогон закончен — набор больше не пополняется
-let RUN_COMPARISON = false;   // слепое сравнение: оценка идёт по всему набору, удалять нельзя
+// Что прогон сказал о наборе, когда закончился: закончен, сравнение, «подряд»,
+// один клип, два топа — features/clips/runFlags (6.3).
+const runFlags = createRunFlags();
 
 /* Дорезка и замена (план управления клипами, этап 6). Правду о том, что
    режется, держит сервер — поле extension прогона: операции с состоянием
@@ -275,9 +277,6 @@ let RUN_COMPARISON = false;   // слепое сравнение: оценка �
    и пометки «Заменяю…», а набор клипов берёт из того же ответа: место нового
    клипа (замена — на место старого) задаёт сервер. Дорезка, операции и опрос —
    features/clips/clipExtension (ниже — clipExtension). */
-let RUN_SEQUENTIAL = false;   // «подряд»: части не заменяются, дорезаются следующие
-let RUN_SINGLE = false;       // готовый Twitch Clip: клип один, дорезать и заменить нечем
-let RUN_UNION = false;        // два топа: набор только уменьшается
 const LOCAL_OP_HOLD = 15000;  // сколько держать принятую операцию, которой нет в опросе
 const EXT_POLL_MS = 2000;
 const editorOperations = editorProvider.operations.provide(() => createEditorOperations({
@@ -494,11 +493,7 @@ function resetResultsView(platform) {
   // Набор нового прогона пополняется до самого конца: удалять из него можно
   // только потом. Отложенные удаления прошлого прогона доходят сами — у
   // каждого свой прогон в ключе.
-  RUN_SETTLED = false;
-  RUN_COMPARISON = false;
-  RUN_SEQUENTIAL = false;
-  RUN_SINGLE = false;
-  RUN_UNION = false;
+  runFlags.reset();
   clipExtension.reset();
   clipRatings.reset();
   restoreStore.clear();
@@ -2339,12 +2334,12 @@ function clipDeletePorts() {
 function runRules() {
   return {
     serviceMode: SERVICE_MODE,
-    settled: RUN_SETTLED,
-    comparison: RUN_COMPARISON,
+    settled: runFlags.settled,
+    comparison: runFlags.comparison,
     job: runSnapshot.jobId,
-    union: RUN_UNION,
-    single: RUN_SINGLE,
-    sequential: RUN_SEQUENTIAL,
+    union: runFlags.union,
+    single: runFlags.single,
+    sequential: runFlags.sequential,
     deck: () => $('clipDeck'),
   };
 }
@@ -2370,23 +2365,19 @@ function syncManage() {
   const add = $('clipAddBtn');
   if (add) {
     // В «подряд» добавляются не «ещё моменты», а следующие части записи.
-    const key = RUN_SEQUENTIAL ? 'js_clip_add_seq' : 'js_clip_add';
+    const key = runFlags.sequential ? 'js_clip_add_seq' : 'js_clip_add';
     add.setAttribute('data-i18n', key);
-    add.textContent = tk(key, RUN_SEQUENTIAL ? '+ Следующие части' : '+ Ещё клип');
+    add.textContent = tk(key, runFlags.sequential ? '+ Следующие части' : '+ Ещё клип');
   }
   const pick = $('clipPickBtn');
-  if (pick) pick.hidden = RUN_SEQUENTIAL;
-  if (!extendAllowed() || RUN_SEQUENTIAL) closeMoments();
+  if (pick) pick.hidden = runFlags.sequential;
+  if (!extendAllowed() || runFlags.sequential) closeMoments();
   syncOpsMarks();
 }
 
 /* Прогон закончился любым исходом: набор больше не пополняется. */
 function settleRun(data) {
-  RUN_SETTLED = true;
-  RUN_COMPARISON = !!(data && data.comparison);
-  RUN_SEQUENTIAL = !!(data && data.sequential);
-  RUN_SINGLE = !!(data && data.single_clip);
-  RUN_UNION = !!(data && data.ranking_groups && data.ranking_groups.mode === 'chat_ml_union');
+  runFlags.settle(data);
   // Дорезка, начатая раньше (до перезагрузки страницы, в другой вкладке), —
   // её заготовки видны сразу, а сообщения о прошлых исходах не всплывают.
   adoptExtension(data && data.extension, false);
