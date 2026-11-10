@@ -18,12 +18,18 @@ PAGES = {
     # профиле, но разметкой оно часть главной.
     # ClipCardShell.jsx, ClipMedia.jsx и verdict.ts — разметка и тексты
     # карточки клипа (оценка, слой заголовка, вердикт), которые React взял
-    # у legacy.js.
-    "main": ["components/RunTool.jsx", "components/ClipStage.jsx", "legacy.js",
+    # у legacy.js. Старая форма запуска (RunTool.jsx, formVersion.ts) удалена в
+    # 5.3: умолчания формы — formModel.ts. Модель карточки, ключи колоды,
+    # оценка и прогон страницы ушли из legacy.js в модули (этапы 5–6).
+    "main": ["components/ClipStage.jsx", "legacy.js",
              "features/run/RunForm.tsx", "features/run/SourceCard.tsx",
              "features/run/YoutubePreview.tsx", "features/run/ParamsCard.tsx",
              "features/run/MethodCard.tsx", "features/run/SeqTimeline.tsx",
-             "features/run/formVersion.ts", "clipGrades.js",
+             "features/run/formModel.ts", "features/run/runResults.ts",
+             "clipGrades.js",
+             "features/clips/deckModel.ts",
+             "features/clip-editor/clipCardModel.ts",
+             "features/clip-editor/ClipRating.jsx",
              "features/clip-editor/ClipCardShell.jsx",
              "features/clip-editor/ClipMedia.jsx",
              "features/clips/verdict.ts"],
