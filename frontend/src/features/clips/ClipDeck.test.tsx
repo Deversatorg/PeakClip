@@ -74,3 +74,40 @@ it('focus goes to the asked tile, the flash fades, the neighbour is the next or 
   act(() => store.clear())
   expect(view.container.querySelectorAll('.cliptile')).toHaveLength(0)
 })
+
+it('a tile click opens the clip; its action buttons delete or replace without opening', () => {
+  const store = createDeckStore()
+  const commands = { open: vi.fn() }
+  const manage = { remove: vi.fn(), replace: vi.fn() }
+  const view = render(<ClipDeck store={store} commands={commands} manage={manage} />)
+  act(() => {
+    store.setItems([tile('k-a', 'uid-a', 1, 'A'),
+      { kind: 'pending', key: 'op-1', sig: 'op|queued', pending: { domKey: 'op-1', working: false, vertical: false, label: 'Ждёт' } }], 'h')
+    store.setManage(true, true)
+  })
+  const deck = view.container.querySelector('#clipDeck')!
+  const a = deck.querySelector<HTMLElement>('.cliptile[data-server-key="uid-a"]')!
+  a.querySelector<HTMLElement>('.cliptile__open')!.click()
+  a.querySelector<HTMLElement>('.cliptile__rank')!.click()
+  a.querySelector<HTMLElement>('.cliptile__act--delete')!.click()
+  a.querySelector<HTMLElement>('.cliptile__act--replace svg')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  deck.querySelector<HTMLElement>('.cliptile--pending')!.click()
+  expect(commands.open.mock.calls).toEqual([['k-a'], ['k-a'], ['op-1']])
+  expect(manage.remove.mock.calls).toEqual([['uid-a', true]])
+  expect(manage.replace.mock.calls).toEqual([['uid-a']])
+})
+
+it('a tile being replaced keeps its buttons inert', () => {
+  const store = createDeckStore()
+  const manage = { remove: vi.fn(), replace: vi.fn() }
+  const view = render(<ClipDeck store={store} manage={manage} />)
+  act(() => {
+    store.setItems([tile('k-a', 'uid-a', 1, 'A')], 'h')
+    store.setReplacing(new Set(['uid-a']), 'Заменяю…')
+  })
+  const a = view.container.querySelector<HTMLElement>('.cliptile[data-server-key="uid-a"]')!
+  a.querySelector<HTMLElement>('.cliptile__act--delete')!.click()
+  a.querySelector<HTMLElement>('.cliptile__act--replace')!.click()
+  expect(manage.remove).not.toHaveBeenCalled()
+  expect(manage.replace).not.toHaveBeenCalled()
+})

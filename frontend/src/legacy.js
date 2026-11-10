@@ -2286,14 +2286,6 @@ function closeStage() { stage.close(); }
 function releaseStage() { stage.release(); }
 function stepStage(delta) { stage.step(delta); }
 
-function handleTileClick(e) {
-  // Вся плитка открывает клип, кроме панели действий — у неё своё
-  // (handleClipManageClick).
-  const tile = e.target.closest('.cliptile');
-  if (!tile || e.target.closest('.cliptile__actions')) return;
-  openStage(tile.dataset.clipKey);
-}
-
 /* Название правят в карточке, а ищут клип по плитке: разойтись им нельзя. */
 function syncTileTitle(card) {
   const input = card && card.querySelector('.clip__title-input');
@@ -2437,7 +2429,7 @@ function showClipToast(text, { undoKey = '', error = false } = {}) {
     error, undoKey,
     undoLabel: undoKey ? t(currentTr(), 'js_undo', 'Отменить') : '',
     undoMs: DELETE_DELAY,
-  });
+  }, pkey => undoClipDelete(pkey));
 }
 
 function deleteRefusalText(code) {
@@ -2672,7 +2664,7 @@ function momentsPanelPorts() {
     button: () => $('clipPickBtn'),
     job: () => runSnapshot.jobId,
     fetch: jobId => fetchMoments(jobId),
-    draw: (box, view) => renderMomentsPanel(box, view),
+    draw: (box, view) => renderMomentsPanel(box, view, momentsActions),
     clear: box => clearMomentsPanel(box),
     texts: () => { const tr = currentTr(); return (key, fallback) => t(tr, key, fallback); },
     showList: list => renderMomentList(list),
@@ -2685,6 +2677,15 @@ function momentsPanelPorts() {
 }
 
 function closeMoments() { momentsPanel.close(); }
+// Нажатия в панели (6.3в): крестик возвращает фокус на «Выбрать момент».
+const momentsActions = {
+  close: () => {
+    closeMoments();
+    const pick = $('clipPickBtn');
+    if (pick) pick.focus();
+  },
+  pick: (button, kind) => { pickMoment(button, kind); },
+};
 function toggleMoments() { momentsPanel.toggle(); }
 function loadMoments() { return momentsPanel.load(); }
 function renderMomentList(list) { momentsPanel.show(list); }
@@ -2720,46 +2721,6 @@ function momentListView(list) {
       instead: say('js_moment_instead', 'Поставить вместо…'),
     },
   };
-}
-
-function handleClipManageClick(e) {
-  const undo = e.target.closest('.cliptoast__undo');
-  if (undo) { undoClipDelete(undo.dataset.undoKey); return; }
-  const del = e.target.closest('.cliptile__act--delete');
-  if (del) {
-    const tile = del.closest('.cliptile');
-    if (tile) requestClipDelete(tile.dataset.serverKey, true);
-    return;
-  }
-  if (e.target.closest('#clipStageDelete')) {
-    const card = stageCard(stageKey());
-    if (card) requestClipDelete(card.dataset.serverKey, false);
-    return;
-  }
-  const swap = e.target.closest('.cliptile__act--replace');
-  if (swap) {
-    const tile = swap.closest('.cliptile');
-    if (tile) requestClipReplace(tile.dataset.serverKey);
-    return;
-  }
-  if (e.target.closest('#clipStageReplace')) {
-    const card = stageCard(stageKey());
-    if (card) requestClipReplace(card.dataset.serverKey);
-    return;
-  }
-  const add = e.target.closest('#clipAddBtn');
-  if (add) { requestClipAdd(add); return; }
-  if (e.target.closest('#clipPickBtn')) { toggleMoments(); return; }
-  if (e.target.closest('.clipmoments__close')) {
-    closeMoments();
-    const pick = $('clipPickBtn');
-    if (pick) pick.focus();
-    return;
-  }
-  const momentAdd = e.target.closest('.clipmoment__add');
-  if (momentAdd) { pickMoment(momentAdd, 'add'); return; }
-  const momentReplace = e.target.closest('.clipmoment__replace');
-  if (momentReplace) pickMoment(momentReplace, 'replace');
 }
 
 // Раскрытие деталей больше не нуждается в обработчике: <details> открывается
@@ -3150,13 +3111,31 @@ function burnSingleCard(card, tr) {
   return titleBurn.burn(card, tr);
 }
 
-for (const handler of [handleRevealTab, handleTileClick, handleClipManageClick, handleCtaSync]) {
+for (const handler of [handleRevealTab, handleCtaSync]) {
   document.addEventListener('click', handler, { signal: pageSignal });
 }
 
 // React owns the dialog controls and native close event. The card and media
 // operations stay here until the editor controller is migrated.
-const stopStageCommands = editorProvider.bindStage({ close: closeStage, step: stepStage, release: releaseStage });
+const stopStageCommands = editorProvider.bindStage({
+  open: openStage, close: closeStage, step: stepStage, release: releaseStage,
+});
+// Кнопки управления набором — тоже React (6.3в): плитка, окно, полоса над
+// колодой. Что разрешено и что сказать, решают функции ниже.
+const stopManageCommands = editorProvider.bindManage({
+  remove: (serverKey, fromTile) => requestClipDelete(serverKey, fromTile),
+  replace: serverKey => { requestClipReplace(serverKey); },
+  removeOpen: () => {
+    const card = stageCard(stageKey());
+    if (card) requestClipDelete(card.dataset.serverKey, false);
+  },
+  replaceOpen: () => {
+    const card = stageCard(stageKey());
+    if (card) requestClipReplace(card.dataset.serverKey);
+  },
+  add: button => { requestClipAdd(button); },
+  toggleMoments: () => toggleMoments(),
+});
 
 // «Вшить во все клипы» в шапке колоды — React (BurnAllButton, порция 5.6.2):
 // подтверждённый щелчок запускает тот же пакет, что и меню карточки.
@@ -3256,6 +3235,7 @@ function renderPlot(url) {
     historyOpen.dispose();
     stopResults();
     stopStageCommands();
+    stopManageCommands();
     pageListeners.abort();
     clipCardShellHost.disposeOwned();
   } };

@@ -20,6 +20,7 @@ export interface EditorHost {
   readonly results: EditorProvider['results']
   readonly session: EditorProvider['session']
   readonly commands: EditorProvider['commands']
+  readonly manage: EditorProvider['manage']
 }
 
 const loadLegacy = () => import('../../legacy') as Promise<EditorModule>
@@ -54,6 +55,7 @@ export function createEditorHost(
     results: provider.results,
     session: provider.session,
     commands: provider.commands,
+    manage: provider.manage,
     start,
     async open(jobId, candidateId, intent = null) {
       const mine = ++ticket
@@ -72,7 +74,7 @@ export function createEditorHost(
 }
 
 /** Хост на время жизни страницы: снятие страницы — dispose. */
-export function useEditorHost(): Pick<EditorHost, 'start' | 'open' | 'results' | 'session' | 'commands'> {
+export function useEditorHost(): Pick<EditorHost, 'start' | 'open' | 'results' | 'session' | 'commands' | 'manage'> {
   const host = useRef<EditorHost | null>(null)
   const [provider] = useState(createEditorProvider)
   useEffect(() => {
@@ -87,6 +89,7 @@ export function useEditorHost(): Pick<EditorHost, 'start' | 'open' | 'results' |
     results: provider.results,
     session: provider.session,
     commands: provider.commands,
+    manage: provider.manage,
     start: () => host.current?.start() ?? Promise.resolve(false),
     open: (jobId, candidateId, intent) => host.current?.open(jobId, candidateId, intent) ?? Promise.resolve(),
   }), [provider])

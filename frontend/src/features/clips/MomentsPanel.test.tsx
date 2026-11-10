@@ -1,5 +1,5 @@
 import { render } from '@testing-library/react'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import MomentsPanel from './MomentsPanel'
 
 const labels = {
@@ -38,4 +38,17 @@ it('загрузка и ошибка — одна строка без шапки
   expect(container.innerHTML).toBe('<p class="clipmoments__note">Загружаю</p>')
   rerender(<MomentsPanel view={{ kind: 'error', text: 'Сбой' }} />)
   expect(container.innerHTML).toBe('<p class="clipmoments__note clipmoments__note--error">Сбой</p>')
+})
+
+it('нажатия уходят странице: крестик закрывает, «Добавить» и «Заменить» отдают свою кнопку', () => {
+  const actions = { close: vi.fn(), pick: vi.fn() }
+  const { container } = render(<MomentsPanel actions={actions} view={{ kind: 'list', labels, rows: [row],
+    choices: [{ key: 'u1', label: '1. Клип' }] }} />)
+  container.querySelector<HTMLElement>('.clipmoments__close')!.click()
+  const add = container.querySelector<HTMLElement>('.clipmoment__add')!
+  const replace = container.querySelector<HTMLElement>('.clipmoment__replace')!
+  add.click()
+  replace.click()
+  expect(actions.close).toHaveBeenCalledOnce()
+  expect(actions.pick.mock.calls).toEqual([[add, 'add'], [replace, 'replace']])
 })

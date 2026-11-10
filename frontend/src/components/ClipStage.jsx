@@ -3,7 +3,9 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useI18n } from '../useI18n';
 
 /** @type {import('../features/clip-editor/editorProvider').StageCommands} */
-const NOOP_COMMANDS = { close() {}, step(_delta) {}, release() {} };
+const NOOP_COMMANDS = { open(_key) {}, close() {}, step(_delta) {}, release() {} };
+/** @type {Pick<import('../features/clip-editor/editorProvider').ManageCommands, 'removeOpen' | 'replaceOpen'>} */
+const NOOP_MANAGE = { removeOpen() {}, replaceOpen() {} };
 
 /* Окно правки клипа. Одно на два места: главная (RunForm — сразу после
    нарезки) и вкладка истории в профиле (ClipHistoryTab). React выводит счётчик
@@ -14,7 +16,7 @@ const NOOP_COMMANDS = { close() {}, step(_delta) {}, release() {} };
    то, откуда открыли, — всё это браузер делает сам. В окне входа тот же
    минимум пришлось писать руками (components/auth/AuthModal.jsx), и
    повторять это второй раз незачем. */
-export default function ClipStage({ session, commands = NOOP_COMMANDS }) {
+export default function ClipStage({ session, commands = NOOP_COMMANDS, manage = NOOP_MANAGE }) {
   const { t } = useI18n();
   const dialogRef = useRef(null);
   useEffect(() => {
@@ -67,6 +69,7 @@ export default function ClipStage({ session, commands = NOOP_COMMANDS }) {
           {/* Заменить открытый клип другим моментом. Скрыта там же, где
                «Удалить», и ещё в «подряд» и в режиме двух топов. */}
           <button type="button" className="clipstage__replace" id="clipStageReplace" hidden
+                  onClick={() => manage.replaceOpen()}
                   data-i18n-aria="js_clip_replace" aria-label="Заменить клип">
             <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path d="M4 7.5h10.5M12 4.5l3 3-3 3M16 12.5H5.5M8 9.5l-3 3 3 3"
@@ -75,6 +78,7 @@ export default function ClipStage({ session, commands = NOOP_COMMANDS }) {
             </svg>
           </button>
           <button type="button" className="clipstage__delete" id="clipStageDelete" hidden
+                  onClick={() => manage.removeOpen()}
                   data-i18n-aria="js_clip_delete" aria-label="Удалить клип">
             <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path d="M3.5 5.5h13M8 5.5V3.8h4v1.7M5.2 5.5l.9 11h7.8l.9-11M8.4 8.5v5.5M11.6 8.5v5.5"
