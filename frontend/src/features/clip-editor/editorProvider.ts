@@ -1,6 +1,7 @@
 import { createEditorOperationProvider } from './editorOperationProvider'
 import type { EditorOperations } from './editorOperations'
 import { createEditorResultChannel } from './editorResultChannel'
+import { createEditorRunSnapshot } from '../run/editorRunSnapshot'
 import { EditorSession } from './editorSession'
 import type { EditorIntent, EditorModule, EditorRuntime } from './editorRuntime'
 
@@ -15,6 +16,7 @@ export interface StageCommands {
 export function createEditorProvider() {
   const operations = createEditorOperationProvider<EditorOperations>()
   const resultChannel = createEditorResultChannel()
+  const runSnapshot = createEditorRunSnapshot()
   const session = new EditorSession()
   let runtime: EditorRuntime | null = null
   let stage: StageCommands | null = null
@@ -27,6 +29,7 @@ export function createEditorProvider() {
   const provider = {
     operations,
     resultChannel,
+    runSnapshot,
     results: resultChannel.results,
     session,
     commands,
@@ -42,6 +45,7 @@ export function createEditorProvider() {
       const current = runtime
       runtime = null
       current?.dispose?.()
+      runSnapshot.reset()
     },
     bindStage(next: StageCommands): () => void {
       stage = next
