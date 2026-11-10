@@ -1,10 +1,11 @@
 /* Срез 1: музыкальная лента (shared/media/musicLane.ts).
 
-   Что сверяется: 15 функций ленты. Семь чистых (clampTo, clockFine, laneAt,
-   slipTo, trimTo, findDrop, loudnessAt) пришли из модуля как есть, восемь
+   Что сверяется: 14 функций ленты. Восемь чистых (clampTo, clockFine, laneAt,
+   slipBase, slipTo, trimTo, findDrop, loudnessAt) пришли из модуля, шесть
    читают карточку клипа и остались в legacy.js обёртками (musicLane,
-   trackDuration, clipDuration, clipPeak, musicFragment, slipBase,
-   dropUnderPeak, seatFragment) над чистым ядром модуля.
+   trackDuration, clipDuration, clipPeak, musicFragment, seatFragment) над чистым
+   ядром модуля. Удалённая обёртка slipBase сравнивается с чистым ядром на
+   аргументах из карточки; dropUnderPeak нужен старой стороне для seatFragment.
 
    Входы: карточки без ленты, без блока .clip__music, с мусором в атрибутах;
    выборы с NaN, строками, null; формы звука с дырами и мусором в пиках. */
@@ -92,19 +93,13 @@ function pickOf(r) {
   return p
 }
 
-/**
- * Карточка и выбор «на пороге приклейки»: край области лежит в 0,055 с от края
- * трека или клипа, и порог 0,05 решает иначе, чем 0,06. Случайный вход почти
- * никогда сюда не попадает: начало и место округляются до десятых секунды, а
- * край должен совпасть с краем трека или клипа с точностью до сотых.
- * @param {Rng} r
- */
+/** Карточка на пороге приклейки края музыкального фрагмента (0,055 с). */
 function thresholdCase(r) {
   const tenth = (/** @type {number} */ x) => Math.round(x * 10) / 10
   const length = r.pick([3, 4, 5, 8, 10])
-  const trackEnd = tenth(rnd(r, length, 60)) // start + length
-  const clipEnd = tenth(rnd(r, length, 60)) // offset + length
-  const atTrack = r.chance(0.5) // порог у конца трека, иначе у конца клипа
+  const trackEnd = tenth(rnd(r, length, 60))
+  const clipEnd = tenth(rnd(r, length, 60))
+  const atTrack = r.chance(0.5)
   const lane = {
     dataset: {},
     shape: { kind: 'full', id: '1', duration: atTrack ? trackEnd + 0.055 : trackEnd, peaks: peaksOf(r, 40, 0), title: 'x', source: 'y' },
@@ -146,8 +141,9 @@ export default {
   base: '4ca9a2a',
   modules: ['shared/media/musicLane.ts'],
   functions: ['clampTo', 'musicLane', 'clockFine', 'trackDuration', 'clipDuration', 'clipPeak', 'laneAt', 'musicFragment',
-    'slipBase', 'slipTo', 'trimTo', 'findDrop', 'dropUnderPeak', 'seatFragment', 'loudnessAt'],
+    'slipBase', 'slipTo', 'trimTo', 'findDrop', 'seatFragment', 'loudnessAt'],
   helpers: ['dropTarget'],
+  oldHelpers: ['dropUnderPeak'],
   oldConsts: ['MIN_FRAGMENT', 'PREVIEW_SECONDS', 'LANE_MARGIN'],
   sameConsts: ['PREVIEW_SECONDS', 'LANE_MARGIN'],
   cases: {
@@ -157,13 +153,16 @@ export default {
     clipDuration: (r) => ({ args: [cardOf(r)] }),
     clipPeak: (r) => ({ args: [cardOf(r)] }),
     musicFragment: (r) => ({ args: [cardOf(r), pickOf(r)] }),
-    slipBase: (r) => ({ args: [cardOf(r), pickOf(r)] }),
+    'slipBase/у порога': (r, env) => {
+      const [card, pick] = thresholdCase(r)
+      const args = env.side === 'old'
+        ? [card, pick]
+        : [pick, { trackLen: env.old.trackDuration(card, pick), clipLen: env.old.clipDuration(card) }]
+      return { fn: 'slipBase', args, watch: [pick] }
+    },
     // Пишут в выбор: вместе с результатом сравнивается и выбор после вызова (и после исключения).
-    dropUnderPeak: (r) => ({ args: [cardOf(r), pickOf(r)] }),
     seatFragment: (r) => ({ args: [cardOf(r), pickOf(r)] }),
-    'slipBase/у порога': (r) => ({ fn: 'slipBase', args: thresholdCase(r) }),
-    'dropUnderPeak/у порога': (r) => ({ fn: 'dropUnderPeak', args: thresholdCase(r) }),
-    'dropUnderPeak/нет блока': (r) => ({ fn: 'dropUnderPeak', args: [cardWithoutBox(r), pickOf(r)] }),
+    'seatFragment/у порога': (r) => ({ fn: 'seatFragment', args: thresholdCase(r) }),
     'seatFragment/нет блока': (r) => ({ fn: 'seatFragment', args: [cardWithoutBox(r), pickOf(r)] }),
     clampTo: (r) => ({ args: [num(r), num(r), num(r)] }),
     clockFine: (r) => ({ args: [num(r)] }),

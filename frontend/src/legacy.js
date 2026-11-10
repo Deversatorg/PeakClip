@@ -61,7 +61,7 @@ import {
   rememberStyle, recallStyle, pickStyle,
 } from './titleStyle.js';
 import {
-  colorDefaults, parseColorGrade, pickColorGrade, previewFilter,
+  colorDefaults, parseColorGrade, pickColorGrade,
 } from './colorGrade.js';
 // Шкала беты — своя, с лабораторной (clipGrades.js выше) не путать: у беты 0 — сломанный клип.
 import {
@@ -95,17 +95,15 @@ import { isTerminalJob } from './features/run/jobStatus';
 import { ownerTag } from './shared/storage/runMark';
 import { healthStore } from './features/run/healthStore';
 // Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
-// (trackDuration, clipDuration, clipPeak, musicFragment, slipBase, dropUnderPeak,
-// seatFragment), остаются здесь обёртками с прежними именами; чистые ядра
+// (trackDuration, clipDuration, clipPeak, musicFragment, seatFragment),
+// остаются здесь обёртками с прежними именами; чистые ядра
 // импортируются под теми же именами с суффиксом Of.
 import {
-  LANE_MARGIN, PREVIEW_SECONDS, clampTo, clockFine, laneAt, loudnessAt, slipTo, trimTo,
+  PREVIEW_SECONDS,
   clipDuration as clipDurationOf,
   clipPeak as clipPeakOf,
-  dropUnderPeak as dropUnderPeakOf,
   musicFragment as musicFragmentOf,
   seatFragment as seatFragmentOf,
-  slipBase as slipBaseOf,
   trackDuration as trackDurationOf,
 } from './shared/media/musicLane';
 // Вставка под клипом — чистые функции геометрии, часов и ключей; рисование и
@@ -1269,10 +1267,6 @@ function musicFragment(card, pick) {
 }
 
 
-function slipBase(card, pick) {
-  return slipBaseOf(pick, { trackLen: trackDuration(card, pick), clipLen: clipDuration(card) });
-}
-
 /* Всё, что нужно, чтобы искать дроп: форма звука на дорожке, длины и пик клипа.
    Форма и пик — геттеры: ядро читает их само и в прежнем порядке (форма первой,
    пик только если форма есть), как читали, пока функции лезли в карточку сами. */
@@ -1286,10 +1280,6 @@ function dropTarget(card, pick) {
   };
 }
 
-
-function dropUnderPeak(card, pick) {
-  dropUnderPeakOf(pick, dropTarget(card, pick));
-}
 
 function seatFragment(card, pick) {
   seatFragmentOf(pick, dropTarget(card, pick));
@@ -3390,36 +3380,6 @@ function renderPlot(url) {
   show('plot-section');
   $('plotImg').src = encodeURI(url);
 }
-
-
-
-
-
-
-
-
-
-
-
-
-// Hero's React click handler owns the lever; legacy listens only to platform radios.
-
-/* ================= СТЕНА КАНДИДАТОВ =================
-   Фон справа от вводного текста. Смысл ровно один: записи много,
-   и почти всё в ней — обычные кадры. Раз в несколько секунд один
-   загорается цветом источника и получает бирку — это и есть работа
-   инструмента, показанная без единой цифры.
-
-   Ширина колонки задана в CSS через auto-fill, поэтому их число
-   заранее неизвестно: считаем по факту после раскладки и строим
-   столько дорожек, сколько влезло. Каждая дорожка продублирована,
-   чтобы бесконечный сдвиг на -50% смыкался без шва.
-
-   Стена молчит при prefers-reduced-motion и пока она за экраном:
-   гонять таймер ради невидимой декорации незачем. */
-// initHeroDeco and initHeroStage have been replaced by native React components: HeroDeco and HeroStage
-
-
   /* Человек вышел или вошёл другой. На общем компьютере экран прогона
      прежнего человека — его клипы с подписанными ссылками — оставался на
      главной, а опрос продолжал стучаться за ним. Теперь экран сбрасывается,
