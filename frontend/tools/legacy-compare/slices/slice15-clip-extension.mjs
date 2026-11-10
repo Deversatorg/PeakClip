@@ -146,14 +146,15 @@ export default {
   id: 15,
   title: 'дорезка и замена клипов (features/clips/clipExtension)',
   base: '4491859',
-  modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
+  modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts',
+    'features/clips/momentsPanelState.ts'],
   directModules: ['features/clips/clipExtension.ts'],
   runSnapshot: true,
   editorSession: true,
   oldModules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
   functions: ['requestClipOps', 'requestClipAdd', 'requestClipReplace', 'pickMoment', 'adoptExtension', 'applyRunUpdate',
     'announceOps', 'watchExtension', 'stopExtensionWatch', 'openOps', 'extensionBusy', 'replacingTargets', 'pendingTiles'],
-  helpers: ['clipExtensionPorts', 'stageKeys', 'stageKey'],
+  helpers: ['clipExtensionPorts', 'momentsPanelPorts', 'stageKeys', 'stageKey'],
   oldHelpers: ['pollExtension'],
   async: true,
   hostScope(side) {
@@ -255,7 +256,13 @@ export default {
           else if (kind === 'job') box.CURRENT_JOB = a
           else if (kind === 'time') cur.clock += a
           else if (kind === 'stage') { cur.dialog = { open: a }; box.STAGE_KEY = 's'; cur.cards = { s: { dataset: { serverKey: b } } } }
-          else if (kind === 'moments') box.MOMENTS_LIST = a ? [{ candidate_id: 'm1' }, { candidate_id: 'm2' }] : null
+          else if (kind === 'moments') {
+            const list = a ? [{ candidate_id: 'm1' }, { candidate_id: 'm2' }] : null
+            // С 6.3б список панели держит momentsPanel страницы.
+            if (!box.momentsPanel) box.MOMENTS_LIST = list
+            else if (list) box.momentsPanel.show(list)
+            else box.momentsPanel.close()
+          }
           else if (kind === 'allow') { cur.extend = a; cur.replace = b }
         }
         note('end')
@@ -282,6 +289,14 @@ export default {
       // Модуль новой стороны создаётся заново на каждый случай: время и таймеры
       // он берёт у страницы, а состояние начинается пустым, как и у старой.
       if (env.side === 'new') world.clipExtension = world.createClipExtension(world.clipExtensionPorts())
+      // Панель моментов (6.3б) — тоже заново. Срез сверяет нажатия «Добавить» и
+      // «Заменить», а не узел панели: порты узла и рисования здесь пустые,
+      // остальные — настоящие порты страницы.
+      if (env.side === 'new') {
+        world.momentsPanel = world.createMomentsPanel({ ...world.momentsPanelPorts(),
+          box: () => ({ hidden: false }), button: () => null, draw: () => undefined, clear: () => undefined,
+          listView: () => null })
+      }
       cur.fetch = (/** @type {unknown} */ url, /** @type {any} */ init) => {
         const method = init?.method ?? 'GET'
         cur.log.push(['fetch', url, method, init?.body ?? null])
@@ -302,7 +317,7 @@ export default {
           busy: world.extensionBusy(),
           replacing: [...world.replacingTargets()],
           STAGE_KEY: world.STAGE_KEY,
-          MOMENTS_LIST: world.MOMENTS_LIST,
+          MOMENTS_LIST: env.side === 'old' ? world.MOMENTS_LIST : world.momentsPanel.list,
         }),
       }
     },
@@ -349,6 +364,14 @@ export default {
       from: "if (reply.kind === 'signin') { api.stop(); deps.signIn(); return }", to: "if (reply.kind === 'signin') { deps.signIn(); return }" },
     { id: 'ext-two-pollers', file: 'features/clips/clipExtension.ts',
       from: '      if (poller || !jobId) return\n', to: '      if (!jobId) return\n' },
+    // --- features/clips/momentsPanelState.ts (6.3б)
+    { id: 'moments-pick-keeps-picked', file: 'features/clips/momentsPanelState.ts',
+      from: 'list.filter(m => String(m.candidate_id) !== candidate)',
+      to: 'list.filter(m => String(m.candidate_id) === candidate)' },
+    { id: 'moments-refusal-stays-disabled', file: 'features/clips/momentsPanelState.ts',
+      from: '    } else {\n      controls.forEach(el => { el.disabled = false })\n    }\n', to: '    }\n' },
+    { id: 'moments-replace-without-target', file: 'features/clips/momentsPanelState.ts',
+      from: '      if (!target) { if (field && field.focus) field.focus(); return }\n', to: '' },
     // --- legacy.js
     { id: 'ext-follow-lost', file: 'legacy.js',
       from: '    if (follow) openStage(follow);', to: '' },

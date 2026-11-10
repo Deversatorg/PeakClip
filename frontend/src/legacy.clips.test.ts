@@ -262,7 +262,8 @@ beforeEach(() => {
       // Дорезка и замена (этап 6)
       LOCAL_OP_HOLD: 15000,
       EXT_POLL_MS: 2000,
-      MOMENTS_LIST: null,
+      // Панель «Выбрать момент» закрыта (6.3б).
+      momentsPanel: { list: null },
       LOG_AT: 0,
       localStorage: { getItem: () => null },
       tk: (_key: string, fallback: string) => fallback,

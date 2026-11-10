@@ -41,6 +41,7 @@ import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
 import { showToastIn } from './features/clips/toastHost.jsx';
 import { createClipRatings } from './features/clips/clipRatings';
+import { createMomentsPanel } from './features/clips/momentsPanelState';
 import { createVersionActions } from './features/clip-editor/versionActions';
 import { createEditorOperations } from './features/clip-editor/editorOperations';
 import { restorableOf, restoreStore } from './features/clip-editor/restoreStore';
@@ -287,6 +288,7 @@ const editorOperations = editorProvider.operations.provide(() => createEditorOpe
 }));
 const { clipDeletes, clipExtension, titleBurn, framingActions } = editorOperations;
 const clipRatings = clipRatingsOfPage();
+const momentsPanel = createMomentsPanel(momentsPanelPorts());
 const versionActions = versionActionsOfPage();
 
 
@@ -2653,7 +2655,7 @@ function applyRunUpdate(data) {
     renderClips(clips, false, follow);
     if (follow) openStage(follow);
     announceOps(news);
-    if (MOMENTS_LIST && (news.done.length || news.failed.length)) loadMoments();
+    if (momentsPanel.list && (news.done.length || news.failed.length)) loadMoments();
   }
   if (!extensionBusy()) stopExtensionWatch();
 }
@@ -2661,48 +2663,32 @@ function applyRunUpdate(data) {
 /* ---------------- Панель «Выбрать момент» ----------------
    Свободные моменты прогона (GET /api/jobs/{id}/moments): время, сила,
    несколько сообщений чата. Из неё момент добавляется в конец набора или
-   ставится вместо выбранного клипа. */
-let MOMENTS_LIST = null;
-let MOMENTS_TOKEN = 0;
-
-function closeMoments() {
-  MOMENTS_TOKEN++;
-  MOMENTS_LIST = null;
-  const box = $('clipMoments');
-  if (box && !box.hidden) { box.hidden = true; clearMomentsPanel(box); }
-  const btn = $('clipPickBtn');
-  if (btn) btn.setAttribute('aria-expanded', 'false');
+   ставится вместо выбранного клипа. Открыта ли панель, с каким списком, какой
+   ответ ещё ждут и что делает нажатие — features/clips/momentsPanelState
+   (6.3б); здесь — узел, тексты и операции страницы. */
+function momentsPanelPorts() {
+  return {
+    box: () => $('clipMoments'),
+    button: () => $('clipPickBtn'),
+    job: () => runSnapshot.jobId,
+    fetch: jobId => fetchMoments(jobId),
+    draw: (box, view) => renderMomentsPanel(box, view),
+    clear: box => clearMomentsPanel(box),
+    texts: () => { const tr = currentTr(); return (key, fallback) => t(tr, key, fallback); },
+    showList: list => renderMomentList(list),
+    listView: list => momentListView(list),
+    signIn: () => askToSignIn(),
+    replace: (target, candidate) => requestClipReplace(target, candidate),
+    add: candidate => requestClipOps(CLIP_ADD_PATH, { candidate_id: candidate }),
+    added: () => showClipToast(t(currentTr(), 'js_ops_added', 'Режу — новые клипы появятся в конце колоды')),
+  };
 }
 
-function toggleMoments() {
-  const box = $('clipMoments');
-  if (!box) return;
-  if (!box.hidden) { closeMoments(); return; }
-  box.hidden = false;
-  const btn = $('clipPickBtn');
-  if (btn) btn.setAttribute('aria-expanded', 'true');
-  loadMoments();
-}
-
-async function loadMoments() {
-  const box = $('clipMoments');
-  if (!box || box.hidden) return;
-  const tr = currentTr();
-  const token = ++MOMENTS_TOKEN;
-  const jobId = runSnapshot.jobId;
-  if (!MOMENTS_LIST) {
-    renderMomentsPanel(box, { kind: 'loading', text: t(tr, 'js_moments_loading', 'Загружаю моменты…') });
-  }
-  const reply = await fetchMoments(jobId);
-  if (token !== MOMENTS_TOKEN || jobId !== runSnapshot.jobId) return;
-  if (reply.kind === 'signin') { closeMoments(); askToSignIn(); return; }
-  if (reply.kind === 'failed') {
-    renderMomentsPanel(box, { kind: 'error',
-      text: t(tr, 'js_moments_err', 'Не удалось загрузить моменты. Попробуйте ещё раз.') });
-    return;
-  }
-  renderMomentList(reply.moments);
-}
+function closeMoments() { momentsPanel.close(); }
+function toggleMoments() { momentsPanel.toggle(); }
+function loadMoments() { return momentsPanel.load(); }
+function renderMomentList(list) { momentsPanel.show(list); }
+function pickMoment(button, kind) { return momentsPanel.pick(button, kind); }
 
 /* Клипы, вместо которых можно поставить момент: видимые и не занятые заменой. */
 function replaceChoices() {
@@ -2712,13 +2698,12 @@ function replaceChoices() {
     .filter(choice => choice.key && !busy.has(choice.key));
 }
 
-function renderMomentList(list) {
-  const box = $('clipMoments');
-  if (!box) return;
-  MOMENTS_LIST = list;
+/* Вид списка панели: строки моментов, подписи и клипы, вместо которых можно
+   поставить момент (только когда замена разрешена). */
+function momentListView(list) {
   const tr = currentTr();
   const say = (key, fallback) => t(tr, key, fallback);
-  renderMomentsPanel(box, {
+  return {
     kind: 'list',
     rows: momentRows(list, { say, clock }),
     choices: replaceAllowed() ? replaceChoices() : null,
@@ -2734,32 +2719,7 @@ function renderMomentList(list) {
       target: say('js_moment_target', 'Какой клип заменить'),
       instead: say('js_moment_instead', 'Поставить вместо…'),
     },
-  });
-}
-
-async function pickMoment(button, kind) {
-  const row = button.closest('.clipmoment');
-  if (!row) return;
-  const candidate = row.dataset.candidateId;
-  let target = '';
-  if (kind === 'replace') {
-    const field = row.querySelector('.clipmoment__target');
-    target = field ? field.value : '';
-    if (!target) { if (field) field.focus(); return; }
-  }
-  const controls = Array.from(row.querySelectorAll('button, select'));
-  controls.forEach(el => { el.disabled = true; });
-  const data = kind === 'replace'
-    ? await requestClipReplace(target, candidate)
-    : await requestClipOps(CLIP_ADD_PATH, { candidate_id: candidate });
-  if (data && kind === 'add') {
-    showClipToast(t(currentTr(), 'js_ops_added', 'Режу — новые клипы появятся в конце колоды'));
-  }
-  if (data && MOMENTS_LIST) {
-    renderMomentList(MOMENTS_LIST.filter(m => String(m.candidate_id) !== candidate));
-  } else {
-    controls.forEach(el => { el.disabled = false; });
-  }
+  };
 }
 
 function handleClipManageClick(e) {
