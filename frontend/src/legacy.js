@@ -33,6 +33,7 @@ import { momentSeconds } from './features/clips/peakChart';
 import { peakChartStore } from './features/clips/peakChartStore';
 import { deckStore } from './features/clips/deckStore';
 import { clipSignature, deckEntries, deckOrientation, fileIdOf } from './features/clips/deckModel';
+import { clipTileModel } from './features/clips/clipTileModel';
 import { clock } from './shared/format/clock';
 import { momentRows } from './features/clips/moments';
 import { fetchMoments } from './shared/api/moments';
@@ -45,7 +46,7 @@ import { createEditorOperations } from './features/clip-editor/editorOperations'
 import { restorableOf, restoreStore } from './features/clip-editor/restoreStore';
 import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
-  RANK_SRC, VERT_KEY, clipCardModel as clipCardModelOf, isNativeVertical,
+  VERT_KEY, clipCardModel as clipCardModelOf, isNativeVertical,
 } from './features/clip-editor/clipCardModel';
 import { subPositionLabel, subStyleLabel } from './features/clip-editor/tabSummary';
 import { saveRating } from './shared/api/clipRatings';
@@ -2043,62 +2044,6 @@ function handleCtaSync(e) {
     ctaSyncCards.forEach(one => syncDownloadCta(one));
     ctaSyncCards.clear();
   });
-}
-
-/* Плитка дека. Сознательно не несёт ни одного контрола карточки: название,
-   оформление, прожиг и оценка живут в одном месте — в самой карточке, — и
-   второй копии, которую пришлось бы синхронизировать, здесь нет. Плитка
-   отвечает на один вопрос: который из клипов открыть следующим, — поэтому в
-   ней ровно то, по чему клип узнают: кадр, место, тайм-код, длина, название.
-
-   Кадр не проигрывается по наведению. Десяток автозапусков — это десяток
-   скачиваний ради украшения, и на сенсорном экране наведения всё равно нет:
-   первый кадр показывается всем одинаково, видео играет на сцене. */
-function clipTileModel(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
-  const hero = opts.hero !== undefined ? opts.hero : i === 0;
-  const wide = mediaUrl(c.url);
-  const vert = mediaUrl(c.vertical_url);
-  const vertical = !!vert || isNativeVertical(c);
-  const title = c.title || c.clip || '';
-  const sourceName = opts.source ? t(tr, 'js_rank_src_' + opts.source, RANK_SRC[opts.source]) : '';
-  const rank = i + 1;
-  const rankLabel = sourceName
-    ? `${sourceName}, ${t(tr, 'js_rank', 'Место')} ${rank}`
-    : `${t(tr, 'js_rank', 'Место')} ${rank}`;
-  const label = (key, fallback) => t(tr, key, fallback).replace('{rank}', rankLabel) +
-    (title ? `. ${title}` : '');
-  const marks = [];
-  if (opts.twin) marks.push({ text: t(tr, 'js_also_in_' + opts.twin.source,
-    opts.twin.source === 'ml' ? 'Также в топе ML' : 'Также в топе чата') });
-  if (wantVertical && !vertical) marks.push({ kind: 'warn', text: t(tr, 'js_vert_failed', '9:16 не вышло') });
-  if (c.added_by === 'extend') marks.push({ kind: 'new', text: t(tr, 'js_clip_new', 'Новый') });
-  if (c.weak) marks.push({
-    text: t(tr, 'js_clip_weak', 'Момент слабее'),
-    title: t(tr, 'js_clip_weak_h', 'Сильные моменты прогона закончились — этот нашёлся повторным поиском'),
-  });
-  return {
-    domKey,
-    serverKey: clipServerKey(c) || '',
-    hero,
-    vertical,
-    mainUrl: (vert || wide) + '#t=0.1',
-    fileId: fileIdOf(c),
-    rank,
-    title,
-    eventTime: clock(c.event_time),
-    duration: String(c.duration_s),
-    secondsLabel: t(tr, 'js_sec', 'с'),
-    sourceName,
-    marks,
-    openLabel: label('js_tile_open', 'Открыть: {rank}'),
-    replaceLabel: label('js_clip_replace_n', 'Заменить: {rank}'),
-    deleteLabel: label('js_clip_delete_n', 'Удалить: {rank}'),
-    // Колода (React, 5.5б) пересобирает подписи под правленое имя.
-    labels: { rank: rankLabel, open: t(tr, 'js_tile_open', 'Открыть: {rank}'),
-      replace: t(tr, 'js_clip_replace_n', 'Заменить: {rank}'), delete: t(tr, 'js_clip_delete_n', 'Удалить: {rank}') },
-    replaceTitle: t(tr, 'js_clip_replace', 'Заменить клип'),
-    deleteTitle: t(tr, 'js_clip_delete', 'Удалить клип'),
-  };
 }
 
 /* Ниже сгиба может лежать десяток плееров. Первый кадр каждого стоит запроса
