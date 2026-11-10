@@ -27,6 +27,7 @@ import { createClipDeletes, type ClipDeletes } from './features/clips/clipDelete
 import { createClipExtension, type ClipExtension } from './features/clips/clipExtension'
 import { sliceLegacy } from './test/legacySlice'
 import { createEditorRunSnapshot, type EditorRunSnapshotStore } from './features/run/editorRunSnapshot'
+import { EditorSession } from './features/clip-editor/editorSession'
 
 // Удаление, дорезка и замена клипов в legacy.js (план управления клипами, этапы 2
 // и 6). Обещание человеку про удаление одно: «Отменить» в течение DELETE_DELAY
@@ -106,8 +107,9 @@ interface Scope {
   RUN_SETTLED: boolean
   RUN_UNION: boolean
   RUN_SEQUENTIAL: boolean
-  STAGE_KEY: string | null
-  STAGE_KEYS: string[]
+  editorSession: EditorSession
+  stageKeys(): readonly string[]
+  stageKey(): string | null
   runSnapshot: EditorRunSnapshotStore
   clipExtension: ClipExtension
   clipDeletes: ClipDeletes
@@ -176,6 +178,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fakeFetch)
   scope = sliceLegacy<Scope>(
     [
+      'stageKeys',
+      'stageKey',
       'clipHidden',
       'runRules',
       'manageAllowed',
@@ -204,8 +208,8 @@ beforeEach(() => {
       SERVICE_MODE: true,
       RUN_SETTLED: true,
       RUN_COMPARISON: false,
-      STAGE_KEY: null,
-      STAGE_KEYS: [],
+      // Порядок карточек и открытая на сцене — у сессии окна (6.2).
+      editorSession: new EditorSession(),
       runSnapshot: runSnapshotWith('job-1', [{ uid: 'u1', clip: 'clip_1.mp4' }, { clip: 'clip_2_старый.mp4' }]),
       RANK_SRC: { chat: 'Чат', ml: 'ML' },
       $: (id: string) => (id === 'clipDeck' ? { classList: { toggle: () => undefined } } : null),
@@ -430,8 +434,8 @@ it('удаление открытого на сцене клипа открыв�
     a: { dataset: { serverKey: 'u1' } },
     b: { dataset: { serverKey: 'clip_2_старый.mp4' } },
   }
-  scope.STAGE_KEYS = ['a', 'b']
-  scope.STAGE_KEY = 'a'
+  scope.editorSession.replaceClips(['a', 'b'])
+  scope.editorSession.open('a')
   scope.stageCard = (key) => cards[key] || null
   scope.$ = stageOpen
   let opened: string | null = null
@@ -552,7 +556,8 @@ it('окно открыто на заменённом клипе — перех�
   const cards: Record<string, { dataset: { serverKey: string } }> = {
     old: { dataset: { serverKey: 'u1' } },
   }
-  scope.STAGE_KEY = 'old'
+  scope.editorSession.replaceClips(['old'])
+  scope.editorSession.open('old')
   scope.stageCard = (key) => cards[key] || null
   scope.$ = stageOpen
   let opened: string | null = null

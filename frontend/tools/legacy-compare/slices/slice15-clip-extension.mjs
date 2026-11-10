@@ -149,10 +149,11 @@ export default {
   modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
   directModules: ['features/clips/clipExtension.ts'],
   runSnapshot: true,
+  editorSession: true,
   oldModules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
   functions: ['requestClipOps', 'requestClipAdd', 'requestClipReplace', 'pickMoment', 'adoptExtension', 'applyRunUpdate',
     'announceOps', 'watchExtension', 'stopExtensionWatch', 'openOps', 'extensionBusy', 'replacingTargets', 'pendingTiles'],
-  helpers: ['clipExtensionPorts'],
+  helpers: ['clipExtensionPorts', 'stageKeys', 'stageKey'],
   oldHelpers: ['pollExtension'],
   async: true,
   hostScope(side) {
@@ -192,8 +193,13 @@ export default {
       showClipToast: (/** @type {unknown} */ text, /** @type {unknown} */ options) => note('showClipToast', text, options),
       askToSignIn: () => note('askToSignIn'),
       clipOpsRefusal: (/** @type {unknown} */ status, /** @type {unknown} */ detail) => { note('clipOpsRefusal', status, detail); return 'O:' + String(status) },
-      renderClips: (/** @type {any[]} */ clips, /** @type {unknown} */ partial) => note('renderClips',
-        clips.map(c => box.clipServerKey(c)), partial, box.pendingTiles({}, clips).map((/** @type {any} */ e) => e.key)),
+      // С 6.2 окно идёт за заменой через третий аргумент: как настоящий
+      // renderClips, заглушка отдаёт его сессии вместе с новым набором.
+      renderClips: (/** @type {any[]} */ clips, /** @type {unknown} */ partial, /** @type {string | undefined} */ follow) => {
+        note('renderClips', clips.map(c => box.clipServerKey(c)), partial,
+          box.pendingTiles({}, clips).map((/** @type {any} */ e) => e.key))
+        if (follow) box.STAGE_KEY = follow
+      },
       loadMoments: () => note('loadMoments'),
       renderMomentList: (/** @type {any[]} */ list) => note('renderMomentList', list.map(m => m.candidate_id)),
       setInterval: (/** @type {() => unknown} */ fn, /** @type {number} */ ms) => {
@@ -346,6 +352,10 @@ export default {
     // --- legacy.js
     { id: 'ext-follow-lost', file: 'legacy.js',
       from: '    if (follow) openStage(follow);', to: '' },
+    // С 6.2 выбор карточки идёт в сессию вместе с перерисовкой: без follow окно
+    // осталось бы на заменённом клипе.
+    { id: 'legacy-replace-follow-lost', file: 'legacy.js',
+      from: '    renderClips(clips, false, follow);', to: '    renderClips(clips, false);' },
     { id: 'ext-not-stopped-when-idle', file: 'legacy.js',
       from: '  if (!extensionBusy()) stopExtensionWatch();', to: '' },
   ],

@@ -22,6 +22,21 @@ describe('EditorSession', () => {
     expect(session.getSnapshot()).toEqual({ clipKeys: ['c', 'd'], selectedKey: null, count: 2, tab: null })
   })
 
+  it('follows a replaced clip to its new key together with the new order', () => {
+    const session = new EditorSession(['a', 'old'])
+    session.open('old')
+    const notify = vi.fn()
+    session.subscribe(notify)
+    session.replaceClips(['a', 'new'], 'new')
+    expect(session.getSnapshot()).toEqual({ clipKeys: ['a', 'new'], selectedKey: 'new', count: 2, tab: null })
+    expect(notify, 'one change for order and selection').toHaveBeenCalledTimes(1)
+
+    session.replaceClips(['a', 'new'], 'a')
+    expect(session.getSnapshot().selectedKey, 'same order, other card').toBe('a')
+    session.replaceClips(['a'], 'gone')
+    expect(session.getSnapshot().selectedKey, 'a follow key outside the order is ignored').toBe('a')
+  })
+
   it('returns cached immutable snapshots and avoids redundant notifications', () => {
     const session = new EditorSession(['a', 'b'])
     const notify = vi.fn()

@@ -50,6 +50,7 @@ import { canon, canonErr, caseSeed, decode, isMeaningful, makeRng } from './obse
  * @property {string[]} [oldModules]          модули старой стороны, нужные старому коду (берутся на базовом коммите)
  * @property {string[]} [directModules]       модули новой стороны, которые legacy.js сам не импортирует: их функции сверяются напрямую
  * @property {boolean} [runSnapshot]          новая сторона: CURRENT_JOB, LAST_CLIPS и LAST_PARTIAL — свойства снимка провайдера (6.1б)
+ * @property {boolean} [editorSession]        новая сторона: STAGE_KEYS и STAGE_KEY — свойства сессии окна (6.2)
  * @property {string[]} functions             имена функций: в старом legacy.js это функции, в новом — импорт или обёртка
  * @property {string[]} [helpers]             ещё функции нового legacy.js, нужные обёрткам
  * @property {string[]} [oldHelpers]          ещё функции старого legacy.js, нужные старому коду

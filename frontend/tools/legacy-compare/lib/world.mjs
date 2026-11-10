@@ -111,6 +111,29 @@ export async function buildSide(kind, slice, { reader }) {
     })
   }
 
+  // С 6.2 порядок карточек и открытая на сцене — у editorSession. Случаи задают
+  // их прежними STAGE_KEYS и STAGE_KEY; на новой стороне это свойства настоящей
+  // сессии. Ключ, которого нет в порядке, страница открыть не может: случай,
+  // который его ставит, сначала добавляет его в порядок.
+  if (kind === 'new' && slice.editorSession) {
+    const { exports } = await loader.load('features/clip-editor/editorSessionState.ts')
+    const session = new exports.EditorSession()
+    sandbox.editorSession = session
+    Object.defineProperties(sandbox, {
+      STAGE_KEYS: { configurable: true, enumerable: true,
+        get: () => session.getSnapshot().clipKeys,
+        set: (/** @type {string[]} */ keys) => session.replaceClips(keys || []) },
+      STAGE_KEY: { configurable: true, enumerable: true,
+        get: () => session.getSnapshot().selectedKey,
+        set: (/** @type {string | null} */ key) => {
+          if (key === null || key === undefined) { session.close(); return }
+          const keys = session.getSnapshot().clipKeys
+          if (!keys.includes(key)) session.replaceClips([...keys, key])
+          session.open(key)
+        } },
+    })
+  }
+
   if (kind === 'old') {
     for (const name of slice.oldConsts ?? []) {
       sandbox[name] = vm.runInContext(`(${cutConst(legacy, name)})`, sandbox)

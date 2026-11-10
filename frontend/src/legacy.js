@@ -233,8 +233,10 @@ let LOG_AT = 0;
    листание ‹ › работает по нему, а не по DOM: карточки лежат в #clipsList все
    сразу, просто скрыты, и «следующая в дереве» и «следующая в деке» — разные
    вещи, как только появляются заголовки групп. */
-let STAGE_KEYS = [];      // ключи карточек в порядке дека
-let STAGE_KEY = null;     // какая карточка сейчас на сцене
+// Порядок карточек и открытая на сцене — у editorSession (6.2): одна правда для
+// React и страницы.
+function stageKeys() { return editorSession.getSnapshot().clipKeys; }
+function stageKey() { return editorSession.getSnapshot().selectedKey; }
 const stageMedia = new StageMedia(() => stopMusic());
 /* Открытая вкладка инспектора одна на всё окно: настроили цвет у одного клипа
    и перелистнули — у следующего открыт тот же «Цвет». null — все свёрнуты,
@@ -435,7 +437,6 @@ function sessionExpired() {
    reconcileClips сохраняет их локальные правки внутри одного задания. */
 function discardJobCards() {
   closeStage();
-  STAGE_KEYS = [];
   editorSession.replaceClips([]);
   clipCardShellHost.disposeAll($('clipsList'));
   clearVoteControllers();
@@ -1062,7 +1063,7 @@ function subtitlesForBurn(card) {
    чистая основа — плеер не перезагружается. */
 const subtitlePreview = new SubtitlePreviewController({
   overlay: { show: showSubtitles, hide: hideSubtitles, isOn: subtitlesOn, fallback: showSubtitleFallback },
-  isCurrent: card => card.dataset.clipKey === STAGE_KEY && stageCard(STAGE_KEY) === card,
+  isCurrent: card => card.dataset.clipKey === stageKey() && stageCard(stageKey()) === card,
   selection: key => subtitleStates.get(key) || normalizeSubState({}),
   hasBaseline: key => bakedDecor.has(key),
   isCleanFile: key => bakedDecor.has(key) && sameDecor(bakedDecor.get(key), NO_DECOR),
@@ -2000,7 +2001,7 @@ function syncDownloadCta(card) {
   if (!card || card.dataset.burning) return;
   // Плеер и наложения — по тому же сравнению (syncLiveBase). Пока карточка
   // принимает ответ прожига, файл и отметка «вшито» ещё не сошлись.
-  if (card.dataset.clipKey === STAGE_KEY && !card.dataset.settling) applySubtitlePreview(card);
+  if (card.dataset.clipKey === stageKey() && !card.dataset.settling) applySubtitlePreview(card);
   syncExportDetails(card);
 }
 
@@ -2057,7 +2058,7 @@ function handleCtaSync(e) {
    они внутри <dialog> и на экране не появляются — кадр им грузит openStage. */
 
 
-function renderClips(clips, partial) {
+function renderClips(clips, partial, follow = null) {
   // Список с сервера запоминается целиком: «Отменить» возвращает клип из
   // него, а не просит сервер заново. Рисуются только клипы, которые сейчас не
   // удаляются и не удалены.
@@ -2188,9 +2189,8 @@ function renderClips(clips, partial) {
       : entry.pending ? { kind: 'pending', key: entry.key, sig: entry.sig, pending: entry.pending }
         : { kind: 'tile', key: entry.key, sig: entry.sig, model: entry.model }),
   deckOrientation(clips, isNativeVertical));
-  STAGE_KEYS = cards.map(entry => entry.key);
-  editorSession.replaceClips(STAGE_KEYS);
-  if (STAGE_KEY) editorSession.open(STAGE_KEY);
+  // Окно идёт за заменой открытого клипа (follow) вместе с новым порядком.
+  editorSession.replaceClips(cards.map(entry => entry.key), follow);
   const changedFiles = new Set();
   cards.forEach(({ key, model }) => {
     const card = stageCard(key);
@@ -2226,7 +2226,7 @@ function renderClips(clips, partial) {
       const input = card.querySelector('.clip__title-input');
       if (input) input.disabled = true;
     }
-    if (card.dataset.clipKey === STAGE_KEY && editorSession.getSnapshot().tab === 'music') fillMusicList(card);
+    if (card.dataset.clipKey === stageKey() && editorSession.getSnapshot().tab === 'music') fillMusicList(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
     // карточка помнит прежнее (правки могли быть и не вшиты).
     const input = card.querySelector('.clip__title-input');
@@ -2238,7 +2238,7 @@ function renderClips(clips, partial) {
   });
   // При позднем обновлении прогона выбранную карточку могли заменить целиком.
   // Плеер старой карточки больше не должен играть за закрытым DOM-узлом.
-  const activeCard = stageCard(STAGE_KEY);
+  const activeCard = stageCard(stageKey());
   const activePlayer = activeCard && activeCard.querySelector('.clip__player');
   if ($('clipStage')?.open && activePlayer && stageMedia.active !== activePlayer) {
     stageMedia.activate(activePlayer);
@@ -2263,17 +2263,15 @@ function stageCard(key) {
 function syncStage() {
   const dialog = $('clipStage');
   if (!dialog) return;
-  if (STAGE_KEY && STAGE_KEYS.indexOf(STAGE_KEY) < 0) STAGE_KEY = null;
-
   document.querySelectorAll('#clipsList .clip').forEach(card => {
-    card.hidden = card.dataset.clipKey !== STAGE_KEY;
+    card.hidden = card.dataset.clipKey !== stageKey();
   });
-  deckStore.setOpen(STAGE_KEY);
+  deckStore.setOpen(stageKey());
 
   // Прогон мог отдать последний клип, пока окно открыто на предпоследнем:
   // счётчик обязан догнать, иначе он врёт про «3 из 3».
   const tr = currentTr();
-  const card = stageCard(STAGE_KEY);
+  const card = stageCard(stageKey());
   // Имя окна читалке: номер в шапке говорит «второй из десяти», а место в
   // топе и название клипа — что именно открыли.
   if (card) {
@@ -2294,7 +2292,6 @@ function openStage(key) {
   const card = stageCard(key);
   if (!dialog || !card) return;
 
-  STAGE_KEY = key;
   editorSession.open(key);
   // Открытая вкладка — одна на окно (editorSession): карточка показывает ту, на
   // которой человек остановился, а списки панели грузятся при открытии.
@@ -2337,19 +2334,19 @@ function releaseStage() {
   placeClipToasts();
   // В деке на двадцать плиток вернувшийся взгляд теряет место, откуда ушёл.
   // Подсветка держится ровно столько, сколько нужно, чтобы его найти.
-  const closed = STAGE_KEY;
-  STAGE_KEY = null;
+  const closed = stageKey();
   editorSession.close();
   syncStage();
   deckStore.flash(closed);
 }
 
 function stepStage(delta) {
-  if (STAGE_KEYS.length < 2) return;
-  const at = STAGE_KEYS.indexOf(STAGE_KEY);
+  const keys = stageKeys();
+  if (keys.length < 2) return;
+  const at = keys.indexOf(stageKey());
   if (at < 0) return;
-  const next = (at + delta + STAGE_KEYS.length) % STAGE_KEYS.length;
-  openStage(STAGE_KEYS[next]);
+  const next = (at + delta + keys.length) % keys.length;
+  openStage(keys[next]);
 }
 
 function handleTileClick(e) {
@@ -2523,10 +2520,11 @@ function requestClipDelete(serverKey, fromTile) {
   // Открытый на сцене клип уступает место следующему, а если клип последний —
   // окно закрывается: показывать в нём больше нечего.
   const dialog = $('clipStage');
-  const open = stageCard(STAGE_KEY);
+  const open = stageCard(stageKey());
   if (dialog && dialog.open && open && open.dataset.serverKey === serverKey) {
-    const at = STAGE_KEYS.indexOf(STAGE_KEY);
-    const order = STAGE_KEYS.slice(at + 1).concat(STAGE_KEYS.slice(0, at));
+    const keys = stageKeys();
+    const at = keys.indexOf(stageKey());
+    const order = keys.slice(at + 1).concat(keys.slice(0, at));
     const next = order.find(key => {
       const card = stageCard(key);
       return card && card.dataset.serverKey !== serverKey;
@@ -2644,7 +2642,7 @@ function syncOpsMarks() {
   const tr = currentTr();
   const busy = manageAllowed() ? replacingTargets() : new Set();
   deckStore.setReplacing(busy, t(tr, 'js_clip_replacing', 'Заменяю…'));
-  const card = stageCard(STAGE_KEY);
+  const card = stageCard(stageKey());
   const busyCard = !!card && busy.has(card.dataset.serverKey);
   ['clipStageDelete', 'clipStageReplace'].forEach(id => {
     const btn = $(id);
@@ -2714,14 +2712,14 @@ function applyRunUpdate(data) {
     // Окно открыто на клипе, который только что заменили: оно переходит на
     // замену, а не закрывается от того, что открытая карточка исчезла.
     const dialog = $('clipStage');
-    const open = dialog && dialog.open ? stageCard(STAGE_KEY) : null;
+    const open = dialog && dialog.open ? stageCard(stageKey()) : null;
     let follow = null;
     if (open) {
       const op = news.done.find(o => o.op === 'replace' && o.target === open.dataset.serverKey);
       const at = op ? clips.findIndex(c => c.uid === op.result_uid) : -1;
-      if (at >= 0) { follow = clipDomKey(clips[at], at); STAGE_KEY = follow; }
+      if (at >= 0) follow = clipDomKey(clips[at], at);
     }
-    renderClips(clips, false);
+    renderClips(clips, false, follow);
     if (follow) openStage(follow);
     announceOps(news);
     if (MOMENTS_LIST && (news.done.length || news.failed.length)) loadMoments();
@@ -2843,7 +2841,7 @@ function handleClipManageClick(e) {
     return;
   }
   if (e.target.closest('#clipStageDelete')) {
-    const card = stageCard(STAGE_KEY);
+    const card = stageCard(stageKey());
     if (card) requestClipDelete(card.dataset.serverKey, false);
     return;
   }
@@ -2854,7 +2852,7 @@ function handleClipManageClick(e) {
     return;
   }
   if (e.target.closest('#clipStageReplace')) {
-    const card = stageCard(STAGE_KEY);
+    const card = stageCard(stageKey());
     if (card) requestClipReplace(card.dataset.serverKey);
     return;
   }
@@ -3329,8 +3327,8 @@ function renderPlot(url) {
       // Ключ карточки — хэш того же candidate_id (clipDomKey), а в режиме двух
       // топов перед ним стоит источник: берём первую карточку этого момента.
       const hash = clipDomKey({ candidate_id: candidateId }, 0);
-      const key = (candidateId && STAGE_KEYS.find(k => k === hash || k.endsWith('-' + hash)))
-        || STAGE_KEYS[0];
+      const keys = stageKeys();
+      const key = (candidateId && keys.find(k => k === hash || k.endsWith('-' + hash))) || keys[0];
       openStage(key);
       // «Скачать» в истории у клипа без вшитого оформления (этап 6): «Сначала
       // подредактировать» открывает вкладку правки, «Вшить и скачать» —

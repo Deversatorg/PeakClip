@@ -100,9 +100,10 @@ export default {
   modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts'],
   directModules: ['features/clips/clipDeletes.ts'],
   runSnapshot: true,
+  editorSession: true,
   oldModules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts'],
   functions: ['requestClipDelete', 'undoClipDelete', 'setDeleteOwner'],
-  helpers: ['clipHidden', 'clipDeletePorts'],
+  helpers: ['clipHidden', 'clipDeletePorts', 'stageKeys', 'stageKey'],
   oldHelpers: ['clipHidden', 'commitClipDelete'],
   async: true,
   hostScope(side) {
