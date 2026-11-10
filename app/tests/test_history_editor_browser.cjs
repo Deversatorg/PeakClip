@@ -124,7 +124,10 @@ browserTest('M03: leaving history while «burn and download» opens a clip sends
 browserTest('the same clip opens from history with its server file after leaving the main page', async (page, base) => {
   const runId = 'hist-same-clip';
   const reply = jobReply(runId, 'Fresh history clip');
-  let currentReply = reply;
+  const running = structuredClone(reply);
+  running.status = 'running';
+  running.progress.percent = 72;
+  let currentReply = running;
   const state = await mockHome(page, base, {
     'POST /api/jobs': { status: 202, body: { job_id: runId } },
     [`GET /api/jobs/${runId}`]: () => ({ status: 200, body: currentReply }),
@@ -148,18 +151,19 @@ browserTest('the same clip opens from history with its server file after leaving
     video.dataset.snapshotVideo = 'same';
   });
   currentReply = structuredClone(reply);
-  currentReply.clips[0].description = 'Later server snapshot';
+  currentReply.clips[0].duration_s = 21;
   await page.evaluate(async () => {
     const { runStore } = await import('/src/features/run/runStore.ts');
     await runStore.tick();
   });
   const afterSnapshot = await homeCard.evaluate(card => ({
     title: card.querySelector('.clip__title-input').value,
-    description: card.querySelector('.clip__desc-text')?.textContent,
+    duration: card.querySelector('.clip__music')?.dataset.duration,
     time: Math.round(card.querySelector('.clip__player').currentTime),
     videoKept: card.querySelector('.clip__player').dataset.snapshotVideo === 'same',
   }));
   assert.equal(afterSnapshot.title, 'Local snapshot title');
+  assert.equal(afterSnapshot.duration, '21');
   assert.equal(afterSnapshot.time, 3);
   assert.equal(afterSnapshot.videoKept, true);
   await page.locator('#clipStageClose').click();
