@@ -939,6 +939,16 @@ function clipCardModel(c, i, tr, domKey, opts = {}, wantVertical = false) {
    сохранённый выбор не поднимается, серверные маршруты закрыты. В M оба флага
    по умолчанию включены; настройки развёртывания придут при слиянии с P. */
 const MUSIC_TRENDS_ENABLED = import.meta.env.VITE_MUSIC_TRENDS_ENABLED !== 'false';
+const musicPage = createMusicPageActions({
+  stageCard, withCard, syncDownloadCta, currentTr, t, fetchJson,
+  MUSIC_TRENDS_ENABLED, musicFragment, laneReady, previewSeconds: PREVIEW_SECONDS,
+  getStorage: () => localStorage,
+  copyName: text => navigator.clipboard.writeText(text),
+});
+const { musicPort, musicPlay, restoreMusicPick,
+  saveMusicPick, fillMusicList, syncMusicPick, stopMusic } = musicPage;
+// titleBurnPorts создаётся раньше musicPage; имя должно подняться как function.
+function musicForBurn(card) { return musicPage.musicForBurn(card); }
 /* Сводки на кнопках вкладок считает ConnectedClipTabs из хранилищ карточки
    (features/clip-editor/tabSummary, порция 5.6.1): правка в панели обновляет
    кнопку сама. Крестик «убрать» — createClipTabClear ниже. */
@@ -1139,14 +1149,6 @@ function tabOpened(card, tab) {
    режут для себя (PEAKCLIP_MUSIC_FULL), — из всего трека: сервер находит его
    сам (music_full.py). От какого звука считана секунда начала, помнит
    pick.source, длину этого звука — pick.duration. */
-const musicPage = createMusicPageActions({
-  stageCard, withCard, syncDownloadCta, currentTr, t, fetchJson,
-  MUSIC_TRENDS_ENABLED, musicFragment, laneReady, previewSeconds: PREVIEW_SECONDS,
-  getStorage: () => localStorage,
-  copyName: text => navigator.clipboard.writeText(text),
-});
-const { musicPort, musicPlay, musicForBurn, restoreMusicPick,
-  saveMusicPick, fillMusicList, syncMusicPick, stopMusic } = musicPage;
 function fetchJson(url) {
   return fetch(url).then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))));
 }
