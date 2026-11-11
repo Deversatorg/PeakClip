@@ -172,6 +172,37 @@ it.each([
   expect(ctx.calls).toEqual(calls)
 })
 
+// P: 503 с кодом (пауза пилота, мало места) — потерянный ответ; после сверки с
+// прогоном причина называется, а не «HTTP 503» (ревью порций 4–7, 315e0c6).
+it.each([
+  ['pilot_paused', 'временно приостановлены'],
+  ['disk_space_low', 'мало свободного места'],
+])('a 503 %s switch is checked against the run, then the reason is named', async (detail, text) => {
+  const ctx = setup({ run: snapshot({ uid: 'uid-a', active_version: 'v1' }) })
+  const pending = ctx.actions.switchTo(ctx.card, 'v2', {})
+  ctx.answer.resolve(response({ detail }, 503))
+  await pending
+  expect(ctx.calls[0]).toBe('fetchJob')
+  const error = versionStore.getSnapshot('clip-a')?.error ?? ''
+  expect(error).toContain('Не удалось переключить')
+  expect(error).toContain(text)
+  expect(error).not.toContain('HTTP 503')
+})
+
+it.each([
+  ['pilot_paused', 'временно приостановлены'],
+  ['disk_space_low', 'мало свободного места'],
+])('a 503 %s restore is checked against the run, then the reason is named', async (detail, text) => {
+  const ctx = setup({ run: snapshot({ uid: 'uid-a', active_version: 'v2' }) })
+  const pending = ctx.actions.restore(ctx.card, {})
+  ctx.answer.resolve(response({ detail }, 503))
+  await pending
+  expect(ctx.calls).toEqual(['fetchJob', 'switched clip-a Draft title v2'])
+  expect(ctx.status.textContent).toContain(text)
+  expect(ctx.status.className).toBe('clip__title-status is-error')
+  expect(ctx.restores.getSnapshot('clip-a').visible).toBe(true)
+})
+
 it('the check is stale when the run changed meanwhile; without a job or server key it is not checked', async () => {
   const ctx = setup({ run: snapshot({ uid: 'uid-a', active_version: 'v2' }) })
   const still = () => true
@@ -254,7 +285,7 @@ it.each([
     'Не удалось вернуть: сервер не смог перекодировать видео. Подробности — в журнале сервера.', 'clip__title-status is-error'],
 ])('a lost reply is checked against the run: %s', async (_name, run, text, className) => {
   const ctx = setup({ run: run as StateReply | null })
-  ctx.status.setAttribute('title', 'HTTP 500')
+  ctx.status.setAttribute('title', 'прошлая причина')
   const pending = ctx.actions.restore(ctx.card, {})
   ctx.answer.resolve(response({ detail: 'boom' }, 500))
   await pending
@@ -262,8 +293,9 @@ it.each([
   expect(ctx.calls.filter(c => c.startsWith('restored'))).toEqual([])
   expect(ctx.status.textContent).toBe(text)
   expect(ctx.status.className).toBe(className)
-  // Подсказка — только у отказа, и это его причина, а не прошлая.
-  expect(ctx.status.getAttribute('title')).toBe(className.endsWith('is-error') && text.startsWith('Не удалось вернуть') ? 'HTTP 500' : null)
+  // Подсказка — только у отказа, и это его причина, а не прошлая: код 5xx-ответа,
+  // если сервер его прислал (315e0c6); без кода — «HTTP 500».
+  expect(ctx.status.getAttribute('title')).toBe(className.endsWith('is-error') && text.startsWith('Не удалось вернуть') ? 'boom' : null)
 })
 
 it('a reply after the run was reset changes nothing', async () => {
