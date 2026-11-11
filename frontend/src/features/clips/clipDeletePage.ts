@@ -2,6 +2,12 @@
    Ожидание, запрос и отмена живут в clipDeletes; зависимости страницы
    передаются портами, чтобы отложенный ответ видел текущий прогон. */
 
+import { deleteRefusalText as deleteRefusalTextOf } from '../../shared/api/clipRefusals'
+
+export function deleteRefusalTextPage(code: string, say: (key: string, fallback: string) => string): string {
+  return deleteRefusalTextOf(code, say)
+}
+
 export interface DeletePagePorts {
   allowed(): boolean
   busy(serverKey: string): boolean

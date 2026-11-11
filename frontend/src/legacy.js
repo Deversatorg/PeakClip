@@ -42,9 +42,13 @@ import { fetchMoments } from './shared/api/moments';
 import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
 import { clipsCountStore } from './features/clips/clipsCountStore';
-import { clipToastBox, placeClipToasts, showToastIn } from './features/clips/toastHost.jsx';
+import { placeClipToasts } from './features/clips/toastHost.jsx';
 import { createPageClipRatings } from './features/clips/clipRatingsPage';
-import { requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage } from './features/clips/clipDeletePage';
+import {
+  deleteRefusalTextPage,
+  requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage,
+} from './features/clips/clipDeletePage';
+import { showClipToastPage } from './features/clips/clipToastPage.jsx';
 import {
   runRulesPage, clipHiddenPage, manageAllowedPage, extendAllowedPage,
   replaceAllowedPage, syncManagePage, settleRunPage,
@@ -132,9 +136,6 @@ import {
 // Тексты отказов сервера на удаление и дорезку: таблицы кодов и порядок
 // проверок. deleteRefusalText и clipOpsRefusal здесь — обёртки: словарь
 // страницы и тексты форм берутся тут.
-import {
-  deleteRefusalText as deleteRefusalTextOf,
-} from './shared/api/clipRefusals';
 // Запросы к клипам прогона — удаление, дорезка («+ Ещё клип») и замена: адрес,
 // метод, заголовки, тело, fetch и разбор ответа. Что страница делает с ответом
 // (таймер «Отменить», плитки, сообщения, опрос дорезки, окно входа), остаётся
@@ -1339,17 +1340,17 @@ function clearPageCardStores() {
    remove(): её держит отложенное удаление, чтобы снять «Отменить». Сообщение
    без «Отменить» уходит само через 6 секунд. */
 function showClipToast(text, { undoKey = '', error = false } = {}) {
-  // Контейнер и его место (в окне клипа или в body) — toastHost (6.3д).
-  return showToastIn(clipToastBox($('clipStage')), text, {
-    error, undoKey,
-    undoLabel: undoKey ? t(currentTr(), 'js_undo', 'Отменить') : '',
+  return showClipToastPage(text, { undoKey, error }, {
+    dialog: () => $('clipStage'),
+    undoLabel: () => t(currentTr(), 'js_undo', 'Отменить'),
     undoMs: DELETE_DELAY,
-  }, pkey => undoClipDelete(pkey));
+    undo: pkey => undoClipDelete(pkey),
+  });
 }
 
 function deleteRefusalText(code) {
   const tr = currentTr();
-  return deleteRefusalTextOf(code, (key, text) => t(tr, key, text));
+  return deleteRefusalTextPage(code, (key, text) => t(tr, key, text));
 }
 
 

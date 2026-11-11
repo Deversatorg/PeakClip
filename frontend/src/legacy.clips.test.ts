@@ -24,7 +24,7 @@ import {
 } from './shared/api/clipRefusals'
 import { fetchJob } from './shared/api/jobs'
 import { createClipDeletes, type ClipDeletes } from './features/clips/clipDeletes'
-import { requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage } from './features/clips/clipDeletePage'
+import { deleteRefusalTextPage, requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage } from './features/clips/clipDeletePage'
 import {
   runRulesPage, clipHiddenPage, manageAllowedPage, extendAllowedPage,
   replaceAllowedPage, syncManagePage, settleRunPage,
@@ -312,6 +312,7 @@ beforeEach(() => {
       requestClipDeletePage,
       setDeleteOwnerPage,
       undoClipDeletePage,
+      deleteRefusalTextPage,
       runRulesPage,
       clipHiddenPage,
       manageAllowedPage,
