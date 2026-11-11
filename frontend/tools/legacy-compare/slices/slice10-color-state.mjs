@@ -21,16 +21,23 @@ function gradeStore(log) {
 
 export default {
   id: 10, title: 'состояние цвета и восстановление версии', base: '65417e7',
-  modules: ['colorGrade.js', 'features/clip-editor/colorGradeState.ts'],
+  modules: ['colorGrade.js', 'features/clip-editor/colorPageActions.ts'],
   oldModules: ['colorGrade.js'],
   functions: ['colorGradeState', 'restoreVersionColorGrade'],
-  stubs({ cur }) {
+  stubs({ kind, cur, exported }) {
     const colorGrades = gradeStore(cur.log)
-    return {
+    const world = {
       colorGrades, titleStyleMeta: null,
       // С 5.6.1 кнопка вкладки «Цвет» подписана на хранилище: вызов ушёл со страницы.
       syncColorControls() {},
     }
+    if (kind === 'new') Object.defineProperty(world, 'colorActions', { get() {
+      return exported('createColorPageActions')({
+        grades: world.colorGrades, metadata: () => world.titleStyleMeta,
+        previewStore: { setCleanBase() {} }, twins: () => [], preview() {}, syncDownload() {},
+      })
+    } })
+    return world
   },
   cases: {
     colorGradeState(r, env) {

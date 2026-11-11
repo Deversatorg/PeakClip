@@ -6,9 +6,9 @@ import { createTitleTextActions } from './features/clip-editor/titleTextActions'
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
-import { ensureColorGrade, versionColorGrade } from './features/clip-editor/colorGradeState';
+import { createColorPageActions } from './features/clip-editor/colorPageActions';
 import {
-  NEUTRAL_GRADE, changeCardColor, copyColorToTwins, resetCardColor,
+  NEUTRAL_GRADE,
 } from './features/clip-editor/colorGradeActions';
 import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
 import { isWorkRefusalCode, workRefusalMessage } from './shared/workRefusal';
@@ -323,6 +323,14 @@ const clipRatings = createPageClipRatings({
 });
 const momentsPanel = createMomentsPanel(momentsPanelPorts());
 const versionActions = versionActionsOfPage();
+const colorActions = createColorPageActions({
+  grades: colorGrades,
+  previewStore: colorPreviewStore,
+  metadata: () => titleStyleMeta,
+  twins: twinCards,
+  preview: applyColorPreview,
+  syncDownload: syncDownloadCta,
+});
 
 
 
@@ -2706,7 +2714,7 @@ function momentListView(list) {
    заголовка он не запоминается как глобальный пресет: случайно перенести
    экспозицию одного фрагмента на весь прогон было бы слишком легко. */
 function colorGradeState(domKey, initial = null) {
-  return ensureColorGrade(colorGrades, domKey, titleStyleMeta, initial);
+  return colorActions.state(domKey, initial);
 }
 
 /* ==========================================================================
@@ -2800,12 +2808,7 @@ function syncRestore(card, data) {
 /* The selected MP4 determines the neutral point for the live color preview.
    Restore its grade before applyBurnResult snapshots what is baked. */
 function restoreVersionColorGrade(card, data) {
-  if (!Object.hasOwn(data, 'color_grade')) return;
-  const key = card.dataset.clipKey;
-  const values = colorGrades.get(key);
-  const defaults = colorDefaults(titleStyleMeta);
-  if (!values || !defaults) return;
-  colorGrades.set(key, versionColorGrade(defaults, data.color_grade));
+  colorActions.restoreVersion(card, data);
 }
 
 function applyFramingResult(card, data, title, tr) {
@@ -2813,43 +2816,19 @@ function applyFramingResult(card, data, title, tr) {
 }
 
 function applyColorPreview(card) {
-  if (!card) return;
-  const player = card.querySelector('.clip__player');
-  if (!player) return;
-  colorPreviewStore.setCleanBase(card.dataset.clipKey, !!player.dataset.footBase);
-}
-
-/* Запись цвета и порядок записей — в colorGradeActions. Здесь остаются
-   отметка «тронута» и то, что страница ещё рисует сама. */
-function colorCardEffects(syncCard) {
-  return {
-    keyOf: card => card.dataset.clipKey,
-    twins: twinCards,
-    touch: card => { card.dataset.touched = '1'; },
-    syncCard,
-    syncTwin: twin => {
-      applyColorPreview(twin);
-      syncDownloadCta(twin);
-    },
-  };
+  colorActions.applyPreview(card);
 }
 
 function syncTwinColor(card, values) {
-  copyColorToTwins(colorGrades, card, values, colorCardEffects());
+  colorActions.syncTwins(card, values);
 }
 
 function changeColorGrade(card, name, value) {
-  changeCardColor(colorGrades, card, name, value, colorCardEffects(own => {
-    syncDownloadCta(own);
-    applyColorPreview(own);
-  }));
+  colorActions.change(card, name, value);
 }
 
 function resetColorGrade(card) {
-  resetCardColor(colorGrades, card, () => colorDefaults(titleStyleMeta), colorCardEffects(own => {
-    syncDownloadCta(own);
-    applyColorPreview(own);
-  }));
+  colorActions.reset(card);
 }
 
 /* Разложить итог прожига по одной карточке: ссылки, кадр в плеере, поле.

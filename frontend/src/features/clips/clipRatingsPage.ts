@@ -1,8 +1,8 @@
 import type { RatingReply } from '../../shared/api/clipRatings'
 import { createClipRatings } from './clipRatings'
 
-/* A saved rating belongs to one moment and version. Both cards in a two-top
-   run show it, so both must survive reconciliation with the next run reply. */
+/* Оценка относится к моменту и версии. Обе карточки двух топов её показывают,
+   поэтому обе должны пережить сверку со следующим ответом прогона. */
 export function markRatedCards(root: Pick<Document, 'querySelectorAll'>, candidate: string, version: string): void {
   root.querySelectorAll<HTMLElement>('.clip__rating').forEach(box => {
     if (box.dataset.candidate !== candidate || box.dataset.version !== version) return

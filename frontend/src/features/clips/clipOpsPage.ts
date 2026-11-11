@@ -2,8 +2,8 @@ import type { OpsNews } from './clipExtension'
 import { CLIP_ADD_PATH, clipReplaceBody, clipReplacePath, type ClipOpsAccepted } from '../../shared/api/clipOps'
 import { pendingTiles as pendingTilesOf, type ClipKeys, type PendingTileReaders, type RunFacts } from './clipRules'
 
-/** Messages for clip extension results. The page supplies its current language
- * and the toast host; a failure is announced before a success in one reply. */
+/** Сообщения о дорезке: страница передаёт язык и место для сообщения.
+ * В одном ответе отказ показываем раньше успеха. */
 export function announceClipOps(news: OpsNews, ports: {
   say(key: string, fallback: string): string
   language(): string | null
@@ -11,6 +11,8 @@ export function announceClipOps(news: OpsNews, ports: {
 }): void {
   if (news.failed.length) {
     const first = news.failed[0]!
+    // Сервер объясняет отказ по-русски; в остальных языках оставляем общую
+    // переведённую фразу, чтобы не смешивать языки в одном сообщении.
     const reason = first.error && (ports.language() || 'ru') === 'ru'
       ? ' ' + first.error : ''
     const text = news.failed.length > 1
@@ -30,7 +32,7 @@ export function announceClipOps(news: OpsNews, ports: {
   }
 }
 
-/** Keep the translation lookup lazy: forbidden runs do not need tile labels. */
+/** Запрашиваем подпись лениво: запрещённому прогону заготовки не нужны. */
 export function pendingClipTiles(
   clips: readonly ClipKeys[], run: RunFacts,
   readers: Pick<PendingTileReaders, 'openOps' | 'isNativeVertical'>,
@@ -43,7 +45,7 @@ export function pendingClipTiles(
   })
 }
 
-/** Apply a replacement marker to the deck and the two controls of the open card. */
+/** Пометка замены в колоде и на двух кнопках открытой карточки. */
 export function syncClipOpsMarks(ports: {
   allowed(): boolean
   replacingTargets(): Set<string>
@@ -58,7 +60,7 @@ export function syncClipOpsMarks(ports: {
   ports.disableStageActions(serverKey !== null && busy.has(serverKey))
 }
 
-/** The count and busy button belong to the page; the decision and request are here. */
+/** Счётчик и кнопка принадлежат странице; здесь — решение и запрос. */
 export async function requestPageClipAdd(button: { disabled: boolean } | null, ports: {
   count(): string
   send(path: string, body: { count: number }): Promise<ClipOpsAccepted | null>
@@ -74,7 +76,7 @@ export async function requestPageClipAdd(button: { disabled: boolean } | null, p
   }
 }
 
-/** One replacement POST per server clip while the first response is pending. */
+/** Один запрос замены на клип, пока ждём первый ответ. */
 export async function requestPageClipReplace(serverKey: string, candidateId: string | null, ports: {
   allowed(): boolean
   replacingTargets(): Set<string>

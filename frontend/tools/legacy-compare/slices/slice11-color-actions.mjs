@@ -73,24 +73,31 @@ function state(env, target) {
 
 export default {
   id: 11, title: 'правка цвета, пара карточек и сводка вкладки', base: 'a934aa0',
-  modules: ['colorGrade.js', 'features/clip-editor/colorGradeActions.ts'],
+  modules: ['colorGrade.js', 'features/clip-editor/colorGradeActions.ts', 'features/clip-editor/colorPageActions.ts'],
   oldModules: ['colorGrade.js'],
   functions: ['changeColorGrade', 'resetColorGrade', 'syncTwinColor'],
-  helpers: ['colorCardEffects'],
   oldConsts: ['NEUTRAL_GRADE'],
   sameConsts: ['NEUTRAL_GRADE'],
-  stubs({ cur }) {
+  stubs({ kind, cur, exported }) {
     const note = name => item => { cur.log.push([name, item?.key]) }
     // The tab button follows the color store by itself since 5.6.1: the old page's
     // syncColorLabels/syncColorControls calls are not part of the contract any more.
     const quiet = () => {}
-    return {
+    const world = {
       colorGrades: gradeStore(cur.log), titleStyleMeta: null,
       twinCards(item) { cur.log.push(['twins', item?.key]); return item?.twins ?? [] },
       syncDownloadCta: note('cta'), syncColorLabels: quiet,
       syncColorControls: quiet, applyColorPreview: note('preview'),
       t(tr, key, fallback) { cur.log.push(['t', key]); return `${tr}:${fallback}` },
     }
+    if (kind === 'new') Object.defineProperty(world, 'colorActions', { get() {
+      return exported('createColorPageActions')({
+        grades: world.colorGrades, metadata: () => world.titleStyleMeta,
+        previewStore: { setCleanBase() {} }, twins: world.twinCards,
+        preview: world.applyColorPreview, syncDownload: world.syncDownloadCta,
+      })
+    } })
+    return world
   },
   cases: {
     changeColorGrade(r, env) {
@@ -132,7 +139,7 @@ export default {
     { id: 'color-reset-reads-defaults-first', file: 'features/clip-editor/colorGradeActions.ts',
       from: '  const key = card == null ? undefined : effects.keyOf(card)\n  const values = key && store.get(key)\n  const fresh = defaults()',
       to: '  const fresh = defaults()\n  const key = card == null ? undefined : effects.keyOf(card)\n  const values = key && store.get(key)' },
-    { id: 'color-twin-sync-drops-export', file: 'legacy.js',
-      from: '      applyColorPreview(twin);\n      syncDownloadCta(twin);', to: '      applyColorPreview(twin);' },
+    { id: 'color-twin-sync-drops-export', file: 'features/clip-editor/colorPageActions.ts',
+      from: '        ports.preview(twin)\n        ports.syncDownload(twin)', to: '        ports.preview(twin)' },
   ],
 }
