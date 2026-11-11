@@ -41,6 +41,7 @@ import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
 import { clipToastBox, placeClipToasts, showToastIn } from './features/clips/toastHost.jsx';
 import { createPageClipRatings } from './features/clips/clipRatingsPage';
+import { announceClipOps, pendingClipTiles, requestPageClipAdd, requestPageClipReplace, syncClipOpsMarks } from './features/clips/clipOpsPage';
 import { createMomentsPanel } from './features/clips/momentsPanelState';
 import { createVersionActions } from './features/clip-editor/versionActions';
 import { createEditorOperations } from './features/clip-editor/editorOperations';
@@ -132,7 +133,6 @@ import {
   clipHidden as clipHiddenOf,
   extendAllowed as extendAllowedOf,
   manageAllowed as manageAllowedOf,
-  pendingTiles as pendingTilesOf,
   replaceAllowed as replaceAllowedOf,
 } from './features/clips/clipRules';
 // Тексты отказов сервера на удаление и дорезку: таблицы кодов и порядок
@@ -147,17 +147,17 @@ import {
 // (таймер «Отменить», плитки, сообщения, опрос дорезки, окно входа), остаётся
 // здесь. Опрос дорезки и список моментов — другие запросы, их в модуле нет.
 import {
-  CLIP_ADD_PATH, clipReplaceBody, clipReplacePath, deleteClip, sendClipOps,
+  CLIP_ADD_PATH, deleteClip, sendClipOps,
 } from './shared/api/clipOps';
 // Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
 // window.isNonEmptyString и window.isValidClipUrl.
 import { isNonEmptyString, isValidClipUrl, mediaUrl } from './shared/api/clipUrls';
 import { submitRenderRequest } from './shared/api/renderRequest';
 import { waitForRender as pollRender } from './shared/api/renderPolling';
-// Хранилище клипов страницы (CLIP_STORE) — чистые функции. storeClipData и
-// recoverClipUrl здесь остаются обёртками с прежними именами: первая берёт
-// прогон страницы, вторая разбирает карточку и спрашивает хранилище.
+// Хранилище клипов страницы и его чистые функции. storeClipData и recoverClipUrl
+// здесь остаются обёртками: первая берёт прогон, вторая разбирает карточку.
 import {
+  clipStore as CLIP_STORE,
   storedClipUrl,
   storeClipData as storeClipDataOf,
 } from './features/clips/clipStore';
@@ -182,7 +182,6 @@ const colorGrades = colorGradeStore;
    (subtitleOverlay.js — libass в браузере) и ложатся в файл прожигом. Пара
    карточек одного момента — один клип, состояние у них общее. */
 const subtitleStates = subtitleSelectionStore;
-const CLIP_STORE = new Map();
 
 
 export function initLegacy(editorProvider) {
@@ -2494,34 +2493,18 @@ function adoptExtension(ext, announce) {
 
 function announceOps({ done, failed }) {
   const tr = currentTr();
-  if (failed.length) {
-    // Причину пишет сервер, по-русски: на других языках её заменяет общая
-    // фраза, а не русский текст посреди перевода.
-    const reason = failed[0].error && (localStorage.getItem('ui_lang') || 'ru') === 'ru'
-      ? ' ' + failed[0].error : '';
-    const text = failed.length > 1
-      ? t(tr, 'js_ops_failed_n', 'Не получилось клипов: {n}.').replace('{n}', failed.length)
-      : failed[0].op === 'replace'
-        ? t(tr, 'js_ops_failed_replace', 'Клип не заменён.')
-        : t(tr, 'js_ops_failed_add', 'Новый клип не получился.');
-    showClipToast(text + reason, { error: true });
-  }
-  if (done.length) {
-    showClipToast(done.length > 1
-      ? t(tr, 'js_ops_done_n', 'Готово клипов: {n}').replace('{n}', done.length)
-      : done[0].op === 'replace'
-        ? t(tr, 'js_ops_done_replace', 'Клип заменён')
-        : t(tr, 'js_ops_done_add', 'Новый клип готов'));
-  }
+  announceClipOps({ done, failed }, {
+    say: (key, fallback) => t(tr, key, fallback),
+    language: () => localStorage.getItem('ui_lang'),
+    toast: (text, options) => { showClipToast(text, options); },
+  });
 }
 
 function pendingTiles(tr, clips) {
-  return pendingTilesOf(clips, runRules(), {
+  return pendingClipTiles(clips, runRules(), {
     openOps,
     isNativeVertical,
-    label: working => working ? t(tr, 'js_clip_cutting', 'Режу клип…')
-                              : t(tr, 'js_clip_queued', 'Ждёт очереди…'),
-  });
+  }, (key, fallback) => t(tr, key, fallback));
 }
 
 /* Пометка «Заменяю…» и выключенные кнопки у клипа, который заменяется. Не в
@@ -2529,13 +2512,16 @@ function pendingTiles(tr, clips) {
    появиться и сняться у любой. */
 function syncOpsMarks() {
   const tr = currentTr();
-  const busy = manageAllowed() ? replacingTargets() : new Set();
-  deckStore.setReplacing(busy, t(tr, 'js_clip_replacing', 'Заменяю…'));
-  const card = stageCard(stageKey());
-  const busyCard = !!card && busy.has(card.dataset.serverKey);
-  ['clipStageDelete', 'clipStageReplace'].forEach(id => {
-    const btn = $(id);
-    if (btn) btn.disabled = busyCard;
+  syncClipOpsMarks({
+    allowed: manageAllowed,
+    replacingTargets,
+    say: (key, fallback) => t(tr, key, fallback),
+    setReplacing: (keys, label) => deckStore.setReplacing(keys, label),
+    currentServerKey: () => stageCard(stageKey())?.dataset.serverKey ?? null,
+    disableStageActions: busy => ['clipStageDelete', 'clipStageReplace'].forEach(id => {
+      const btn = $(id);
+      if (btn) btn.disabled = busy;
+    }),
   });
 }
 
@@ -2556,31 +2542,28 @@ async function requestClipOps(path, body) {
 }
 
 async function requestClipAdd(button) {
-  const field = $('clipAddCount');
-  const count = Math.max(1, Math.min(20, parseInt(field ? field.value : '1', 10) || 1));
-  if (button) button.disabled = true;
-  try {
-    const data = await requestClipOps(CLIP_ADD_PATH, { count });
-    if (data) {
+  return requestPageClipAdd(button, {
+    count: () => { const field = $('clipAddCount'); return field ? field.value : '1'; },
+    send: (path, body) => requestClipOps(path, body),
+    added: () => {
       const tr = currentTr();
       showClipToast(t(tr, 'js_ops_added', 'Режу — новые клипы появятся в конце колоды'));
-    }
-  } finally {
-    if (button) button.disabled = false;
-  }
+    },
+  });
 }
 
 async function requestClipReplace(serverKey, candidateId = null) {
-  if (!serverKey || !replaceAllowed()) return null;
-  if (replacingTargets().has(serverKey) || clipHidden({ uid: serverKey })) return null;
-  // Второй быстрый клик, пока ответа нет, второго запроса не шлёт.
-  const data = await clipExtension.replaceOnce(serverKey,
-    () => requestClipOps(clipReplacePath(serverKey), clipReplaceBody(candidateId)));
-  if (data) {
-    const tr = currentTr();
-    showClipToast(t(tr, 'js_ops_replacing', 'Режу замену — старый клип останется, пока новый не готов'));
-  }
-  return data;
+  return requestPageClipReplace(serverKey, candidateId, {
+    allowed: replaceAllowed,
+    replacingTargets,
+    hidden: key => clipHidden({ uid: key }),
+    replaceOnce: (key, run) => clipExtension.replaceOnce(key, run),
+    send: (path, body) => requestClipOps(path, body),
+    replacing: () => {
+      const tr = currentTr();
+      showClipToast(t(tr, 'js_ops_replacing', 'Режу замену — старый клип останется, пока новый не готов'));
+    },
+  });
 }
 
 function watchExtension() {

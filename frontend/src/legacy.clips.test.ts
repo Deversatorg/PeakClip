@@ -25,6 +25,7 @@ import {
 import { fetchJob } from './shared/api/jobs'
 import { createClipDeletes, type ClipDeletes } from './features/clips/clipDeletes'
 import { createClipExtension, type ClipExtension } from './features/clips/clipExtension'
+import { announceClipOps, pendingClipTiles, requestPageClipAdd, requestPageClipReplace, syncClipOpsMarks } from './features/clips/clipOpsPage'
 import { sliceLegacy } from './test/legacySlice'
 import { createEditorRunSnapshot, type EditorRunSnapshotStore } from './features/run/editorRunSnapshot'
 import { EditorSession } from './features/clip-editor/editorSession'
@@ -300,6 +301,11 @@ beforeEach(() => {
       deleteClip,
       createClipDeletes,
       createClipExtension,
+      announceClipOps,
+      pendingClipTiles,
+      requestPageClipAdd,
+      requestPageClipReplace,
+      syncClipOpsMarks,
       sendClipOps,
       fetchJob,
     },
