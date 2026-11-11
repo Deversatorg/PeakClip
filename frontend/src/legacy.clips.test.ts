@@ -24,6 +24,7 @@ import {
 } from './shared/api/clipRefusals'
 import { fetchJob } from './shared/api/jobs'
 import { createClipDeletes, type ClipDeletes } from './features/clips/clipDeletes'
+import { requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage } from './features/clips/clipDeletePage'
 import { createClipExtension, type ClipExtension } from './features/clips/clipExtension'
 import { announceClipOps, pendingClipTiles, requestPageClipAdd, requestPageClipReplace, syncClipOpsMarks } from './features/clips/clipOpsPage'
 import { sliceLegacy } from './test/legacySlice'
@@ -300,6 +301,9 @@ beforeEach(() => {
       clipReplacePath,
       deleteClip,
       createClipDeletes,
+      requestClipDeletePage,
+      setDeleteOwnerPage,
+      undoClipDeletePage,
       createClipExtension,
       announceClipOps,
       pendingClipTiles,

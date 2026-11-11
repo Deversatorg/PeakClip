@@ -44,6 +44,7 @@ import { verdictFacts } from './features/clips/verdict';
 import { clipsCountStore } from './features/clips/clipsCountStore';
 import { clipToastBox, placeClipToasts, showToastIn } from './features/clips/toastHost.jsx';
 import { createPageClipRatings } from './features/clips/clipRatingsPage';
+import { requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage } from './features/clips/clipDeletePage';
 import { announceClipOps, pendingClipTiles, requestPageClipAdd, requestPageClipReplace, syncClipOpsMarks } from './features/clips/clipOpsPage';
 import { createMomentsPanel } from './features/clips/momentsPanelState';
 import { createFramePagePorts, ensureFrameState, applyFrameResult } from './features/clip-editor/framePageActions';
@@ -1359,27 +1360,30 @@ function deleteRefusalText(code) {
 
 
 function requestClipDelete(serverKey, fromTile) {
-  if (!serverKey || !manageAllowed() || clipDeletes.busy(serverKey)) return;
-
-  // Открытый в окне клип уступает место следующему (stageController.leave).
-  stage.leave(serverKey);
-
-  // Соседа запоминаем ключом, а не узлом: у него сменится место, и
-  // перерисовка заменит его плитку новой — старый узел уйдёт со страницы.
-  const neighbourKey = fromTile ? deckStore.neighbour(serverKey) : '';
-  clipDeletes.start(serverKey);
-  if (neighbourKey) deckStore.focus(neighbourKey);
+  requestClipDeletePage(serverKey, fromTile, {
+    allowed: manageAllowed,
+    busy: key => clipDeletes.busy(key),
+    leave: key => stage.leave(key),
+    neighbour: key => deckStore.neighbour(key),
+    start: key => clipDeletes.start(key),
+    focus: key => deckStore.focus(key),
+  });
 }
 
 /* Сменился человек — его отложенные удаления сняты, клипы вернулись. */
 function setDeleteOwner(owner) {
-  if (clipDeletes.setOwner(owner) && runSnapshot.jobId) renderClips(runSnapshot.clips, runSnapshot.partial);
+  setDeleteOwnerPage(owner, {
+    setOwner: value => clipDeletes.setOwner(value),
+    job: () => runSnapshot.jobId,
+    rerender: () => renderClips(runSnapshot.clips, runSnapshot.partial),
+  });
 }
 
 function undoClipDelete(pkey) {
-  // Фокус был на «Отменить», а она исчезла — он возвращается к клипу.
-  const serverKey = clipDeletes.undo(pkey);
-  if (serverKey) deckStore.focus(serverKey);
+  undoClipDeletePage(pkey, {
+    undo: key => clipDeletes.undo(key),
+    focus: key => deckStore.focus(key),
+  });
 }
 
 
