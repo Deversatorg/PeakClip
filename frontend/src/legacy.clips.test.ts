@@ -25,6 +25,10 @@ import {
 import { fetchJob } from './shared/api/jobs'
 import { createClipDeletes, type ClipDeletes } from './features/clips/clipDeletes'
 import { requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage } from './features/clips/clipDeletePage'
+import {
+  announceOpsPage, pendingTilesPage, syncOpsMarksPage, clipOpsRefusalPage,
+  requestClipOpsPage, requestClipAddPage, requestClipReplacePage, applyRunUpdatePage,
+} from './features/clips/clipExtensionPage'
 import { createClipExtension, type ClipExtension } from './features/clips/clipExtension'
 import { announceClipOps, pendingClipTiles, requestPageClipAdd, requestPageClipReplace, syncClipOpsMarks } from './features/clips/clipOpsPage'
 import { sliceLegacy } from './test/legacySlice'
@@ -304,6 +308,14 @@ beforeEach(() => {
       requestClipDeletePage,
       setDeleteOwnerPage,
       undoClipDeletePage,
+      announceOpsPage,
+      pendingTilesPage,
+      syncOpsMarksPage,
+      clipOpsRefusalPage,
+      requestClipOpsPage,
+      requestClipAddPage,
+      requestClipReplacePage,
+      applyRunUpdatePage,
       createClipExtension,
       announceClipOps,
       pendingClipTiles,

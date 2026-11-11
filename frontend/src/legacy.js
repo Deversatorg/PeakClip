@@ -45,7 +45,10 @@ import { clipsCountStore } from './features/clips/clipsCountStore';
 import { clipToastBox, placeClipToasts, showToastIn } from './features/clips/toastHost.jsx';
 import { createPageClipRatings } from './features/clips/clipRatingsPage';
 import { requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage } from './features/clips/clipDeletePage';
-import { announceClipOps, pendingClipTiles, requestPageClipAdd, requestPageClipReplace, syncClipOpsMarks } from './features/clips/clipOpsPage';
+import {
+  announceOpsPage, pendingTilesPage, syncOpsMarksPage, clipOpsRefusalPage,
+  requestClipOpsPage, requestClipAddPage, requestClipReplacePage, applyRunUpdatePage,
+} from './features/clips/clipExtensionPage';
 import { createMomentsPanel } from './features/clips/momentsPanelState';
 import { createFramePagePorts, ensureFrameState, applyFrameResult } from './features/clip-editor/framePageActions';
 import { createVersionPageActions, seedVersions, setCardVersions, switchVersionOnCard, syncCardRestore } from './features/clip-editor/versionPageActions';
@@ -130,7 +133,6 @@ import {
 // проверок. deleteRefusalText и clipOpsRefusal здесь — обёртки: словарь
 // страницы и тексты форм берутся тут.
 import {
-  clipOpsRefusal as clipOpsRefusalOf,
   deleteRefusalText as deleteRefusalTextOf,
 } from './shared/api/clipRefusals';
 // Запросы к клипам прогона — удаление, дорезка («+ Ещё клип») и замена: адрес,
@@ -1440,7 +1442,7 @@ function adoptExtension(ext, announce) {
 
 function announceOps({ done, failed }) {
   const tr = currentTr();
-  announceClipOps({ done, failed }, {
+  announceOpsPage({ done, failed }, {
     say: (key, fallback) => t(tr, key, fallback),
     language: () => localStorage.getItem('ui_lang'),
     toast: (text, options) => { showClipToast(text, options); },
@@ -1448,10 +1450,11 @@ function announceOps({ done, failed }) {
 }
 
 function pendingTiles(tr, clips) {
-  return pendingClipTiles(clips, runRules(), {
+  return pendingTilesPage(clips, runRules(), {
     openOps,
     isNativeVertical,
-  }, (key, fallback) => t(tr, key, fallback));
+    say: (key, fallback) => t(tr, key, fallback),
+  });
 }
 
 /* Пометка «Заменяю…» и выключенные кнопки у клипа, который заменяется. Не в
@@ -1459,7 +1462,7 @@ function pendingTiles(tr, clips) {
    появиться и сняться у любой. */
 function syncOpsMarks() {
   const tr = currentTr();
-  syncClipOpsMarks({
+  syncOpsMarksPage({
     allowed: manageAllowed,
     replacingTargets,
     say: (key, fallback) => t(tr, key, fallback),
@@ -1474,7 +1477,7 @@ function syncOpsMarks() {
 
 function clipOpsRefusal(status, detail) {
   const tr = currentTr();
-  return clipOpsRefusalOf(status, detail, {
+  return clipOpsRefusalPage(status, detail, {
     say: (key, text) => t(tr, key, text),
     quota: quotaRefusal,
     serverText: code => errorText(tk, code),
@@ -1484,12 +1487,14 @@ function clipOpsRefusal(status, detail) {
 /* Отправить операцию. Возвращает ответ 202 или null — отказ уже объяснён
    сообщением. */
 async function requestClipOps(path, body) {
-  if (!extendAllowed()) return null;
-  return clipExtension.send(path, body);
+  return requestClipOpsPage(path, body, {
+    allowed: extendAllowed,
+    send: (nextPath, nextBody) => clipExtension.send(nextPath, nextBody),
+  });
 }
 
 async function requestClipAdd(button) {
-  return requestPageClipAdd(button, {
+  return requestClipAddPage(button, {
     count: () => { const field = $('clipAddCount'); return field ? field.value : '1'; },
     send: (path, body) => requestClipOps(path, body),
     added: () => {
@@ -1500,7 +1505,7 @@ async function requestClipAdd(button) {
 }
 
 async function requestClipReplace(serverKey, candidateId = null) {
-  return requestPageClipReplace(serverKey, candidateId, {
+  return requestClipReplacePage(serverKey, candidateId, {
     allowed: replaceAllowed,
     replacingTargets,
     hidden: key => clipHidden({ uid: key }),
@@ -1525,24 +1530,16 @@ function stopExtensionWatch() {
    поменялось, — reconcileClips бережёт узлы, но и ему незачем работать раз в
    две секунды впустую. */
 function applyRunUpdate(data) {
-  const clips = data.clips || [];
-  const { news, changed } = clipExtension.update(clips, data.extension);
-  if (changed) {
-    // Окно открыто на клипе, который только что заменили: оно переходит на
-    // замену, а не закрывается от того, что открытая карточка исчезла.
-    const open = stage.current();
-    let follow = null;
-    if (open) {
-      const op = news.done.find(o => o.op === 'replace' && o.target === open.dataset.serverKey);
-      const at = op ? clips.findIndex(c => c.uid === op.result_uid) : -1;
-      if (at >= 0) follow = clipDomKey(clips[at], at);
-    }
-    renderClips(clips, false, follow);
-    if (follow) openStage(follow);
-    announceOps(news);
-    if (momentsPanel.list && (news.done.length || news.failed.length)) loadMoments();
-  }
-  if (!extensionBusy()) stopExtensionWatch();
+  applyRunUpdatePage(data, {
+    extension: clipExtension,
+    currentCard: () => stage.current(),
+    renderClips,
+    openStage,
+    announce: announceOps,
+    momentsOpen: () => !!momentsPanel.list,
+    loadMoments,
+    stopWatch: stopExtensionWatch,
+  });
 }
 
 /* ---------------- Панель «Выбрать момент» ----------------
