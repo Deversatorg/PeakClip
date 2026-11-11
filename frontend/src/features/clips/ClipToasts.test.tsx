@@ -2,7 +2,7 @@ import { act, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import ClipToasts from './ClipToasts'
 import { createToastStore } from './toastStore'
-import { showToastIn } from './toastHost'
+import { clipToastBox, placeClipToasts, showToastIn } from './toastHost'
 
 afterEach(() => { document.body.innerHTML = '' })
 
@@ -32,4 +32,37 @@ it('у старого сообщения «Отменить» работает �
   first.remove()
   second.remove()
   expect(box.querySelector('.cliptoast')).toBeNull()
+})
+
+it('контейнер сообщений один на страницу, объявляется читалке и создаётся в body', () => {
+  const first = clipToastBox(null)
+  expect(first.id).toBe('clipToasts')
+  expect(first.className).toBe('cliptoasts')
+  expect(first.getAttribute('role')).toBe('status')
+  expect(first.getAttribute('aria-live')).toBe('polite')
+  expect(first.parentElement).toBe(document.body)
+  expect(clipToastBox(null)).toBe(first)
+  expect(document.querySelectorAll('#clipToasts')).toHaveLength(1)
+})
+
+it('пока окно клипа открыто, контейнер живёт в нём; закрыто — возвращается в body', () => {
+  const dialog = document.createElement('dialog')
+  document.body.appendChild(dialog)
+  placeClipToasts(dialog)
+  expect(document.getElementById('clipToasts'), 'контейнера ещё нет — ставить нечего').toBeNull()
+
+  dialog.setAttribute('open', '')
+  const box = clipToastBox(dialog)
+  expect(box.parentElement, 'новый контейнер сразу в открытом окне').toBe(dialog)
+  const shown = showToastIn(box, 'Клип удалён', { undoKey: 'job-1:u1', undoLabel: 'Отменить', undoMs: 5000 }, () => undefined)
+
+  dialog.removeAttribute('open')
+  placeClipToasts(dialog)
+  expect(box.parentElement).toBe(document.body)
+  expect(box.querySelector('.cliptoast__undo'), 'сообщение переехало вместе с контейнером').not.toBeNull()
+
+  dialog.setAttribute('open', '')
+  placeClipToasts(dialog)
+  expect(box.parentElement).toBe(dialog)
+  shown.remove()
 })

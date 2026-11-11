@@ -39,7 +39,7 @@ import { momentRows } from './features/clips/moments';
 import { fetchMoments } from './shared/api/moments';
 import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
-import { showToastIn } from './features/clips/toastHost.jsx';
+import { clipToastBox, placeClipToasts, showToastIn } from './features/clips/toastHost.jsx';
 import { createClipRatings } from './features/clips/clipRatings';
 import { createMomentsPanel } from './features/clips/momentsPanelState';
 import { createVersionActions } from './features/clip-editor/versionActions';
@@ -252,7 +252,7 @@ const stage = createStageController({
   media: { activate: player => stageMedia.activate(player), close: () => stageMedia.close() },
   subtitles: { apply: card => applySubtitlePreview(card), close: () => subtitlePreview.close() },
   tabOpened: (card, tab) => tabOpened(card, tab),
-  placeToasts: () => placeClipToasts(),
+  placeToasts: () => placeClipToasts($('clipStage')),
   syncOpsMarks: () => syncOpsMarks(),
   closeDownloadMenus: () => document.querySelectorAll('#clipsList .clip__dl-menu')
     .forEach(menu => closeDownloadMenu(menu.closest('.clip'))),
@@ -2393,39 +2393,12 @@ function discardRunCards() {
   subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
 }
 
-/* Всплывающие сообщения внизу экрана. Контейнер один на страницу и
-   объявляется читалке: плитка исчезла, и сказать «клип удалён» больше негде. */
-function clipToastBox() {
-  let box = document.getElementById('clipToasts');
-  if (!box) {
-    box = document.createElement('div');
-    box.id = 'clipToasts';
-    box.className = 'cliptoasts';
-    box.setAttribute('role', 'status');
-    box.setAttribute('aria-live', 'polite');
-    document.body.appendChild(box);
-  }
-  placeClipToasts();
-  return box;
-}
-
-/* Окно клипа — модальный <dialog>: он рисуется поверх всей страницы, а всё
-   вне его недоступно. Сообщение «Отменить», оставленное в body, оказалось бы
-   под окном, и нажать его было бы нельзя. Поэтому контейнер живёт в окне,
-   пока оно открыто, и возвращается в body, когда закрыто. */
-function placeClipToasts() {
-  const box = document.getElementById('clipToasts');
-  if (!box) return;
-  const dialog = $('clipStage');
-  const host = dialog && dialog.open ? dialog : document.body;
-  if (box.parentElement !== host) host.appendChild(box);
-}
-
 /* Сообщение рисует React (features/clips/ClipToasts); возвращается ручка с
    remove(): её держит отложенное удаление, чтобы снять «Отменить». Сообщение
    без «Отменить» уходит само через 6 секунд. */
 function showClipToast(text, { undoKey = '', error = false } = {}) {
-  return showToastIn(clipToastBox(), text, {
+  // Контейнер и его место (в окне клипа или в body) — toastHost (6.3д).
+  return showToastIn(clipToastBox($('clipStage')), text, {
     error, undoKey,
     undoLabel: undoKey ? t(currentTr(), 'js_undo', 'Отменить') : '',
     undoMs: DELETE_DELAY,
