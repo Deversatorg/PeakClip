@@ -325,13 +325,6 @@ const colorActions = createColorPageActions({
 });
 
 
-
-
-
-
-
-
-
 function $(id) { return document.getElementById(id); }
 function show(id) { $(id).classList.remove('hidden'); }
 function hide(id) { $(id).classList.add('hidden'); }
@@ -346,43 +339,6 @@ function showBanner(text) {
   b.classList.remove('hidden');
   b.textContent = text;
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 // Landing sections fade in once as they scroll into view. A plain scroll
@@ -415,49 +371,6 @@ function showBanner(text) {
 })();
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 // Удалять клипы есть где только у сервиса: локальный инструмент держит
 // прогон в памяти и кнопок удаления не показывает. На любой странице, а не
 // только в старой форме: без этого колода формы по умолчанию не показывала
@@ -467,9 +380,6 @@ void healthStore.load().then(({ data }) => {
   SERVICE_MODE = !!data && data.auth === true;
   syncManage();
 }).catch(() => {});
-
-
-
 
 
 function askToSignIn() {
@@ -537,55 +447,6 @@ function resetResultsView(platform) {
 }
 
 
-
-
-
-
-/* Строка под полосой. live — «можно закрыть вкладку»; resumed — то же плюс
-   «это тот самый прогон, начатый тогда-то»; conflict — нажали «Запустить»,
-   а прогон уже идёт; finished — прогон закончился, пока человека не было.
-   Ссылка на историю — настоящая: клипы идущего прогона появляются и там. */
-let runNoteShown = null;   // {kind, startedAt} — для смены языка на лету
-
-function setRunNote(kind, startedAt) {
-  runNoteShown = kind ? { kind, startedAt } : null;
-  const note = $('runNote');
-  if (!note) return;
-  if (!kind) {
-    note.replaceChildren();
-    note.classList.add('hidden');
-    return;
-  }
-  const texts = {
-    live: ['run_note_live', 'Можно закрыть вкладку: нарезка продолжится на сервере, а клипы появятся в {history}.'],
-    resumed: ['run_note_resumed', 'Вы вернулись к нарезке, начатой в {time}. Её можно снова закрыть: она идёт на сервере, а клипы появляются и в {history}.'],
-    conflict: ['run_note_conflict', 'У вас уже идёт нарезка, вот она. Новую можно запустить, когда эта закончится. Клипы появляются и в {history}.'],
-    finished: ['run_note_finished', 'Эта нарезка закончилась, пока вас не было. Её клипы есть и в {history}.'],
-  };
-  const [key, fallback] = texts[kind] || texts.live;
-  let time = '';
-  const at = startedAt ? new Date(startedAt) : null;
-  if (at && !isNaN(at)) {
-    time = at.toLocaleTimeString(localStorage.getItem('ui_lang') || 'ru',
-                                 { hour: '2-digit', minute: '2-digit' });
-  }
-  const parts = tk(key, fallback).replace('{time}', time).split('{history}');
-  const nodes = [];
-  parts.forEach((part, i) => {
-    if (part) nodes.push(document.createTextNode(part));
-    if (i < parts.length - 1) {
-      const link = document.createElement('a');
-      link.className = 'run-note__link';
-      link.href = '/profile?tab=history';
-      link.textContent = tk('run_note_history', 'истории');
-      nodes.push(link);
-    }
-  });
-  note.replaceChildren(...nodes);
-  note.dataset.kind = kind;
-  note.classList.remove('hidden');
-}
-
 /* Состояние графика пиков — в features/clips/peakChartStore.ts (порция 5.4б). */
 
 /* Связь по времени события: единственное, что у момента и карточки клипа
@@ -606,33 +467,10 @@ function momentCard(moment) {
 }
 
 
-
-
-
-function handleRevealTab(e) {
-  const tab = e.target.closest && e.target.closest('.reveal__tab');
-  if (!tab) return;
-  const wrap = tab.closest('.reveal');
-  if (!wrap) return;
-  const open = tab.getAttribute('aria-expanded') === 'true';
-
-  wrap.querySelectorAll('.reveal__tab').forEach(other => {
-    const active = other === tab && !open;
-    other.setAttribute('aria-expanded', String(active));
-    const pane = document.getElementById(other.getAttribute('aria-controls'));
-    if (pane) pane.classList.toggle('hidden', !active);
-  });
-}
-
-
-
-
 window.addEventListener('peakclip:lang', () => {
   // Та же причина, что и выше: списка моментов и окна клипа нет на других
   // страницах, а смену языка они получают вместе со всеми.
   if (!document.getElementById('clipsList')) return;
-  // Строка под полосой прогона собрана из словаря со ссылкой внутри.
-  if (runNoteShown) setRunNote(runNoteShown.kind, runNoteShown.startedAt);
   // Счётчик сцены собран из словаря («2 из 10»), а не из разметки: обход по
   // data-i18n до него не доходит.
   syncStage();
@@ -1730,7 +1568,6 @@ function deleteRefusalText(code) {
 }
 
 
-
 function requestClipDelete(serverKey, fromTile) {
   if (!serverKey || !manageAllowed() || clipDeletes.busy(serverKey)) return;
 
@@ -2153,7 +1990,7 @@ function burnSingleCard(card, tr) {
   return titleBurn.burn(card, tr);
 }
 
-for (const handler of [handleRevealTab, handleCtaSync]) {
+for (const handler of [handleCtaSync]) {
   document.addEventListener('click', handler, { signal: pageSignal });
 }
 
