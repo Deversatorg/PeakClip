@@ -505,8 +505,8 @@ class LocalMlOutputTests(unittest.TestCase):
         self.assertIn("'ml-' + clipDomKey", html)
         self.assertIn("clip__rating", html)
         self.assertIn("clip__grade", html)
-        # Прогон страницы, к которому привязаны записи карточек (с 6.1б).
-        self.assertIn("runResults.runId", html)
+        # Прогон страницы; на этапе 6.1б уходит в runResults.runId.
+        self.assertIn("CURRENT_RUN_ID", html)
         # Модель умного отбора выбирается в DEV и уходит полем model_track;
         # graded v3 доступна, только когда сервер ответил «можно».
         self.assertIn('name="mlModel" value="staged_v3"', html)
