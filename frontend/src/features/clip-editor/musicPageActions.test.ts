@@ -25,6 +25,7 @@ function setup(enabled: boolean) {
 
 it('keeps stored music out of the burn payload when the catalog is disabled', async () => {
   const { card, actions, fetchJson, fragment } = setup(false)
+  expect(actions.burnFlag()).toBeNull()
   musicPicks.set('clip-1', { id: 'track', artist: 'A', title: 'T', volume: 0.6, clipVolume: 1 })
   expect(await actions.musicForBurn(card)).toBeNull()
   expect(fetchJson).not.toHaveBeenCalled()
@@ -44,4 +45,5 @@ it('persists a selection before building the normalized burn payload', async () 
   })
   expect(fetchJson).toHaveBeenCalledOnce()
   expect(fragment).toHaveBeenCalledWith(card, pick)
+  expect(actions.burnFlag()).toBe(true)
 })

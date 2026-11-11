@@ -320,5 +320,6 @@ function changeMusicVolume(card, name, value) {
 }
 
   return { musicPort, musicPlay, musicForBurn, restoreMusicPick,
-    saveMusicPick, fillMusicList, syncMusicPick, stopMusic }
+    saveMusicPick, fillMusicList, syncMusicPick, stopMusic,
+    burnFlag: () => musicBurnFlag }
 }
