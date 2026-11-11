@@ -34,7 +34,7 @@ docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build
 
 Вариант CPU из корня не проверен: корневой файл включает только `app/docker-compose.yml`.
 
-Состав стека (службы из `app/docker-compose.yml`): `peakclip` (API, образ `peakclip-app:dev`), `peakclip-ml`, `peakclip-semantic`, `worker`, `render-worker`, `cleaner`, `postgres`, `redis`, `minio`, `ollama` и `ollama-pull-model`. Служба `migrate` стоит в профиле `migrate`.
+Состав стека (службы из `app/docker-compose.yml`): `peakclip` (API, образ `peakclip-app:dev`), `peakclip-ml`, `peakclip-semantic`, `worker`, `render-worker`, `publisher` (публикация готовых клипов в хранилище, W01), `cleaner`, `postgres`, `redis`, `minio`, `ollama` и `ollama-pull-model`. Служба `migrate` стоит в профиле `migrate`.
 
 Важные особенности dev-стека:
 
@@ -47,6 +47,16 @@ docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build
 
 - **Интерфейс.** Собранный UI берётся из `frontend/dist` (монтируется в контейнер поверх `/app/dist` из образа). Перед первым запуском dev-стека и после правок интерфейса выполните `npm ci` (при первой установке) и `npm run build` в `frontend/` на хосте. Без этого свежий клон получит пустой `dist` и страницу 503. Для разработки интерфейса без пересборки: `npm run dev` в `frontend/` (порт 3000, запросы `/api` и `/files` проксируются на 8420).
 - **Образ нужно собрать** до первого наката миграций и до тестов: `docker compose build` из `app/` (служба `migrate` использует `pull_policy: never`).
+- **Уборка по сроку хранения (`cleaner`)** раз в час удаляет прогоны с истёкшим сроком вместе с файлами в хранилище. На стенде разработчика её включают осознанно: `docker compose up -d cleaner`.
+- **Обновление стека на новый `main` с миграциями** (так переводили стек после слияния с production 30.10.2026):
+  1. убедиться, что нет идущих задач, и снять копию базы: `docker exec app-postgres-1 pg_dump -U peakclip -Fc peakclip > peakclip-<дата>.dump`;
+  2. остановить службы приложения: `docker compose -f docker-compose.yml -f docker-compose.cpu.yml stop peakclip worker render-worker publisher`;
+  3. перевести `main` основного checkout (`git merge --ff-only origin/main`);
+  4. накатить миграции (`--profile migrate run --rm migrate`), собрать интерфейс (`npm run build` в `frontend/`);
+  5. поднять службы: `… up -d peakclip worker render-worker publisher`.
+
+  Если `compose` при этом решит пересоздать сеть `app_default` (так бывает, когда стек создан старой версией файла), он остановит и `postgres`, `redis`, `minio`. После пересоздания проверьте, что у них есть имена служб: `docker inspect app-postgres-1 --format '{{range .NetworkSettings.Networks}}{{.DNSNames}}{{end}}'` должен показать `postgres`. Если имени нет — `docker network disconnect app_default app-postgres-1 && docker network connect --alias postgres app_default app-postgres-1` (так же `redis`, `minio`) и перезапуск служб приложения.
+- **MinIO.** Официальные образы MinIO на Docker Hub и Quay больше не скачиваются (401), поэтому `docker-compose.yml` берёт `cgr.dev/chainguard/minio`. Он работает от непривилегированного пользователя (65532): том, созданный старым образом от root, перед переходом нужно отдать этому пользователю. Делайте это при остановленном MinIO, отдельным контейнером: `docker stop app-minio-1`, затем `docker run --rm -v app_minio_data:/data --entrypoint chown redis:7-alpine -R 65532:65532 /data`, затем `docker compose ... up -d --no-deps --force-recreate minio`. Любой запуск старого образа после `chown` снова создаёт в `.minio.sys` файлы root, и запись падает с `AccessDenied` (в `/api/ready` — `storage_probe_failed`). У этого образа алиас `mc` `local` без ключей: `docker exec -e MC_HOST_pc=http://<user>:<secret>@127.0.0.1:9000 app-minio-1 mc du pc/peakclip`.
 - **Диск.** 2026-10-20 на диске C: оставалось 159 MiB, Docker сидел на сжатом VHDX и кэше сборок. Перед сборкой образа проверяйте свободное место (см. `docs/audits/2026-10-20-disk-cleanup.md`).
 - **Docker завис.** Не удаляйте контейнеры, образы и тома. Порядок восстановления описан в `docs/audits/2026-10-19-docker-recovery/README.md`.
 
@@ -63,7 +73,7 @@ Python-тесты запускаются в образе `peakclip-app:dev` в �
 ```bash
 MSYS_NO_PATHCONV=1 docker run --rm --user 0 --network app_default \
   -e HOME=/tmp -e MPLBACKEND=Agg -e PYTHONIOENCODING=utf-8 \
-  -e PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip \
+  -e PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip_integration \
   -e PEAKCLIP_REDIS_URL=redis://redis:6379/15 \
   -e PEAKCLIP_MAIL_BACKEND=log \
   -e PEAKCLIP_CORS_ORIGINS=http://localhost:8420 \
@@ -75,6 +85,8 @@ MSYS_NO_PATHCONV=1 docker run --rm --user 0 --network app_default \
 ```
 
 Пояснения:
+
+- База `peakclip_integration`, а не `peakclip`: часть тестов (`test_security` и другие) работает с базой из `PEAKCLIP_DATABASE_URL` напрямую, и рабочая база стенда от них страдает. Создать один раз: `docker exec app-postgres-1 createdb -U peakclip peakclip_integration`, затем накатить миграции на неё (служба `migrate` с этой переменной).
 
 - `-v …\frontend:/frontend` нужен, потому что часть тестов читает исходники `frontend/src` (так описано в корневом `README.md`). В CI фронтенд тоже монтируется.
 - `[шаблоны]` — фильтр по части имени файла: `tests/run_all.py framing asr` запускает только совпадающие `test_*.py`.
