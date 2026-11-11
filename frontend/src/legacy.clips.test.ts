@@ -26,6 +26,10 @@ import { fetchJob } from './shared/api/jobs'
 import { createClipDeletes, type ClipDeletes } from './features/clips/clipDeletes'
 import { requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage } from './features/clips/clipDeletePage'
 import {
+  runRulesPage, clipHiddenPage, manageAllowedPage, extendAllowedPage,
+  replaceAllowedPage, syncManagePage, settleRunPage,
+} from './features/clips/clipManagePage'
+import {
   announceOpsPage, pendingTilesPage, syncOpsMarksPage, clipOpsRefusalPage,
   requestClipOpsPage, requestClipAddPage, requestClipReplacePage, applyRunUpdatePage,
 } from './features/clips/clipExtensionPage'
@@ -308,6 +312,13 @@ beforeEach(() => {
       requestClipDeletePage,
       setDeleteOwnerPage,
       undoClipDeletePage,
+      runRulesPage,
+      clipHiddenPage,
+      manageAllowedPage,
+      extendAllowedPage,
+      replaceAllowedPage,
+      syncManagePage,
+      settleRunPage,
       announceOpsPage,
       pendingTilesPage,
       syncOpsMarksPage,

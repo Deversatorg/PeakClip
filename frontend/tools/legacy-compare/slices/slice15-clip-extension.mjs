@@ -147,7 +147,7 @@ export default {
   id: 15,
   title: 'дорезка и замена клипов (features/clips/clipExtension)',
   base: '4491859',
-  modules: ['features/clips/clipRules.ts', 'features/clips/clipExtensionPage.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts',
+  modules: ['features/clips/clipRules.ts', 'features/clips/clipManagePage.ts', 'features/clips/clipExtensionPage.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts',
     'features/clips/momentsPanelState.ts', 'features/clip-editor/stageController.ts'],
   directModules: ['features/clips/clipExtension.ts', 'features/clips/clipOpsPage.ts'],
   runSnapshot: true,

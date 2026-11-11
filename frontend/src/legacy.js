@@ -29,6 +29,7 @@ import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { createExportActions } from './features/clip-editor/exportActions';
 import { createClipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
 import { createClipCardPageActions } from './features/clip-editor/clipCardPageActions';
+import { replaceChoicesPage, momentListViewPage } from './features/clips/momentsPage';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
 // График пиков рисует React (PeaksIsland, порция 5.4б); здесь — сверка момента с карточкой.
 import { momentSeconds } from './features/clips/peakChart';
@@ -37,7 +38,6 @@ import { deckStore } from './features/clips/deckStore';
 import { clipSignature, deckEntries, deckOrientation } from './features/clips/deckModel';
 import { clipTileModel } from './features/clips/clipTileModel';
 import { clock } from './shared/format/clock';
-import { momentRows } from './features/clips/moments';
 import { fetchMoments } from './shared/api/moments';
 import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
@@ -45,6 +45,10 @@ import { clipsCountStore } from './features/clips/clipsCountStore';
 import { clipToastBox, placeClipToasts, showToastIn } from './features/clips/toastHost.jsx';
 import { createPageClipRatings } from './features/clips/clipRatingsPage';
 import { requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage } from './features/clips/clipDeletePage';
+import {
+  runRulesPage, clipHiddenPage, manageAllowedPage, extendAllowedPage,
+  replaceAllowedPage, syncManagePage, settleRunPage,
+} from './features/clips/clipManagePage';
 import {
   announceOpsPage, pendingTilesPage, syncOpsMarksPage, clipOpsRefusalPage,
   requestClipOpsPage, requestClipAddPage, requestClipReplacePage, applyRunUpdatePage,
@@ -124,10 +128,6 @@ import {
 // features/clips/clipExtension.
 import {
   clipDomKey, clipServerKey,
-  clipHidden as clipHiddenOf,
-  extendAllowed as extendAllowedOf,
-  manageAllowed as manageAllowedOf,
-  replaceAllowed as replaceAllowedOf,
 } from './features/clips/clipRules';
 // Тексты отказов сервера на удаление и дорезку: таблицы кодов и порядок
 // проверок. deleteRefusalText и clipOpsRefusal здесь — обёртки: словарь
@@ -1279,7 +1279,7 @@ function clipDeletePorts() {
 /* Что страница знает о прогоне — это читают правила набора клипов
    (features/clips/clipRules): что можно удалять, дорезать и заменять. */
 function runRules() {
-  return {
+  return runRulesPage({
     serviceMode: SERVICE_MODE,
     settled: runFlags.settled,
     comparison: runFlags.comparison,
@@ -1287,49 +1287,41 @@ function runRules() {
     union: runFlags.union,
     single: runFlags.single,
     sequential: runFlags.sequential,
-    deck: () => $('clipDeck'),
-  };
+  }, () => $('clipDeck'));
 }
 
 function clipHidden(c) {
-  return clipHiddenOf(c, runSnapshot.jobId, clipDeletes.pending, clipDeletes.gone);
+  return clipHiddenPage(c, runSnapshot.jobId, clipDeletes.pending, clipDeletes.gone);
 }
 
 function manageAllowed() {
-  return manageAllowedOf(runRules());
+  return manageAllowedPage(runRules());
 }
 
 function syncManage() {
-  const on = manageAllowed();
-  deckStore.setManage(on, replaceAllowed());
-  const del = $('clipStageDelete');
-  if (del) del.hidden = !on;
-  const swap = $('clipStageReplace');
-  if (swap) swap.hidden = !replaceAllowed();
-
-  const bar = $('clipManageBar');
-  if (bar) bar.hidden = !extendAllowed();
-  const add = $('clipAddBtn');
-  if (add) {
-    // В «подряд» добавляются не «ещё моменты», а следующие части записи.
-    const key = runFlags.sequential ? 'js_clip_add_seq' : 'js_clip_add';
-    add.setAttribute('data-i18n', key);
-    add.textContent = tk(key, runFlags.sequential ? '+ Следующие части' : '+ Ещё клип');
-  }
-  const pick = $('clipPickBtn');
-  if (pick) pick.hidden = runFlags.sequential;
-  if (!extendAllowed() || runFlags.sequential) closeMoments();
-  syncOpsMarks();
+  syncManagePage({
+    manageAllowed,
+    replaceAllowed,
+    extendAllowed,
+    sequential: () => runFlags.sequential,
+    setManage: (on, replace) => deckStore.setManage(on, replace),
+    element: $,
+    translate: tk,
+    closeMoments,
+    syncOpsMarks,
+  });
 }
 
 /* Прогон закончился любым исходом: набор больше не пополняется. */
 function settleRun(data) {
-  runFlags.settle(data);
-  // Дорезка, начатая раньше (до перезагрузки страницы, в другой вкладке), —
-  // её заготовки видны сразу, а сообщения о прошлых исходах не всплывают.
-  adoptExtension(data && data.extension, false);
-  syncManage();
-  if (manageAllowed() && extensionBusy()) watchExtension();
+  settleRunPage(data, {
+    settle: value => runFlags.settle(value),
+    adopt: adoptExtension,
+    syncManage,
+    manageAllowed,
+    extensionBusy,
+    watchExtension,
+  });
 }
 
 /* Пришёл другой прогон: карточки и состояние ручек прошлого держались бы за
@@ -1415,11 +1407,11 @@ function clipExtensionPorts() {
 }
 
 function extendAllowed() {
-  return extendAllowedOf(runRules());
+  return extendAllowedPage(runRules());
 }
 
 function replaceAllowed() {
-  return replaceAllowedOf(runRules());
+  return replaceAllowedPage(runRules());
 }
 
 function openOps() {
@@ -1583,34 +1575,22 @@ function pickMoment(button, kind) { return momentsPanel.pick(button, kind); }
 
 /* Клипы, вместо которых можно поставить момент: видимые и не занятые заменой. */
 function replaceChoices() {
-  const busy = replacingTargets();
-  return runSnapshot.clips.filter(c => !clipHidden(c))
-    .map((c, i) => ({ key: clipServerKey(c), label: `${i + 1}. ${c.title || c.clip || ''}` }))
-    .filter(choice => choice.key && !busy.has(choice.key));
+  return replaceChoicesPage(runSnapshot.clips, {
+    hidden: clipHidden,
+    replacingTargets,
+  });
 }
 
 /* Вид списка панели: строки моментов, подписи и клипы, вместо которых можно
    поставить момент (только когда замена разрешена). */
 function momentListView(list) {
   const tr = currentTr();
-  const say = (key, fallback) => t(tr, key, fallback);
-  return {
-    kind: 'list',
-    rows: momentRows(list, { say, clock }),
-    choices: replaceAllowed() ? replaceChoices() : null,
-    labels: {
-      title: say('js_moments_title', 'Свободные моменты'),
-      close: say('js_moments_close', 'Закрыть'),
-      empty: say('js_moments_empty',
-        'Свободных моментов не осталось. «+ Ещё клип» поищет новые — они будут слабее.'),
-      note: say('js_moments_note',
-        'Моменты прогона, которых нет в наборе, — от сильных к слабым. Клип режется около минуты.'),
-      add: say('js_moment_add', 'Добавить'),
-      replace: say('js_moment_replace', 'Заменить'),
-      target: say('js_moment_target', 'Какой клип заменить'),
-      instead: say('js_moment_instead', 'Поставить вместо…'),
-    },
-  };
+  return momentListViewPage(list, {
+    say: (key, fallback) => t(tr, key, fallback),
+    clock,
+    replaceAllowed,
+    replaceChoices,
+  });
 }
 
 // Раскрытие деталей больше не нуждается в обработчике: <details> открывается

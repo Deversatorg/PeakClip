@@ -98,7 +98,7 @@ export default {
   id: 14,
   title: 'удаление клипа с «Отменить» (features/clips/clipDeletes)',
   base: '9448f68',
-  modules: ['features/clips/clipRules.ts', 'features/clips/clipDeletePage.ts', 'shared/api/clipOps.ts', 'features/clip-editor/stageController.ts'],
+  modules: ['features/clips/clipRules.ts', 'features/clips/clipManagePage.ts', 'features/clips/clipDeletePage.ts', 'shared/api/clipOps.ts', 'features/clip-editor/stageController.ts'],
   directModules: ['features/clips/clipDeletes.ts'],
   runSnapshot: true,
   editorSession: true,
