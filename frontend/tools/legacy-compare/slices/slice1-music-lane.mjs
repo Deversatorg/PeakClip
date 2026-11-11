@@ -2,7 +2,7 @@
 
    Что сверяется: 14 функций ленты. Восемь чистых (clampTo, clockFine, laneAt,
    slipBase, slipTo, trimTo, findDrop, loudnessAt) пришли из модуля, шесть
-   читают карточку клипа и остались в legacy.js обёртками (musicLane,
+   читают карточку клипа и перешли в musicLanePage (musicLane,
    trackDuration, clipDuration, clipPeak, musicFragment, seatFragment) над чистым
    ядром модуля. Удалённая обёртка slipBase сравнивается с чистым ядром на
    аргументах из карточки; dropUnderPeak нужен старой стороне для seatFragment.
@@ -139,10 +139,9 @@ export default {
   id: 1,
   title: 'музыкальная лента (shared/media/musicLane)',
   base: '4ca9a2a',
-  modules: ['shared/media/musicLane.ts'],
+  modules: ['shared/media/musicLane.ts', 'features/clip-editor/musicLanePage.js'],
   functions: ['clampTo', 'musicLane', 'clockFine', 'trackDuration', 'clipDuration', 'clipPeak', 'laneAt', 'musicFragment',
     'slipBase', 'slipTo', 'trimTo', 'findDrop', 'seatFragment', 'loudnessAt'],
-  helpers: ['dropTarget'],
   oldHelpers: ['dropUnderPeak'],
   oldConsts: ['MIN_FRAGMENT', 'PREVIEW_SECONDS', 'LANE_MARGIN'],
   sameConsts: ['PREVIEW_SECONDS', 'LANE_MARGIN'],
