@@ -41,6 +41,7 @@ import { momentRows } from './features/clips/moments';
 import { fetchMoments } from './shared/api/moments';
 import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
+import { clipsCountStore } from './features/clips/clipsCountStore';
 import { clipToastBox, placeClipToasts, showToastIn } from './features/clips/toastHost.jsx';
 import { createPageClipRatings } from './features/clips/clipRatingsPage';
 import { announceClipOps, pendingClipTiles, requestPageClipAdd, requestPageClipReplace, syncClipOpsMarks } from './features/clips/clipOpsPage';
@@ -498,20 +499,9 @@ function currentTr() {
 }
 
 
-/* Число готовых клипов в шапке раздела (#clipsCount). Живёт и пока нарезка
-   идёт — клипы приходят по одному, и число каждый раз коротко подпрыгивает
-   (.is-bump): видно, что работа движется. Пустая строка — числа нет вовсе. */
-function setClipsCount(n) {
-  const el = $('clipsCount');
-  if (!el) return;
-  const text = n === null ? '' : String(n);
-  if (el.textContent === text) return;
-  el.textContent = text;
-  el.classList.remove('is-bump');
-  if (!text) return;
-  void el.offsetWidth;   // перезапуск анимации
-  el.classList.add('is-bump');
-}
+/* Число готовых клипов в шапке раздела — features/clips/clipsCountStore и
+   ClipsCount (6.6в). */
+function setClipsCount(n) { clipsCountStore.set(n); }
 
 function clearVerdict() {
   if ($('clipsVerdict')) renderVerdictFacts($('clipsVerdict'), []);

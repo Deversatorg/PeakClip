@@ -14,6 +14,7 @@ import { useEditorHost } from '../clip-editor/editorHost'
 import RunActions from './RunActions'
 import { StatusPanel } from './StatusPanel'
 import { PeaksIsland } from './PeaksIsland'
+import ClipsCount from '../clips/ClipsCount'
 import ClipDeck from '../clips/ClipDeck'
 import BurnAllButton from '../clip-editor/BurnAllButton'
 import type { SourceInfo } from '../../shared/api/sourceInfo'
@@ -119,7 +120,7 @@ export default function RunForm() {
       <div id="clips-section" className="panel hidden">
         <div className="panel__head clipshead">
           <div className="clipshead__main">
-            <h2 className="clipshead__title">{t('panel_clips', 'Готовые клипы')} <span className="clipshead__count" id="clipsCount" /></h2>
+            <h2 className="clipshead__title">{t('panel_clips', 'Готовые клипы')} <ClipsCount /></h2>
             <div className="verdict" id="clipsVerdict" />
           </div>
           <div className="panel__title-group clipshead__acts">
