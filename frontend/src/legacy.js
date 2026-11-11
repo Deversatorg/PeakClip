@@ -3,6 +3,7 @@ import { SubtitlePreviewController } from './features/clip-editor/subtitlePrevie
 import { titleStyleStore } from './features/clip-editor/titleStyleStore';
 import { createTitleStyleActions } from './features/clip-editor/titleStyleActions';
 import { createTitleTextActions } from './features/clip-editor/titleTextActions';
+import { createDecorActions } from './features/clip-editor/decorActions';
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
@@ -1951,161 +1952,47 @@ function clearClipPicks(card) {
    правке или скачать как есть. */
 const bakedDecor = new DecorBaselineStore();
 
-/* Оформление, которое ушло бы в файл по «Вшить в MP4» сейчас. */
-function decorParts(card) {
-  const key = card.dataset.clipKey;
-  const grade = pickColorGrade(colorGrades.get(key));
-  const graded = !!grade && Object.keys(NEUTRAL_GRADE)
-    .some(name => Math.abs(Number(grade[name] ?? NEUTRAL_GRADE[name]) - NEUTRAL_GRADE[name]) > 0.001);
-  const sub = card.dataset.words ? subtitleStates.get(key) : null;
-  const pick = musicPicks.get(card.dataset.clipKey);
-  const title = clipTitle(card).trim();
-  return {
-    title: title && !titleStyles.isOff(key)
-      ? { text: title, style: pickStyle(titleStyles.get(key)), profile: clipTitleProfile(card) } : null,
-    subs: sub && sub.enabled ? { style: sub.style, position: sub.position } : null,
-    color: graded ? grade : null,
-    // Как в musicForBurn: трек, который сервер не вшивает, в файл не попадёт.
-    music: pick && pick.burn !== false && musicBurnFlag !== false
-      ? [pick.id, pick.source, pick.start, pick.length, pick.offset, pick.volume, pick.clipVolume] : null,
-    footage: footageForBurn(card),
-  };
-}
-
-/* Что вшито в файл активной версии. Субтитры версия хранит сама, про музыку
-   и вставку знает, есть ли они в ней; заголовок и цвет — такие, с какими
-   карточка открылась: она открывается с тем, что записано в клип. */
-function bakedParts(card) {
-  const entry = versionStore.getSnapshot(card.dataset.clipKey);
-  const version = entry && { versions: entry.versions, active: entry.activeVersion };
-  return bakedDecorParts({ current: decorParts(card), activeVersion: activeDecorVersion(version),
-    words: !!card.dataset.words });
-}
-
-function markBaked(card) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  bakedDecor.set(input.dataset.clipId, bakedParts(card));
-  syncDownloadCta(card);
-}
-
-/* Оформление карточки, если оно расходится с файлом, иначе null. */
-function unbakedDecor(card) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return null;
-  return bakedDecor.getUnbaked(input.dataset.clipId, decorParts(card));
-}
-
-/* Вкладка, с которой начинать правку: первая, где окно расходится с файлом. */
-function firstUnbakedTab(card) {
-  const input = card.querySelector('.clip__title-input');
-  const now = decorParts(card);
-  const baked = bakedDecor.get(input.dataset.clipId) || NO_DECOR;
-  const available = new Set(['subs', 'title', 'color', 'music', 'footage']
-    .filter(tab => card.querySelector(`.clip__tab[data-tab="${tab}"]`)));
-  return firstUnbakedDecorPart(now, baked, available);
-}
-
-function openDecorTab(card, tab) {
-  editorSession.selectTab(tab);
-  tabOpened(card, tab);
-  const btn = card.querySelector(`.clip__tab[data-tab="${tab}"]`);
-  if (btn) {
-    btn.scrollIntoView({ block: 'nearest', behavior: REDUCED ? 'auto' : 'smooth' });
-    btn.focus({ preventScroll: true });
-  }
-}
-
-/* Что именно ляжет в файл — под кнопкой «Вшить и скачать». */
-function decorSummary(now, tr) {
-  const items = [];
-  if (now.subs) {
-    items.push(`${t(tr, 'js_dl_sum_subs', 'субтитры')}: ${subStyleName(tr, now.subs.style)}, ` +
-               subPositionName(tr, now.subs.position).toLowerCase());
-  }
-  if (now.title) items.push(t(tr, 'js_dl_sum_title', 'заголовок'));
-  if (now.color) items.push(t(tr, 'js_dl_sum_color', 'цвет'));
-  if (now.music) items.push(t(tr, 'js_dl_sum_music', 'музыка'));
-  if (now.footage) items.push(t(tr, 'js_dl_sum_footage', 'вставка'));
-  return items.length ? items.join(' · ') : t(tr, 'js_dl_sum_none', 'чистый клип, без оформления');
-}
-
-/* Главная кнопка подвала одна (2026-10-12): «Скачать», «Вшить в MP4» и
-   «Вшить во все» были тремя кнопками, и человек сам должен был понять, что
-   сначала вшить, а потом скачать. Теперь кнопка знает это сама: в файле не
-   то, что видно в окне, — «Вшить и скачать», и одним нажатием; всё вшито —
-   просто «Скачать». Под ней мелко — что именно ляжет в файл. Остальное
-   (вшить без скачивания, вшить во все клипы, исходник без оформления) — в
-   меню у стрелки: нужно редко, но должно быть под рукой. */
-function setExportMenu(card, open) {
-  exportUiStore.setOpen(card.dataset.clipKey, open);
-}
-
-function syncExportDetails(card) {
-  const key = card?.dataset.clipKey;
-  const input = card?.querySelector('.clip__title-input');
-  if (!key || !input || !card.isConnected) return;
-  const tr = currentTr();
-  const now = unbakedDecor(card);
-  const decorNote = now
-    ? t(tr, 'js_dl_into_file', 'В файл ляжет: {list}').replace('{list}', decorSummary(now, tr)) : '';
-  exportUiStore.setDetails(key, clipTitle(card).trim(), !!now, decorNote);
-}
-
-function syncDownloadCta(card) {
-  if (!card || card.dataset.burning) return;
-  // Плеер и наложения — по тому же сравнению (syncLiveBase). Пока карточка
-  // принимает ответ прожига, файл и отметка «вшито» ещё не сошлись.
-  if (card.dataset.clipKey === stageKey() && !card.dataset.settling) applySubtitlePreview(card);
-  syncExportDetails(card);
-}
-
-/* Кнопка на время прожига: занята и говорит об этом. */
-function setDownloadBusy(card, busy) {
-  if (busy) {
-    card.dataset.burning = '1';
-    closeDownloadMenu(card);
-    exportUiStore.setBusy(card.dataset.clipKey, true);
-    return;
-  }
-  delete card.dataset.burning;
-  exportUiStore.setBusy(card.dataset.clipKey, false);
-  syncDownloadCta(card);
-}
-
-/* Клипы прогона, в файлах которых не то, что видно в окне. Пара карточек
-   одного момента (чат и модель) — один файл, поэтому по одной на ссылку. */
-function unbakedCards() {
-  const seen = new Set();
-  return Array.from(document.querySelectorAll('#clipsList .clip')).filter(card => {
-    const input = card.querySelector('.clip__title-input');
-    const url = input && clipFileLinks(card)?.wideUrl;
-    if (!url || seen.has(url)) return false;
-    seen.add(url);
-    return !!unbakedDecor(card);
-  });
-}
-
-function closeDownloadMenu(card) {
-  if (card) setExportMenu(card, false);
-}
-
-/* Подпись кнопки следует за правками: любой клик или ввод в карточке может
-   изменить оформление. Пересчёт — раз за кадр, после обработчиков правки. */
-let ctaSyncFrame = 0;
-const ctaSyncCards = new Set();
-function handleCtaSync(e) {
-  const card = e.target && e.target.closest && e.target.closest('.clip');
-  if (!card) return;
-  ctaSyncCards.add(card);
-  twinCards(card).forEach(twin => ctaSyncCards.add(twin));
-  if (ctaSyncFrame) return;
-  ctaSyncFrame = requestAnimationFrame(() => {
-    ctaSyncFrame = 0;
-    ctaSyncCards.forEach(one => syncDownloadCta(one));
-    ctaSyncCards.clear();
-  });
-}
+/* Оформление против файла, «Скачать» и подпись под ним, занятость кнопки,
+   меню — features/clip-editor/decorActions (6.4г). Здесь — откуда страница
+   берёт панели карточки, и прежние имена для остального legacy.js. */
+const decorActions = createDecorActions({
+  baselines: bakedDecor,
+  exportUi: exportUiStore,
+  colorGrade: key => pickColorGrade(colorGrades.get(key)),
+  subtitles: key => subtitleStates.get(key),
+  musicPick: key => musicPicks.get(key),
+  musicBurns: () => musicBurnFlag,
+  title: card => clipTitle(card),
+  titleOff: key => titleStyles.isOff(key),
+  titleStyle: key => pickStyle(titleStyles.get(key)),
+  profile: card => clipTitleProfile(card),
+  footage: card => footageForBurn(card),
+  versions: key => versionStore.getSnapshot(key),
+  fileLinks: card => clipFileLinks(card),
+  isOpen: key => key === stageKey(),
+  previewSubtitles: card => applySubtitlePreview(card),
+  cards: () => document.querySelectorAll('#clipsList .clip'),
+  twins: card => twinCards(card),
+  selectTab: tab => editorSession.selectTab(tab),
+  tabOpened: (card, tab) => tabOpened(card, tab),
+  reducedMotion: () => REDUCED,
+  frame: fn => requestAnimationFrame(fn),
+  language: () => currentTr(),
+  t,
+  subStyleName: (tr, style) => subStyleName(tr, style),
+  subPositionName: (tr, position) => subPositionName(tr, position),
+});
+function decorParts(card) { return decorActions.parts(card); }
+function markBaked(card) { decorActions.markBaked(card); }
+function unbakedDecor(card) { return decorActions.unbaked(card); }
+function firstUnbakedTab(card) { return decorActions.firstUnbakedTab(card); }
+function openDecorTab(card, tab) { decorActions.openTab(card, tab); }
+function syncExportDetails(card) { decorActions.syncDetails(card); }
+function syncDownloadCta(card) { decorActions.syncCta(card); }
+function setDownloadBusy(card, busy) { decorActions.setBusy(card, busy); }
+function unbakedCards() { return decorActions.unbakedCards(); }
+function closeDownloadMenu(card) { decorActions.closeMenu(card); }
+function handleCtaSync(e) { decorActions.syncSoon(e.target); }
 
 /* Ниже сгиба может лежать десяток плееров. Первый кадр каждого стоит запроса
    к серверу, поэтому запрашивается он не раньше, чем плитка появится на
