@@ -5,6 +5,7 @@ import { createTitleStyleActions } from './features/clip-editor/titleStyleAction
 import { createTitleTextActions } from './features/clip-editor/titleTextActions';
 import { createDecorActions } from './features/clip-editor/decorActions';
 import { createSubtitleCardActions } from './features/clip-editor/subtitleCardActions';
+import { createFootagePickActions } from './features/clip-editor/footagePickActions';
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
@@ -107,7 +108,7 @@ import { createMusicPageActions } from './features/clip-editor/musicPageActions.
 // Те, что читают перевод или карточку клипа (footageSummary, footageForBurn),
 // остаются здесь обёртками с прежними именами, а чистые ядра импортируются с
 // суффиксом Of; restoreFootageState — обёртка над readFootageState.
-import { FOOTAGE_DEFAULTS, footageCleanUrl } from './shared/media/footage';
+import { footageCleanUrl } from './shared/media/footage';
 import { footageStoreKey, readFootageState } from './shared/storage/footageStore';
 import {
   footageLayoutKey,
@@ -1177,6 +1178,32 @@ const footageCatalogController = new FootageCatalogController({
     if (footageCatalogShown(card)) syncFootagePick(card);
   },
 });
+/* Выбор вставки: ролик, раскладка, свой ролик, статус и сетка библиотеки —
+   features/clip-editor/footagePickActions (6.5б). Подготовка, удаление и
+   память выбора остаются здесь портами. */
+const footagePicks = createFootagePickActions({
+  store: footageSelectionStore,
+  catalog: footageCatalogController,
+  state: key => footageState(key),
+  loadCatalog: fresh => loadFootageCatalog(fresh),
+  openCard: key => stageCard(key),
+  save: card => storeFootage(card),
+  syncCta: card => syncDownloadCta(card),
+  preview: card => applyFootagePreview(card),
+  prepare: card => { prepareFootage(card); },
+});
+function commitFootage(card) { footagePicks.commit(card); }
+function fillFootageGrid(card) { return footagePicks.fillGrid(card); }
+function footageCatalogShown(card) { return footagePicks.shown(card); }
+function syncFootagePick(card) { footagePicks.sync(card); }
+function setFootageStatus(card, text, kind) { footagePicks.setStatus(card, text, kind); }
+function pickFootage(card, id) { return footagePicks.pick(card, id); }
+function setFootageAddStatus(cardOrKey, text, kind) { footagePicks.setAddStatus(cardOrKey, text, kind); }
+function footageAdded(cardOrKey, item) { return footagePicks.added(cardOrKey, item); }
+function changeFootagePosition(card, position) { footagePicks.position(card, position); }
+function removeFootagePick(card) { footagePicks.clear(card); }
+function changeFootageValue(card, name, value) { footagePicks.value(card, name, value); }
+
 /* Вкладка «Вставка» карточки (features/clip-editor/footagePanels, порция
    5.6.5г): панель знает ключ карточки, страница — подготовку ролика, память
    выбора и кадр поверх плеера. */
@@ -1219,13 +1246,6 @@ function storeFootage(card) {
   } catch { /* приватный режим */ }
 }
 
-/* Выбор или раскладка изменились: сохранить и обновить главную кнопку —
-   в файл теперь ляжет другой кадр. */
-function commitFootage(card) {
-  storeFootage(card);
-  syncDownloadCta(card);
-}
-
 /* Чистый мастер того, что играет плеер карточки. Локально — сосед файла;
    в сервисе мастер лежит на диске сервера, а не в хранилище, и его отдаёт
    GET /api/clips/source (тот же, что «Скачать исходник»; отвечает и на
@@ -1264,30 +1284,6 @@ function loadFootageCatalog(fresh) {
 }
 
 
-/* Библиотека: чипы разделов и сетка обложек. Чипы — фильтр, а не вкладки:
-   «Все» показывает всё сразу, и плитка «Своё видео» в конце ведёт туда, где
-   лежит раскрывашка с загрузкой. */
-function fillFootageGrid(card) {
-  const panel = card.querySelector('.clip__footpanel');
-  if (!panel || panel.dataset.vertical !== '1') return;
-  if (!footageCatalogShown(card)) return;
-  return footageCatalogController.load(card.dataset.clipKey);
-}
-
-/* Библиотека вставки — у карточки с вертикалью, пока та в списке
-   (CardFootagePanel рисует её вместе с панелью). */
-function footageCatalogShown(card) {
-  return !!card?.isConnected && !!card.querySelector('.clip__foot-catalog-mount');
-}
-
-/* Блок выбранного ролика, отметки на плитках, сводку на кнопке вкладки и
-   подпись о вшитом карточка рисует из footageSelectionStore сама; здесь —
-   кадр поверх плеера по тому же состоянию. */
-function syncFootagePick(card) {
-  if (!card.querySelector('.clip__footpanel')) return;
-  applyFootagePreview(card);
-}
-
 /* ---- Предпросмотр вставки: кадр собирается на холсте ----
    Первая версия сжимала сам плеер в его полосу (object-fit) и ставила ролик
    рядом. Выглядело это как два видео в одной рамке: кнопки плеера жили только
@@ -1315,11 +1311,6 @@ const footageMediaActions = createFootageMediaActions({
 function handleFootageVideoError(card, video) { return footageMediaActions.handleVideoError(card, video); }
 function swapFootageBase(player, clean) { return footageMediaActions.swapBase(player, clean); }
 function applyFootagePreview(card) { return footageMediaActions.applyPreview(card); }
-
-function setFootageStatus(card, text, kind) {
-  if (!card.isConnected) return;
-  footageSelectionStore.setStatus(card.dataset.clipKey, text ? { text, kind } : null);
-}
 
 /* Рабочая копия и копия для предпросмотра. Свой ролик готов с загрузки,
    пресет готовится при первом выборе: у 4K это до минуты, дальше мгновенно. */
@@ -1358,51 +1349,6 @@ async function prepareFootage(card) {
   }
 }
 
-async function pickFootage(card, id) {
-  const data = await loadFootageCatalog().catch(() => null);
-  const item = data && (data.items || []).find(entry => entry.id === id);
-  if (!item) return;
-  const state = footageState(card.dataset.clipKey);
-  if (state.pick && state.pick.id === id) return;
-  // Новый ролик наследует раскладку прошлого: её уже подобрали под этот клип.
-  // Начало — с нуля: у другого ролика оно своё.
-  const keep = state.pick
-    ? { position: state.pick.position, share: state.pick.share, focus: state.pick.focus,
-        volume: state.pick.volume, scale: state.pick.scale } : {};
-  footageSelectionStore.setPick(card.dataset.clipKey, { ...FOOTAGE_DEFAULTS, ...keep, id: item.id, title: item.title, kind: item.kind,
-                 media_type: item.media_type || 'video',
-                 duration: Number(item.duration) || 60, ready: !!item.ready, start: 0,
-                 hasAudio: item.has_audio === false || item.media_type === 'image' ? false : undefined });
-  commitFootage(card);
-  setFootageStatus(card, '');
-  syncFootagePick(card);
-  prepareFootage(card);
-}
-
-function setFootageAddStatus(cardOrKey, text, kind) {
-  const key = typeof cardOrKey === 'string' ? cardOrKey : cardOrKey?.dataset.clipKey;
-  const card = stageCard(key);
-  if (footageCatalogShown(card)) footageCatalogController.setUploadStatus(key, text ? { text, kind } : null);
-}
-
-/* Новый свой ролик в библиотеке: показать раздел «Своё» и сразу поставить
-   ролик во вставку — за этим его и добавляли. */
-async function footageAdded(cardOrKey, item) {
-  const key = typeof cardOrKey === 'string' ? cardOrKey : cardOrKey?.dataset.clipKey;
-  if (!key) return;
-  loadFootageCatalog(true);
-  let card = stageCard(key);
-  while (card) {
-    if (footageCatalogShown(card)) footageCatalogController.setCategory(key, 'own');
-    await fillFootageGrid(card);
-    const current = stageCard(key);
-    if (current === card) break;
-    card = current;
-  }
-  const current = stageCard(key);
-  if (current && item?.id) pickFootage(current, item.id);
-}
-
 /* Подтверждение удаления живёт в React-плитке; здесь остаётся запрос и
    синхронизация всех карточек, где был выбран этот ролик. */
 async function deleteFootage(card, id) {
@@ -1426,28 +1372,6 @@ async function deleteFootage(card, id) {
   loadFootageCatalog(true);
   await fillFootageGrid(card);
   return true;
-}
-
-function changeFootagePosition(card, position) {
-  const key = card.dataset.clipKey;
-  if (!footageState(key).pick) return;
-  footageSelectionStore.updatePick(key, { position: position === 'top' ? 'top' : 'bottom' });
-  commitFootage(card);
-  syncFootagePick(card);
-}
-
-function removeFootagePick(card) {
-  footageSelectionStore.setPick(card.dataset.clipKey, null);
-  commitFootage(card);
-  syncFootagePick(card);
-}
-
-function changeFootageValue(card, name, value) {
-  const key = card.dataset.clipKey;
-  if (!footageState(key).pick) return;
-  footageSelectionStore.updatePick(key, { [name]: value });
-  commitFootage(card);
-  syncFootagePick(card);
 }
 
 /* После прожига и возврата: что теперь вшито в файл. Плеер к этому моменту
