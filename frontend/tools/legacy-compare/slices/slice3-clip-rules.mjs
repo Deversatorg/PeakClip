@@ -243,7 +243,7 @@ export default {
   id: 3,
   title: 'правила клипов и тексты отказов (features/clips/clipRules, shared/api/clipRefusals)',
   base: '9dee480',
-  modules: ['features/clips/clipRules.ts', 'shared/api/clipRefusals.ts'],
+  modules: ['features/clips/clipRules.ts', 'features/clips/clipOpsPage.ts', 'shared/api/clipRefusals.ts'],
   directModules: ['features/clips/clipExtension.ts'],
   runSnapshot: true,
   runFlags: true,
