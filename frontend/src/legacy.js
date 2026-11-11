@@ -28,12 +28,13 @@ import * as versionStore from './features/clip-editor/versionStore';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { createExportActions } from './features/clip-editor/exportActions';
 import { createClipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
+import { createClipCardPageActions } from './features/clip-editor/clipCardPageActions';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
 // График пиков рисует React (PeaksIsland, порция 5.4б); здесь — сверка момента с карточкой.
 import { momentSeconds } from './features/clips/peakChart';
 import { peakChartStore } from './features/clips/peakChartStore';
 import { deckStore } from './features/clips/deckStore';
-import { clipSignature, deckEntries, deckOrientation, fileIdOf } from './features/clips/deckModel';
+import { clipSignature, deckEntries, deckOrientation } from './features/clips/deckModel';
 import { clipTileModel } from './features/clips/clipTileModel';
 import { clock } from './shared/format/clock';
 import { momentRows } from './features/clips/moments';
@@ -50,7 +51,7 @@ import { createEditorOperations } from './features/clip-editor/editorOperations'
 import { restoreStore } from './features/clip-editor/restoreStore';
 import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
-  VERT_KEY, clipCardModel as clipCardModelOf, isNativeVertical,
+  VERT_KEY, isNativeVertical,
 } from './features/clip-editor/clipCardModel';
 import { subPositionLabel, subStyleLabel } from './features/clip-editor/tabSummary';
 import { saveRating } from './shared/api/clipRatings';
@@ -64,7 +65,6 @@ import {
 } from './features/clip-editor/clipLinksPage';
 import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
 import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
-import { ClipVoteController } from './features/clip-editor/ClipVoteController';
 import {
   loadTitleStyleMeta, defaultsFor,
   rememberStyle, recallStyle, pickStyle,
@@ -542,10 +542,7 @@ function renderVerdict(clips, tr, wantVertical) {
    у обеих карточек обязано совпадать: иначе во второй человек видит устаревшее
    и вшивает не то. Карточки одного момента находятся по candidate_id. */
 function twinCards(card) {
-  const id = card && card.dataset.candidate;
-  if (!id) return [];
-  const sel = `#clipsList .clip[data-candidate="${(window.CSS && CSS.escape) ? CSS.escape(id) : id}"]`;
-  return Array.from(document.querySelectorAll(sel)).filter(other => other !== card);
+  return cardPageActions.twinCards(card);
 }
 
 // Обёртка над features/clips/clipStore: прогон страницы берётся здесь.
@@ -589,27 +586,14 @@ function recoverClipUrl(card) {
   });
 }
 function prepareClipEditorState(c, domKey, tr) {
-  // Initialize card state before rendering either the current HTML shell or
-  // its React replacement. Twin cards may already have copied shared values.
-  const styleId = c.title_profile || c.subtitle_style || 'tiktok_classic';
-  titleStyleActions.ensure(domKey, styleId, c.title_style);
-  colorGradeState(domKey, parseColorGrade(c.color_grade));
-  const runId = c.run_id || runResults.runId || '';
-  // Без каталога выбранный раньше трек не поднимается: иначе он попал бы в
-  // decorParts, и «Скачать» вечно просило бы перепрожечь (ошибка P).
-  if (MUSIC_TRENDS_ENABLED) restoreMusicPick(domKey, runId, c.candidate_id);
-  restoreFootageState(domKey, runId, c.candidate_id);
-  framingState(domKey, c);
-  if (c.words) subtitleStates.ensure(domKey, c, runId);
-  versionStrip(domKey, c, tr);
+  cardPageActions.prepareClipEditorState(c, domKey, tr);
 }
 
 /* Правки в панелях заголовка, цвета, кадра и субтитров
    (features/clip-editor/cardPanels, порции 5.6.5а и 5.6.5б): панель знает ключ карточки, страница — что правка значит для
    пары карточек момента, вшитого и превью. */
 function withCard(key, act) {
-  const card = stageCard(key);
-  if (card) act(card);
+  cardPageActions.withCard(key, act);
 }
 
 const panelActions = {
@@ -626,44 +610,7 @@ const panelActions = {
 /* Модель карточки — features/clip-editor/clipCardModel (порция 5.6.1); здесь
    то, что про страницу: запуск, оценки и что делать по вкладкам. */
 function clipCardModel(c, i, tr, domKey, opts = {}, wantVertical = false) {
-  const model = clipCardModelOf(c, i, domKey, {
-    say: sayIn(tr),
-    runId: runResults.runId || '',
-    music: MUSIC_TRENDS_ENABLED,
-    ratings: clipRatings,
-    onTabSelect: selectClipTab,
-    onTabClear: (key, id, button) => clipTabClear(button.closest('.clip'), id, button),
-    onRestore: (key, button) => versionActions.restore(button.closest('.clip'), currentTr()),
-    panelActions,
-    musicPort,
-    footagePort,
-  }, { ...opts, wantVertical });
-  return {
-    ...model,
-    media: {
-      isVertical: !!mediaUrl(c.vertical_url) || isNativeVertical(c),
-      fileId: fileIdOf(c),
-      bakedGrade: (() => { const grade = parseColorGrade(c.color_grade); return grade ? JSON.stringify(grade) : ''; })(),
-      preload: (opts.hero !== undefined ? opts.hero : i === 0) ? 'metadata' : 'none',
-      src: (mediaUrl(c.vertical_url) || mediaUrl(c.url)) + '#t=0.1',
-      onVersionSwitch: id => withCard(domKey, card => switchCardVersion(card, id, currentTr())),
-      onFootageVideoError: video => withCard(domKey, card => handleFootageVideoError(card, video)),
-    },
-    header: { ...model.header, onTitleInput: e => titleTextActions.input(e.target), onTitleKeyDown: e => titleTextActions.keydown(e) },
-    extras: { ...model.extras, onCopy: async text => {
-      try { await navigator.clipboard.writeText(text); return true; }
-      catch { return false; }
-    } },
-    voteView: model.vote ? clipVoteView(c) : null,
-    exportControls: {
-      store: exportUiStore, domKey,
-      getOtherUnbakedCount: () => unbakedCards().length,
-      onPrimary: () => withCard(domKey, card => exportActions.burnAndDownload(card, currentTr())),
-      onBurn: () => withCard(domKey, card => burnSingleCard(card, currentTr())),
-      onBurnAll: () => withCard(domKey, card => exportActions.burnAllCards(currentTr(), card)),
-      onSource: () => withCard(domKey, card => exportActions.downloadSource(card, currentTr())),
-    },
-  };
+  return cardPageActions.clipCardModel(c, i, tr, domKey, opts, wantVertical);
 }
 
 /* Вкладки инспектора. Три инструмента правки не нужны одновременно: цикл
@@ -722,22 +669,12 @@ const clipTabClear = createClipTabClear({
 
 /* «Вернуть» в панели убранного заголовка — обратное крестику действие. */
 function returnTitle(card) {
-  [card, ...twinCards(card)].forEach(one => {
-    const field = one.querySelector('.clip__title-input');
-    if (!field) return;
-    titleStyles.setOff(field.dataset.clipId, false);
-    one.dataset.touched = '1';
-    syncDownloadCta(one);
-  });
-  // Вернули заголовок — показываем его сразу, а не только до конца интро.
-  titleStyleActions.reveal(card);
+  cardPageActions.returnTitle(card);
 }
 
 /* Оформление для запроса прожига: убранный заголовок уходит режимом off. */
 function titleStyleForBurn(domKey) {
-  const style = pickStyle(titleStyles.get(domKey));
-  if (!style || !titleStyles.isOff(domKey)) return style;
-  return { ...style, mode: 'off' };
+  return cardPageActions.titleStyleForBurn(domKey);
 }
 
 /* --- Вкладка «Субтитры» (план 2026-10-07, этап 5) -------------------------
@@ -754,73 +691,16 @@ function subPositionName(tr, position) {
 
 /* Разметку карточки и её панели рисует ClipCardShell. Legacy.js ещё связывает
    состояние прогона с действиями внутри карточки; этот мост уйдёт в 5.7. */
-const voteControllers = new Map(); // one request queue per job and server clip key
-const initializedMedia = new WeakSet();
-
 function renderClipMedia(card, entry) {
-  const key = card?.dataset.clipKey;
-  if (!key || !entry || initializedMedia.has(card)) return;
-  initializedMedia.add(card);
-  // The card owns its video. Seed the baked baseline only for this new DOM
-  // card; a retained card may already show a newer burned file or clean base.
-  const c = entry.clip;
-  const grade = parseColorGrade(c.color_grade);
-  colorPreviewStore.set(key, { bakedGrade: grade ? JSON.stringify(grade) : '', cleanBase: false });
+  cardPageActions.renderClipMedia(card, entry);
 }
 
 function clearVoteControllers() {
-  for (const controller of voteControllers.values()) controller.dispose();
-  voteControllers.clear();
-}
-
-function clipVoteView(c) {
-  const clipKey = clipServerKey(c);
-  // The rating route resolves the Job by ID, even though its URL names this
-  // segment run_id (app/jobs/clip_feedback.py:_run).
-  const jobId = runSnapshot.jobId || '';
-  const id = JSON.stringify([jobId, clipKey]);
-  let controller = voteControllers.get(id);
-  if (!controller) {
-    controller = new ClipVoteController(c.rating || null, undefined, rating => {
-      runSnapshot.clips.forEach(clip => { if (clipServerKey(clip) === clipKey) clip.rating = rating; });
-    });
-    voteControllers.set(id, controller);
-  }
-  return {
-    runId: jobId, clipKey, rating: c.rating || null,
-    t: (...args) => t(currentTr(), ...args), controller, variant: 'card',
-  };
+  cardPageActions.clearVoteControllers();
 }
 
 function syncClipHeaderState(card, entry, fresh = false, changedFile = false) {
-  const key = card?.dataset.clipKey;
-  if (!key || !entry) return;
-  const { clip } = entry;
-  const input = card.querySelector('.clip__title-input');
-  const wide = mediaUrl(clip.url);
-  const vertical = mediaUrl(clip.vertical_url);
-  const serverLinks = {
-    wideUrl: wide,
-    originalUrl: wide,
-    verticalUrl: vertical,
-    subtitleUrl: mediaUrl(clip.subtitle_url),
-  };
-  // A new card represents a fresh server snapshot, even when it reuses the
-  // key of a removed or replaced card. An existing card keeps local edits.
-  // Название — так же: новая карточка берёт его из списка, сохранённая — своё.
-  const serverTitle = clip.title || clip.clip || '';
-  const serverProfile = clip.title_profile ?? clip.subtitle_style ?? '';
-  if (fresh) clipTitleStore.set(key, serverTitle);
-  else clipTitleStore.ensure(key, input ? input.value : serverTitle);
-  if (fresh) clipTitleProfileStore.set(key, serverProfile);
-  else clipTitleProfileStore.ensure(key, serverProfile);
-  if (fresh || changedFile) clipFileLinksStore.patch(key, serverLinks);
-  else clipFileLinksStore.ensure(key, {
-    wideUrl: input?.dataset.url ?? wide,
-    originalUrl: input?.dataset.origUrl ?? wide,
-    verticalUrl: input?.dataset.vurl ?? vertical,
-    subtitleUrl: input?.dataset.sub ?? serverLinks.subtitleUrl,
-  });
+  cardPageActions.syncClipHeaderState(card, entry, fresh, changedFile);
 }
 
 function setSubtitleNote(card, text) { subtitleActions.note(card, text); }
@@ -1134,6 +1014,17 @@ function setDownloadBusy(card, busy) { decorActions.setBusy(card, busy); }
 function unbakedCards() { return decorActions.unbakedCards(); }
 function closeDownloadMenu(card) { decorActions.closeMenu(card); }
 function handleCtaSync(e) { decorActions.syncSoon(e.target); }
+
+const cardPageActions = createClipCardPageActions({
+  titleStyleActions, colorGradeState, runId: () => runResults.runId,
+  musicEnabled: () => MUSIC_TRENDS_ENABLED, restoreMusicPick, restoreFootageState,
+  framingState, subtitleStates, versionStrip, stageCard, sayIn,
+  ratings: clipRatings, selectClipTab, clipTabClear: () => clipTabClear,
+  versionActions, panelActions: () => panelActions, musicPort: () => musicPort,
+  footagePort: () => footagePort, currentTr, switchCardVersion,
+  handleFootageVideoError, titleTextActions, unbakedCards, exportActions,
+  burnSingleCard, syncDownloadCta, runSnapshot, t,
+});
 
 /* Ниже сгиба может лежать десяток плееров. Первый кадр каждого стоит запроса
    к серверу, поэтому запрашивается он не раньше, чем плитка появится на
