@@ -40,7 +40,7 @@ import { fetchMoments } from './shared/api/moments';
 import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
 import { clipToastBox, placeClipToasts, showToastIn } from './features/clips/toastHost.jsx';
-import { createClipRatings } from './features/clips/clipRatings';
+import { createPageClipRatings } from './features/clips/clipRatingsPage';
 import { createMomentsPanel } from './features/clips/momentsPanelState';
 import { createVersionActions } from './features/clip-editor/versionActions';
 import { createEditorOperations } from './features/clip-editor/editorOperations';
@@ -287,7 +287,11 @@ const editorOperations = editorProvider.operations.provide(() => createEditorOpe
   framing: framingPorts(),
 }));
 const { clipDeletes, clipExtension, titleBurn, framingActions } = editorOperations;
-const clipRatings = clipRatingsOfPage();
+const clipRatings = createPageClipRatings({
+  runId: () => runResults.runId || '',
+  save: saveRating,
+  root: document,
+});
 const momentsPanel = createMomentsPanel(momentsPanelPorts());
 const versionActions = versionActionsOfPage();
 
@@ -2684,24 +2688,6 @@ function momentListView(list) {
 
 // Раскрытие деталей больше не нуждается в обработчике: <details> открывается
 // сам, переживает пересборку карточки и печатается раскрытым.
-
-/* Оценка момента 0–3 (служебная, клип без голоса сервиса): что выбрано и
-   сохранено — features/clips/clipRatings, рисует ClipRating (порция 5.5д).
-   Здесь — запуск страницы и пометка карточек: тронутая карточка переживает
-   пересборку, и оба топа одного момента помечаются вместе. */
-function clipRatingsOfPage() {
-  return createClipRatings({
-    runId: () => runResults.runId || '',
-    save: saveRating,
-    touched: (candidate, version) => {
-      document.querySelectorAll('.clip__rating').forEach(box => {
-        if (box.dataset.candidate !== candidate || box.dataset.version !== version) return;
-        const card = box.closest('.clip');
-        if (card) card.dataset.touched = '1';
-      });
-    },
-  });
-}
 
 /* Ручки оформления заголовка.
 
