@@ -1,60 +1,76 @@
+import { useSyncExternalStore } from 'react';
+import ClipRating from './ClipRating.jsx';
+import ClipHeader from './ClipHeader.jsx';
+import ClipExtras from './ClipExtras.jsx';
+import ClipVote from '../../pages/profile/ClipVote.jsx';
+import ConnectedClipTabs from './ConnectedClipTabs.jsx';
+import RestoreButton from './RestoreButton.jsx';
+import { CardColorPanel, CardFramePanel, CardSubtitlePanel, CardTitlePanel } from './cardPanels.jsx';
+import { CardFootagePanel } from './footagePanels.jsx';
+import { CardMusicPanel } from './musicPanels.jsx';
+import { useEditorSession } from './editorSession';
+import ClipMedia from './ClipMedia.jsx';
+import ConnectedExportControls from './ConnectedExportControls.jsx';
+
+/* Панели вкладок карточка рисует сама: заголовок, цвет, кадр (порция 5.6.5а),
+   субтитры (5.6.5б), музыку (5.6.5в, musicPanels) и вставку (5.6.5г,
+   footagePanels).
+   Субтитры — у клипа со словами; без них панель объясняет, почему их нет. */
+function panelContent(id, domKey, words, panels, actions) {
+  if (id === 'title') return <div className="clip__title-mount" data-clip-seconds={panels.titleSeconds}>
+    <CardTitlePanel domKey={domKey} clipSeconds={panels.titleSeconds} actions={actions} />
+  </div>;
+  if (id === 'subs') {
+    if (words) return <div className="clip__subs-mount"><CardSubtitlePanel domKey={domKey} actions={actions} /></div>;
+    return panels.subsWarning ? <div className="clip__style is-off">
+      <p className="clip__panel-hint is-warn" style={{ color: '#ffaa40', padding: '12px 16px' }}>{`⚠ ${panels.subsWarning}`}</p>
+    </div> : null;
+  }
+  if (id === 'color') return <div className="clip__color-mount"><CardColorPanel domKey={domKey} actions={actions} /></div>;
+  if (id === 'frame') return <div className="clip__framing-mount"><CardFramePanel domKey={domKey} actions={actions} /></div>;
+  return null;
+}
+
 /** Render the stable DOM hosts owned by the legacy clip editor. */
 export default function ClipCardShell({
-  domKey, mainUrl, mainFmt, tabs, activeTab, hasExtras, rating, vote,
-  music, footage, missingPanelText, restore = /** @type {{ visible: boolean, label: string } | null} */ (null),
+  domKey, mainUrl, mainFmt, words = false, tabs, onTabSelect = /** @type {((domKey: string, tab: string) => void) | null} */ (null),
+  onTabClear = /** @type {((domKey: string, tab: string, button: HTMLButtonElement) => void) | null} */ (null),
+  onRestore = /** @type {((domKey: string, button: HTMLButtonElement) => void) | null} */ (null),
+  panelActions = /** @type {import('./clipCardModel').PanelActions | null} */ (null),
+  musicPort = /** @type {import('./clipCardModel').MusicPort | null} */ (null),
+  footagePort = /** @type {import('./clipCardModel').FootagePort | null} */ (null), hasExtras, rating, vote,
+  header = null, extras = null, voteView = null, media = null, exportControls = null,
+  music, footage, panels = /** @type {{ titleSeconds: string | number, subsWarning: string }} */ ({ titleSeconds: '', subsWarning: '' }), missingPanelText, restore = /** @type {{ visible: boolean, label: string } | null} */ (null),
 }) {
+  const editorSession = useEditorSession();
+  // Открытая вкладка — одна на окно: у карточки её может не быть.
+  const tab = useSyncExternalStore(editorSession.subscribe, () => editorSession.getSnapshot().tab);
   return <>
     <div className="clip__body">
-      <div className="clip__media-mount" />
+      <div className="clip__media-mount">{media ? <ClipMedia domKey={domKey} {...media} /> : null}</div>
       <div className="clip__info">
-        <div className="clip__head-mount" />
-        <div className="clip__tabs-mount" />
-        {tabs.map(({ id, content }) => <div className="clip__panel" role="region"
+        <div className="clip__head-mount">{header ? <ClipHeader {...header} /> : null}</div>
+        <div className="clip__tabs-mount">
+          <ConnectedClipTabs domKey={domKey} tabs={tabs} onSelect={onTabSelect} onClear={onTabClear} />
+        </div>
+        {tabs.map(({ id }) => <div className="clip__panel" role="region"
           data-tab={id} id={`clippanel-${domKey}-${id}`}
-          aria-labelledby={`cliptab-${domKey}-${id}`} hidden={id !== activeTab} key={id}>
-          {id === 'music' ? <div className="clip__style clip__music" data-clip-id={domKey}
-            data-duration={music.duration} data-peak={music.peak ?? ''}>
-            <div className="clip__panel-head"><p className="clip__panel-hint">{music.hint}</p></div>
-            {music.peak == null ? null : <p className="clip__music-peak"><b>{music.peakClock}</b>
-              <span>{music.peakLabel}</span></p>}
-            <div className="clip__music-pick" hidden>
-              <div className="clip__music-pick-header-mount" />
-              <div className="clip__grid clip__music-set"><div className="clip__music-lane-mount" /></div>
-              <div className="clip__music-pick-actions-mount" />
-            </div>
-            <div className="clip__music-catalog-mount" />
-          </div> : id === 'footage' ? <div className="clip__style clip__footpanel"
-            data-clip-id={domKey} data-vertical={footage.vertical ? '1' : '0'}>
-            {footage.vertical ? <>
-              <div className="clip__panel-head"><p className="clip__panel-hint">{footage.hint}</p></div>
-              <div className="clip__foot-pick-mount" />
-              <p className="clip__foot-state" aria-live="polite" />
-              <div className="clip__foot-catalog-mount" />
-            </> : <p className="clip__panel-empty">{footage.noVertical}</p>}
-          </div> : content ?? <p className="clip__panel-empty">{missingPanelText}</p>}
+          aria-labelledby={`cliptab-${domKey}-${id}`} hidden={id !== tab} key={id}>
+          {id === 'music' ? <CardMusicPanel domKey={domKey} music={music} port={musicPort} /> : id === 'footage' ? <CardFootagePanel domKey={domKey} footage={footage} port={footagePort} />
+            : panelContent(id, domKey, words, panels, panelActions) ?? <p className="clip__panel-empty">{missingPanelText}</p>}
         </div>)}
         {hasExtras || rating ? <div className="clip__extra">
-          <div className="clip__extra-mount" />
-          {rating ? <div className="clip__rating dev-only" data-candidate={rating.candidate}
-            data-version={rating.version}>
-            <p className="clip__rating-label">{rating.question}</p>
-            <div className="clip__rating-actions" role="radiogroup" aria-label={rating.question}>
-              {rating.grades.map(({ value, label }) => <label className="clip__grade" key={value}>
-                <input className="vh" type="radio" name={`grade-${domKey}`} value={value} />
-                <span>{label}</span>
-              </label>)}
-            </div>
-            <p className="clip__rating-hint">{rating.hint}{rating.optional ? ` ${rating.optional}` : null}</p>
-            <div className="clip__rating-status" aria-live="polite" />
-          </div> : null}
+          <div className="clip__extra-mount">{extras ? <ClipExtras {...extras} domKey={domKey} /> : null}</div>
+          {rating ? <ClipRating domKey={domKey} rating={rating} /> : null}
         </div> : null}
-        {vote ? <div className="clip__vote-mount" /> : null}
+        {vote ? <div className="clip__vote-mount">{voteView ? <ClipVote {...voteView} /> : null}</div> : null}
         <footer className="clip__foot">
           <div className="clip__title-status" aria-live="polite" />
-          <div className="clip__export-mount" data-href={mainUrl} data-fmt={mainFmt} />
-          {/* legacy.js показывает и прячет её по версиям клипа (syncRestore). */}
-          {restore ? <button type="button" className={`btn btn--sm btn--ghost clip__restore${restore.visible ? '' : ' hidden'}`}
-            data-clip-id={domKey}>{restore.label}</button> : null}
+          <div className="clip__export-mount" data-href={mainUrl} data-fmt={mainFmt}>
+            {exportControls ? <ConnectedExportControls {...exportControls} /> : null}
+          </div>
+          {/* Видна по версиям клипа (restoreStore): первый щелчок спрашивает, второй возвращает. */}
+          {restore ? <RestoreButton domKey={domKey} label={restore.label} onRestore={onRestore} /> : null}
         </footer>
       </div>
     </div>

@@ -9,6 +9,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const { closeBrowserSite, stopChild } = require('../../frontend/tools/browser/harness.cjs');
 const { createServer } = require('node:net');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -366,8 +367,7 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
     assert.deepEqual(postDelete, { account: 401, run: 401 });
     assert.deepEqual(pageErrors, [], `uncaught browser errors: ${pageErrors.join('; ')}`);
   } finally {
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -451,8 +451,7 @@ test('verification link for another account does not unlock the active account',
       { token: 'account-a-token' }, { token: 'expired-token' },
     ]);
   } finally {
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -592,8 +591,7 @@ test('footage upload completion follows the current card after clip reconciliati
   } finally {
     if (releaseReconcile) releaseReconcile();
     if (releaseUpload) releaseUpload();
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -710,8 +708,7 @@ test('expired session stops active-run polling and clears the signed-in UI', asy
     await page.waitForTimeout(2_600);
     assert.equal(state.statusReads, readsAfterExpiry, 'polling must stop after the session expires');
   } finally {
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -770,8 +767,7 @@ test('unverified invited user gets an email confirmation message for YouTube pre
     assert.doesNotMatch(await page.locator('#seqHint').textContent(), /вручную|manual/i,
       'the preview notice must not imply that manual start bypasses email verification');
   } finally {
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -912,8 +908,7 @@ test('profile history shows retry on load failure and signs out after a 401', as
     assert.equal(await page.getByRole('alert').count(), 0,
       'session expiry should switch to the guest view, not show a network error');
   } finally {
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -1035,8 +1030,7 @@ test('profile does not show a previous account history response after account sw
       'the signed-in account history should remain visible');
     assert.ok(state.runReads >= 2, 'both account history requests should have been exercised');
   } finally {
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -1186,8 +1180,7 @@ test('profile ignores an older same-account history response', async (t) => {
     if (releaseInitial) releaseInitial();
     if (releaseInitialStorage) releaseInitialStorage();
     if (releaseInitialQuota) releaseInitialQuota();
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -1279,8 +1272,7 @@ test('run form keeps the latest quota after switching accounts', async (t) => {
       'a late prior-account response must not relock the replacement account resolution');
   } finally {
     if (releaseOldQuota) releaseOldQuota();
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -1392,8 +1384,7 @@ test('history editor ignores a delayed previous-account run response after accou
       'the new account must not retain or open the previous account editor');
   } finally {
     if (releaseAResponse) releaseAResponse();
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -1608,8 +1599,7 @@ test('restore and version switching offer sign-in when the editor session expire
     assert.doesNotMatch(await page.locator('#clipStage .clip__title-status').getAttribute('class'),
       /is-busy/);
   } finally {
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -1709,8 +1699,7 @@ test('landing page clears completed clips when the account changes', async (t) =
     assert.equal(await page.locator('#clipStage').evaluate((dialog) => dialog.open), false,
       'the new account must not retain the previous account clip editor');
   } finally {
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -1802,8 +1791,7 @@ test('landing ignores a completed run response from a previous account', async (
     assert.equal(await page.getByText('Private Account A result').count(), 0);
   } finally {
     releaseOldResponse();
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -1889,8 +1877,7 @@ test('header does not show another account active run after a delayed response',
       'B should make a fresh active-run check instead of reusing A\'s request');
   } finally {
     releaseAResponse?.();
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -1968,8 +1955,7 @@ test('retry restore resumes for the new account after a delayed previous-account
     assert.equal(state.retryReads, 1, 'account B should resume the retry restore that was coalesced while A was pending');
   } finally {
     releaseAResponse?.();
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -2026,8 +2012,7 @@ test('retry restore accepts Kick runs', async (t) => {
     assert.equal(new URL(page.url()).searchParams.has('retryRun'), false,
       'successful restoration should clear the retry marker');
   } finally {
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });
 
@@ -2237,7 +2222,6 @@ test('an open paused pilot page recovers when the operator resumes the pilot', a
     assert.equal(state.jobReads, settledReads,
       'a finished recovered job must not restart polling because health blocks Start');
   } finally {
-    if (browser) await browser.close();
-    vite.kill();
+    await closeBrowserSite(browser, { close: () => stopChild(vite) });
   }
 });

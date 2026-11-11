@@ -5,18 +5,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
-const { FRONTEND, playwrightModule, startSite, mockHome, homeReady } = require('./browser/harness.cjs');
+const { FRONTEND, playwrightModule, startSite, mockHome, formReady } = require('./browser/harness.cjs');
 const { values } = parseArgs({ options: {
   frontend: { type: 'string', default: FRONTEND }, label: { type: 'string', default: 'working-tree' },
   out: { type: 'string' }, runs: { type: 'string', default: '3' },
-  'run-form': { type: 'string', default: 'legacy' },
 } });
 
 async function main() {
   const count = Number(values.runs);
-  const runForm = values['run-form'];
+  // Одна форма с этапа 5.3; поле в отчёте — для сравнения с прежними замерами.
+  const runForm = 'react';
   assert.ok(Number.isInteger(count) && count > 0 && count <= 20, '--runs: 1..20');
-  assert.ok(['legacy', 'react'].includes(runForm), '--run-form: legacy or react');
   assert.ok(fs.existsSync(path.join(values.frontend, 'dist/index.html')), 'Сначала npm run build');
   const playwright = playwrightModule();
   assert.ok(playwright, 'Установите Playwright и Chromium');
@@ -37,17 +36,9 @@ async function main() {
           encoding: Object.entries(e.response.headers).find(([k]) => k.toLowerCase() === 'content-encoding')?.[1] ?? 'identity' }));
         cdp.on('Network.loadingFinished', e => { const r = resources.get(e.requestId); if (r) r.bytes = e.encodedDataLength; });
         const state = await mockHome(page, site.base);
-        await page.goto(`${site.base}/?runForm=${runForm}`, { waitUntil: 'domcontentloaded' });
-        if (runForm === 'legacy') await homeReady(page, state);
-        else {
-          await page.locator('#react-run-shell').waitFor();
-          const required = ['/api/health', '/api/auth/me', '/api/account/quota', '/api/jobs/active'];
-          const deadline = Date.now() + 10_000;
-          while (!required.every(path => state.seen.some(request => request.path === path))) {
-            if (Date.now() >= deadline) throw new Error(`React home requests incomplete: ${JSON.stringify(state.seen)}; ${state.errors}`);
-            await new Promise(resolve => setTimeout(resolve, 25));
-          }
-        }
+        await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
+        // Готовность — та же, что у сценариев: каркас формы и первые запросы главной.
+        await formReady(page, state);
         const readyMs = await page.evaluate(() => performance.now());
         // Фиксированное окно после готовности: не ждём networkidle (опрос и видео).
         await page.waitForTimeout(1000);

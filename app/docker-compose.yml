@@ -16,6 +16,12 @@ x-peakclip-volumes: &peakclip-volumes
   - ./src:/app/src
   - ./app.py:/app/app.py
   - ./settings.py:/app/settings.py
+  # Модули, пришедшие со слиянием production (30.10.2026). В образ они попадают
+  # только при сборке, а монтирование здесь — пофайловое: без этих строк старый
+  # образ с новым кодом падает на импорте (disk_capacity), а publisher не стартует.
+  - ./prod_secrets.py:/app/prod_secrets.py
+  - ./disk_capacity.py:/app/disk_capacity.py
+  - ./publication_worker.py:/app/publication_worker.py
   # Пакет api/: маршруты продукта и лаборатории. Без этого монтирования
   # живая перезагрузка не увидит правок в них.
   - ./api:/app/api

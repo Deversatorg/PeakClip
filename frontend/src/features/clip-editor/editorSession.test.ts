@@ -16,10 +16,10 @@ describe('EditorSession', () => {
     const session = new EditorSession(['a', 'b', 'c'])
     session.open('b')
     session.replaceClips(['c', 'b', 'd', 'e'])
-    expect(session.getSnapshot()).toEqual({ clipKeys: ['c', 'b', 'd', 'e'], selectedKey: 'b', count: 4 })
+    expect(session.getSnapshot()).toEqual({ clipKeys: ['c', 'b', 'd', 'e'], selectedKey: 'b', count: 4, tab: null })
 
     session.replaceClips(['c', 'd'])
-    expect(session.getSnapshot()).toEqual({ clipKeys: ['c', 'd'], selectedKey: null, count: 2 })
+    expect(session.getSnapshot()).toEqual({ clipKeys: ['c', 'd'], selectedKey: null, count: 2, tab: null })
   })
 
   it('returns cached immutable snapshots and avoids redundant notifications', () => {
@@ -51,5 +51,26 @@ describe('EditorSession', () => {
     expect(session.open('missing')).toBe(false)
     expect(session.getSnapshot().selectedKey).toBeNull()
     expect(notify).not.toHaveBeenCalled()
+  })
+
+  it('keeps one open tab for the window: a second click collapses it, clips and closing keep it', () => {
+    const session = new EditorSession(['a', 'b'])
+    const notify = vi.fn()
+    session.subscribe(notify)
+
+    session.toggleTab('color')
+    expect(session.getSnapshot().tab).toBe('color')
+    session.open('a')
+    session.step(1)
+    session.close()
+    session.replaceClips(['b', 'c'])
+    expect(session.getSnapshot().tab, 'the tab outlives clips and the window').toBe('color')
+    session.toggleTab('color')
+    expect(session.getSnapshot().tab).toBeNull()
+    session.selectTab('frame')
+    const snapshot = session.getSnapshot()
+    session.selectTab('frame')
+    expect(session.getSnapshot()).toBe(snapshot)
+    expect(notify).toHaveBeenCalledTimes(7)
   })
 })

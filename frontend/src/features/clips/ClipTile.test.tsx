@@ -1,5 +1,6 @@
 import { render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ClipTile from './ClipTile.jsx'
 
 const props = {
@@ -17,6 +18,12 @@ const props = {
 }
 
 describe('ClipTile', () => {
+  beforeEach(() => vi.stubGlobal('IntersectionObserver', class {
+    observe() {}
+    disconnect() {}
+  }))
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
   it('renders accessible actions, marks, media attributes, and escaped title text', () => {
     const { container } = render(<div className="cliptile"><ClipTile {...props} /></div>)
 
@@ -46,5 +53,24 @@ describe('ClipTile', () => {
     const { container } = render(<div className="cliptile"><ClipTile {...props} sourceName="" marks={[]} /></div>)
     expect(container.querySelector('.cliptile__src')).not.toBeInTheDocument()
     expect(container.querySelectorAll('.cliptile__mark')).toHaveLength(0)
+  })
+
+  it('loads a tile frame only when visible and releases its observer', () => {
+    let visible = (_entries: { isIntersecting: boolean }[]) => {}
+    const disconnect = vi.fn()
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: typeof visible) { visible = callback }
+      observe() {}
+      disconnect = disconnect
+    })
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+    const view = render(<ClipTile {...props} />)
+    const video = view.container.querySelector('video')!
+    expect(video).toHaveAttribute('preload', 'none')
+    act(() => visible([{ isIntersecting: true }]))
+    expect(video).toHaveAttribute('preload', 'metadata')
+    expect(load).toHaveBeenCalledTimes(1)
+    view.unmount()
+    expect(disconnect).toHaveBeenCalled()
   })
 })

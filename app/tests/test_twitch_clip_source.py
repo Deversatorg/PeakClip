@@ -478,15 +478,15 @@ def check_single_clip_pool():
 
 if __name__ == "__main__":
     check_urls()
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as directory:
+    with tempfile.TemporaryDirectory() as directory:
         check_metadata(directory)
     check_moment()
     check_source()
     check_captions()
     check_local_buffer()
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as directory:
+    with tempfile.TemporaryDirectory() as directory:
         check_pipeline(directory)
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as directory:
+    with tempfile.TemporaryDirectory() as directory:
         check_pipeline_fallback(directory)
     check_api()
     check_runner_recheck()

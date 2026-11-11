@@ -7,6 +7,57 @@ const path = require('node:path');
 
 const FRONTEND = path.resolve(__dirname, '../..');
 
+function within(promise, ms, label, onTimeout = () => {}) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(async () => {
+        try { await onTimeout(); } catch { /* retain the close timeout as the failure */ }
+        reject(new Error(`${label} close timed out after ${ms}ms`));
+      }, ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function killOwnTree(child) {
+  if (!child?.pid || child.pid === process.pid || child.exitCode !== null) return;
+  if (process.platform !== 'win32') { child.kill('SIGKILL'); return; }
+  // A PID from our own spawn (or Playwright's browser.process), never a process name.
+  const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'],
+    { windowsHide: true, stdio: 'ignore' });
+  await within(new Promise(resolve => {
+    killer.once('exit', resolve);
+    killer.once('error', resolve);
+  }), 3000, 'Process tree');
+}
+
+async function stopChild(child, { timeoutMs = 10_000 } = {}) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise(resolve => {
+    child.once('exit', resolve);
+    child.once('error', resolve);
+  });
+  child.kill();
+  await within(exited, timeoutMs, 'Vite', () => killOwnTree(child));
+}
+
+async function closeBrowserSite(browser, site, { browserTimeoutMs = 10_000, siteTimeoutMs = 15_000 } = {}) {
+  const errors = [];
+  if (browser) {
+    try {
+      await within(browser.close(), browserTimeoutMs, 'Browser',
+        () => killOwnTree(browser.process?.()));
+    } catch (error) { errors.push(error); }
+  }
+  if (site) {
+    try { await within(site.close(), siteTimeoutMs, 'Vite'); }
+    catch (error) { errors.push(error); }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, 'Browser and Vite close failed');
+}
+
 function playwrightModule() {
   try { return require(process.env.PEAKCLIP_PLAYWRIGHT_PATH || path.join(FRONTEND, 'node_modules/playwright')); }
   catch (error) {
@@ -24,11 +75,10 @@ async function startSite({ frontend = FRONTEND, preview = false } = {}) {
   const args = [path.join(FRONTEND, 'node_modules/vite/bin/vite.js'), ...(preview ? ['preview'] : []),
     '--host', '127.0.0.1', '--port', String(port), '--strictPort'];
   const child = spawn(process.execPath, args, { cwd: frontend, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  const exited = once(child, 'exit');
   let output = '';
   child.stdout.on('data', b => { output = (output + b).slice(-5000); });
   child.stderr.on('data', b => { output = (output + b).slice(-5000); });
-  const close = async () => { if (child.exitCode === null) child.kill(); await exited; };
+  const close = () => stopChild(child);
   const base = `http://127.0.0.1:${port}`;
   try {
     const deadline = Date.now() + 30_000;
@@ -112,11 +162,10 @@ async function mockHome(page, base, handlers = {}) {
   return { seen, unexpected, errors };
 }
 
-async function homeReady(page, state) {
-  await page.waitForFunction(() => typeof window.startJob === 'function'
-    && document.querySelector('#startBtn') && document.querySelector('#studio')
-    && document.querySelector('#ollamaStatus')?.textContent.includes('Ollama'));
-  // Шапка запрашивает active-job после определения аккаунта — позже health UI.
+/* Форма запуска — React (старая удалена в этапе 5, порция 5.3). Сценарии
+   результатов и редактора запускают прогон через неё (порция 5.1). */
+async function formReady(page, state) {
+  await page.locator('#react-run-shell').waitFor({ timeout: 10_000 });
   const required = ['/api/health', '/api/auth/me', '/api/account/quota', '/api/jobs/active'];
   const deadline = Date.now() + 10_000;
   while (!required.every(path => state.seen.some(r => r.path === path))) {
@@ -125,4 +174,20 @@ async function homeReady(page, state) {
   }
 }
 
-module.exports = { FRONTEND, playwrightModule, startSite, fixture, mockHome, homeReady };
+const pickLabel = (page, name, value) =>
+  page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).first().click();
+
+/* Открыть главную, заполнить форму и нажать «Запустить».
+   looks — пары [name, value] радиокнопок вида (качество, вертикаль). */
+async function startRun(page, base, state, { platform = 'twitch', mode = 'clip', url, looks = [], query = '' } = {}) {
+  await page.goto(`${base}/${query}`, { waitUntil: 'domcontentloaded' });
+  await formReady(page, state);
+  await pickLabel(page, 'platform', platform);
+  if (mode) await pickLabel(page, 'mode', mode);
+  await page.locator('#url').fill(url);
+  for (const [name, value] of looks) await pickLabel(page, name, value);
+  await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+  await page.locator('#startBtn').click();
+}
+
+module.exports = { FRONTEND, playwrightModule, startSite, stopChild, closeBrowserSite, fixture, mockHome, formReady, startRun };

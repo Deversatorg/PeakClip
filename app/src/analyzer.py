@@ -496,10 +496,13 @@ class ChatCache:
             loaded_intervals = [tuple(i) for i in payload.get("intervals", [])]
             self.intervals.extend(loaded_intervals)
             loaded_attempted = set(payload.get("attempted", []))
-            if payload.get("cache_version", 1) < 2:
-                # v1 marked failed requests as attempted. Conservatively retain
-                # only offsets covered by an observed interval; empty but
-                # successful pages will be sampled once more during migration.
+            if payload.get("cache_version", 1) < 3:
+                # v1 marked failed requests as attempted. v2 checkpoints (from
+                # 5a15168) rebound the scan's interval list, so offsets past the
+                # first checkpoint were saved as attempted without intervals.
+                # Conservatively retain only offsets covered by an observed
+                # interval; empty but successful pages will be sampled once
+                # more during migration.
                 observed = _merge_intervals(loaded_intervals)
                 loaded_attempted = {
                     offset for offset in loaded_attempted
@@ -518,13 +521,15 @@ class ChatCache:
             with vod_lease(CACHE_DIR, f"chat:{self.video_id}"):
                 if self.merge_existing and os.path.isfile(self.path):
                     self._read(self.path)
-                self.intervals = list(dict.fromkeys(map(tuple, self.intervals)))
+                # In place: the running scan appends to this very list between
+                # checkpoints (load_or_fetch_chat passes cache.intervals).
+                self.intervals[:] = list(dict.fromkeys(map(tuple, self.intervals)))
                 with tempfile.NamedTemporaryFile(
                         "w", encoding="utf-8", dir=CACHE_DIR,
                         prefix=f"chat_{self.video_id}.", suffix=".tmp",
                         delete=False) as f:
                     tmp = f.name
-                    json.dump({"cache_version": 2,
+                    json.dump({"cache_version": 3,
                                "messages": list(self.messages.values()),
                                "intervals": self.intervals,
                                "attempted": sorted(self.attempted)}, f)

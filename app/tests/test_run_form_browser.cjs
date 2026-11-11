@@ -1,7 +1,7 @@
 // Е0. Обязательный в выделенном CI-шаге; обычные Node-тесты могут идти без браузера.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { playwrightModule, startSite, fixture, mockHome, homeReady } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome } = require('../../frontend/tools/browser/harness.cjs');
 
 // These three requests were accepted by the M backend. Legacy keeps its older
 // pool and Kick method defaults; every other field must match the fixture.
@@ -9,15 +9,11 @@ function expectedLaunchBody(form, { platform, mode, url }) {
   const scenario = mode === 'clip' ? 'clip_ok'
     : platform === 'kick' ? 'kick_highlights_ok' : 'youtube_sequential_ok';
   const expected = { ...fixture('POST /api/jobs', scenario).request.body, url };
-  if (form === 'legacy') {
-    expected.candidate_count = 20;
-    if (platform === 'kick') expected.reranker = 'off';
-  }
   delete expected.audio_language;
   return expected;
 }
 
-for (const mode of ['legacy', 'react']) {
+for (const mode of ['react']) {
   test(`общий сценарий: ${mode} запускает Twitch Clip и показывает результат`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
     if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -44,12 +40,9 @@ for (const mode of ['legacy', 'react']) {
         },
         'GET /api/jobs/job-browser': () => replies[Math.min(reads++, replies.length - 1)],
       });
-      await page.goto(`${site.base}/?runForm=${mode}`, { waitUntil: 'domcontentloaded' });
-      if (mode === 'legacy') await homeReady(page, state);
-      else {
-        await page.locator('#react-run-shell').waitFor();
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
+      await page.locator('#react-run-shell').waitFor();
         assert.equal(editorLoads.length, 0, 'React-форма не должна грузить редактор до задания');
-      }
       await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
       await page.locator('input[name="mode"][value="clip"]').check({ force: true });
       await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
@@ -59,9 +52,7 @@ for (const mode of ['legacy', 'react']) {
       await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
       await page.locator('#startBtn').click();
       try {
-        await page.waitForFunction(form => form === 'legacy'
-          ? document.querySelector('#stagePct')?.textContent === '100%'
-          : document.querySelector('#status-section .stage-name')?.getAttribute('data-status') === 'done',
+        await page.waitForFunction(form => document.querySelector('#status-section .stage-name')?.getAttribute('data-status') === 'done',
         mode, { timeout: 10_000 });
       } catch (error) {
         throw new Error(`shared run did not finish: ${JSON.stringify({ mode, body, reads,
@@ -72,7 +63,7 @@ for (const mode of ['legacy', 'react']) {
             ? await page.locator('#status-section').textContent() : null })}`, { cause: error });
       }
       await page.waitForFunction(() => /клип c1/i.test(document.querySelector('#clipsList')?.textContent || ''));
-      if (mode === 'react') assert.equal(editorLoads.length, 1, 'редактор загружается при появлении задания');
+      assert.equal(editorLoads.length, 1, 'редактор загружается при появлении задания');
       assert.equal(body.url, 'https://www.twitch.tv/example/clip/TestClip');
       assert.deepEqual(body, expectedLaunchBody(mode, {
         platform: 'twitch', mode: 'clip', url: 'https://www.twitch.tv/example/clip/TestClip',
@@ -83,13 +74,12 @@ for (const mode of ['legacy', 'react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
 
-test('React-форма по умолчанию; старая только явным флагом, default возвращает React', { timeout: 60_000 }, async t => {
+test('старой формы нет: любой ?runForm и старый флаг открывают форму по умолчанию', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
   const site = await startSite();
@@ -97,39 +87,23 @@ test('React-форма по умолчанию; старая только явн
   try {
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ serviceWorkers: 'block' });
-    const runFormLoads = [];
-    page.on('request', request => {
-      if (/\/src\/features\/run\/RunForm\.tsx(?:\?|$)/.test(request.url())) runFormLoads.push(request.url());
-    });
-    await page.addInitScript(() => {
-      if (!sessionStorage.getItem('run-form-seeded')) {
-        localStorage.setItem('peakclip:run-form', 'broken');
-        sessionStorage.setItem('run-form-seeded', '1');
-      }
-    });
+    // Этап 5, порция 5.3: старая форма удалена, вместе с ?runForm и флагом в localStorage.
+    await page.addInitScript(() => localStorage.setItem('peakclip:run-form', 'legacy'));
     const state = await mockHome(page, site.base);
-    // Порция 4 (решение владельца 2026-10-29): без флага — React, испорченный флаг ничего не меняет.
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
-    await page.locator('#react-run-shell').waitFor();
-    assert.equal(await page.locator('#form-section').count(), 0);
-    assert.equal(runFormLoads.length, 1, 'форма по умолчанию — React');
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    assert.equal(await page.locator('#react-run-shell').count(), 0);
-    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), 'legacy');
-    await page.goto(`${site.base}/?runForm=default`, { waitUntil: 'domcontentloaded' });
-    await page.locator('#react-run-shell').waitFor();
-    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), null);
-    assert.equal(await page.locator('#form-section').count(), 0);
+    for (const query of ['', '?runForm=legacy', '?runForm=default']) {
+      await page.goto(`${site.base}/${query}`, { waitUntil: 'domcontentloaded' });
+      await page.locator('#react-run-shell').waitFor();
+      assert.equal(await page.locator('#form-section').count(), 0, query);
+      assert.equal(await page.evaluate(() => typeof window.startJob), 'undefined', query);
+    }
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
-test('переключатель React монтирует один каркас без старых обработчиков формы', { timeout: 60_000 }, async t => {
+test('форма по умолчанию монтирует один каркас без старых обработчиков формы', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
   const site = await startSite();
@@ -138,7 +112,7 @@ test('переключатель React монтирует один каркас 
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
     const state = await mockHome(page, site.base);
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('#react-run-shell').waitFor();
     assert.equal(await page.locator('#form-section').count(), 0);
     assert.equal(await page.locator('#clipStage').count(), 1);
@@ -166,16 +140,8 @@ test('переключатель React монтирует один каркас 
     assert.equal(await page.locator('#react-run-shell [data-i18n]').count(), 0);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await page.locator('#form-section').waitFor();
-    await page.waitForFunction(() => typeof window.startJob === 'function');
-    assert.equal(await page.locator('#react-run-shell').count(), 0);
-    assert.equal(await page.locator('#clipStage').count(), 1);
-    assert.equal(await page.evaluate(() => typeof window.startJob), 'function');
-    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), 'legacy');
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -194,7 +160,7 @@ test('React-форма запускает один прогон и показы�
       'POST /api/jobs': { status: 202, body: { job_id: 'react-job-1' } },
       'GET /api/jobs/react-job-1': () => ({ status: 200, body: ++polls === 1 ? running : done }),
     });
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('#react-run-shell').waitFor();
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -218,12 +184,11 @@ test('React-форма запускает один прогон и показы�
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
-for (const form of ['legacy', 'react']) {
+for (const form of ['react']) {
   test(`общий сценарий: ${form} после 409 открывает активное задание без повторного POST`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
     if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -249,8 +214,7 @@ for (const form of ['legacy', 'react']) {
         },
         'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'running')),
       });
-      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
-      if (form === 'legacy') await homeReady(page, state);
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
       await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
       await page.locator('input[name="mode"][value="highlights"]').check({ force: true });
       await page.locator('#url').fill('https://www.twitch.tv/videos/2345678901');
@@ -269,13 +233,11 @@ for (const form of ['legacy', 'react']) {
       await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
       assert.equal(state.seen.filter(r => r.method === 'POST' && r.path === '/api/jobs').length, 1);
       assert.ok(activeReads >= 2);
-      if (form === 'legacy') assert.equal(await page.locator('#startError').isVisible(), false);
-      else assert.equal(await page.locator('#startError').count(), 0);
+      assert.equal(await page.locator('#startError').count(), 0);
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -302,7 +264,7 @@ test('React-форма восстанавливает клипы родител�
           .replaceAll('<ts>', '2026-10-21T19:00:00Z')) },
     });
     const parentResponse = page.waitForResponse(response => response.url().includes('/api/jobs/parent-job'));
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     assert.equal((await parentResponse).status(), 200);
     await page.locator('#clipDeck').getByText(/клип c1/i).first().waitFor();
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
@@ -312,8 +274,7 @@ test('React-форма восстанавливает клипы родител�
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -340,7 +301,7 @@ test('поздний ответ родительского прогона не �
         : fixture('GET /api/jobs/active', 'none').response,
       'GET /api/jobs/parent-job': () => oldParent,
     });
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     const deadline = Date.now() + 10_000;
     while (!state.seen.some(request => request.path === '/api/jobs/parent-job') && Date.now() < deadline)
       await new Promise(resolve => setTimeout(resolve, 20));
@@ -355,8 +316,7 @@ test('поздний ответ родительского прогона не �
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -389,7 +349,7 @@ test('React-форма находит принятое задание после
       },
       'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'running')),
     });
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
     await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
@@ -405,12 +365,11 @@ test('React-форма находит принятое задание после
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
-for (const form of ['legacy', 'react']) {
+for (const form of ['react']) {
   test(`общий сценарий: ${form} после 402, 403 и 422 показывает отказ и разрешает повторить`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
     if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -426,8 +385,7 @@ for (const form of ['legacy', 'react']) {
       const state = await mockHome(page, site.base, {
         'POST /api/jobs': () => refusals[Math.min(posts++, refusals.length - 1)],
       });
-      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
-      if (form === 'legacy') await homeReady(page, state);
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
       await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
       await page.locator('input[name="mode"][value="clip"]').check({ force: true });
       await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
@@ -453,14 +411,13 @@ for (const form of ['legacy', 'react']) {
         assert.equal(posts, attempt);
         const message = await page.locator('#startError').textContent();
         assert.ok(message.trim().length > 0);
-        if (form === 'react') assert.match(message, messages[attempt - 1]);
+        assert.match(message, messages[attempt - 1]);
         if (attempt === 2) assert.equal(await page.locator('#startError .resend__btn').count(), 1);
       }
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -484,7 +441,7 @@ test('React-форма восстанавливает запуск после с
         return healthy;
       },
     });
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.waitForFunction(() => document.querySelector('#startBtn')?.disabled === true);
     assert.equal(healthReads, 1);
@@ -507,8 +464,7 @@ test('React-форма восстанавливает запуск после с
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -533,7 +489,7 @@ test('React-форма объясняет production-отказы запуска
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': () => refusals[Math.min(posts++, refusals.length - 1)],
     });
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
     await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
@@ -556,12 +512,11 @@ test('React-форма объясняет production-отказы запуска
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
-for (const form of ['legacy', 'react']) {
+for (const form of ['react']) {
   test(`общий сценарий: ${form} сохраняет клип после отказа и принятой отмены`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
     if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -596,8 +551,7 @@ for (const form of ['legacy', 'react']) {
           ? { status: 500, body: { detail: 'temporary' } }
           : materialize(fixture('POST /api/jobs/{job_id}/cancel', 'ok_running')),
       });
-      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
-      if (form === 'legacy') await homeReady(page, state);
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
       await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
       // The status can paint before the legacy results island finishes rendering.
       await page.waitForFunction(() => {
@@ -606,13 +560,12 @@ for (const form of ['legacy', 'react']) {
           && /клип c1/i.test(document.querySelector('#clipsList')?.textContent || '');
       }, null, { timeout: 10_000 });
       await page.evaluate(() => { window.__cancelTrace = []; });
-      const cancel = form === 'legacy' ? page.locator('#cancelBtn')
-        : page.locator('#status-section').getByRole('button', { name: 'Остановить' });
+      const cancel = page.locator('#status-section').getByRole('button', { name: 'Остановить' });
       const firstPosted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/jobs/job-browser/cancel'
         && response.request().method() === 'POST');
       await cancel.click();
       await firstPosted;
-      const refusal = form === 'legacy' ? page.locator('#banner') : page.locator('#status-section .run-error');
+      const refusal = page.locator('#status-section .run-error');
       await refusal.getByText(/Остановить не получилось/).waitFor();
       await cancel.waitFor({ state: 'visible' });
       await page.waitForFunction(() => document.querySelector('#status-section button.btn--ghost')?.disabled === false);
@@ -622,15 +575,11 @@ for (const form of ['legacy', 'react']) {
       await cancel.click();
       await posted;
       assert.equal(attempts, 2);
-      if (form === 'react')
-        assert.equal(await page.locator('#status-section [data-status]').getAttribute('data-status'), 'running');
-      else assert.doesNotMatch(await page.locator('#stageText').textContent(), /Отменено/);
+      assert.equal(await page.locator('#status-section [data-status]').getAttribute('data-status'), 'running');
       assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
       assert.ok(Number.parseInt(await page.locator('#status-section .stage-pct').textContent(), 10) >= 72);
       serverCancelled = true;
-      await page.waitForFunction(form => form === 'legacy'
-        ? document.querySelector('#stageText')?.textContent?.includes('Отменено')
-        : document.querySelector('#status-section [data-status="cancelled"]'), form);
+      await page.waitForFunction(form => document.querySelector('#status-section [data-status="cancelled"]'), form);
       await page.locator('#clips-section').waitFor({ state: 'visible', timeout: 10_000 });
       const hidden = await page.evaluate(() => window.__cancelTrace.filter(change => change.className.includes('hidden')));
       assert.deepEqual(hidden, [], `clip section must remain visible after cancellation: ${JSON.stringify(hidden)}`);
@@ -639,13 +588,12 @@ for (const form of ['legacy', 'react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
 
-for (const form of ['legacy', 'react']) {
+for (const form of ['react']) {
   test(`общий сценарий: ${form} отбрасывает поздний ответ прежнего аккаунта`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
     if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -678,11 +626,8 @@ for (const form of ['legacy', 'react']) {
         },
         'GET /api/jobs/job-B': stateB,
       });
-      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
-      if (form === 'legacy') {
-        await homeReady(page, state);
-        await page.waitForFunction(() => document.querySelector('#runNote')?.dataset.kind === 'resumed');
-      } else await page.locator('#status-section').waitFor();
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
+      await page.locator('#status-section').waitFor();
       const untilOldStarts = Date.now() + 4000;
       while (!oldReads && Date.now() < untilOldStarts) await new Promise(resolve => setTimeout(resolve, 20));
       assert.equal(oldReads, 1);
@@ -691,10 +636,8 @@ for (const form of ['legacy', 'react']) {
       await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '39%');
       await new Promise(resolve => setTimeout(resolve, 1700));
       assert.equal(await page.locator('#status-section .stage-pct').textContent(), '39%');
-      if (form === 'react') {
-        assert.equal(await page.locator('#status-section [role="progressbar"]').getAttribute('aria-valuenow'), '39');
+      assert.equal(await page.locator('#status-section [role="progressbar"]').getAttribute('aria-valuenow'), '39');
         await page.locator('#status-section .reveal__tab').click();
-      }
       const log = await page.locator('#log').textContent();
       assert.match(log, /прогон B/);
       assert.doesNotMatch(log, /прогон A/);
@@ -702,13 +645,12 @@ for (const form of ['legacy', 'react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
 
-for (const form of ['legacy', 'react']) {
+for (const form of ['react']) {
   test(`общий сценарий: ${form} переживает сбои опроса, 401 и 404`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
     if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -735,15 +677,12 @@ for (const form of ['legacy', 'react']) {
           return materialize(fixture('GET /api/jobs/{job_id}', 'not_found'));
         },
       });
-      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
-      if (form === 'legacy') await homeReady(page, state);
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
       await page.waitForFunction(() => document.querySelector('#status-section')?.textContent.includes('Нет связи'));
       await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
       await page.waitForFunction(() => window.__needAccountCount === 1);
-      await page.waitForFunction(form => (form === 'legacy'
-        ? document.querySelector('#stageDetail')?.textContent
-        : document.querySelector('#status-section')?.textContent)?.includes(
-          form === 'legacy' ? 'перезапущен' : 'Задача больше не найдена'), form);
+      await page.waitForFunction(form => (document.querySelector('#status-section')?.textContent)?.includes(
+          'Задача больше не найдена'), form);
       assert.equal(reads, 7);
       await new Promise(resolve => setTimeout(resolve, 1500));
       assert.equal(reads, 7);
@@ -751,8 +690,7 @@ for (const form of ['legacy', 'react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -774,7 +712,7 @@ test('React-форма после ответа без job_id повторяет 
       },
       'GET /api/jobs/react-retry-job': fixture('GET /api/jobs/{job_id}', 'running').response,
     });
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
     await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
@@ -784,7 +722,10 @@ test('React-форма после ответа без job_id повторяет 
     await page.locator('#startError').waitFor();
     assert.match(await page.locator('#startError').textContent(), /мог принять задание/i);
     assert.equal(keys.length, 1);
+    const retried = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/jobs');
     await page.locator('#startBtn').click();
+    await retried;
     await page.locator('#status-section').waitFor();
     assert.equal(keys.length, 2);
     assert.ok(keys[0]);
@@ -792,8 +733,7 @@ test('React-форма после ответа без job_id повторяет 
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -820,7 +760,7 @@ test('React-форма держит publishing активным и показы�
       'GET /api/jobs/active': active,
       'GET /api/jobs/job-browser': () => phase === 'publishing' ? publishing : partial,
     });
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('#status-section [data-status="publishing"]').waitFor();
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     assert.equal(await page.locator('#startBtn').isDisabled(), true);
@@ -832,8 +772,7 @@ test('React-форма держит publishing активным и показы�
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -860,7 +799,7 @@ test('P 22ed99d: React-форма показывает уже сохранённ
       'GET /api/jobs/active': active,
       'GET /api/jobs/job-browser': failed,
     });
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('#status-section [data-status="error"]').waitFor();
     assert.match(await page.locator('#status-section .run-error[role="alert"]').textContent(),
       /Хранилище не приняло часть файлов/);
@@ -869,8 +808,7 @@ test('P 22ed99d: React-форма показывает уже сохранённ
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -921,8 +859,7 @@ test('P f52b3c1: «Повторить» из истории заполняет �
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -957,12 +894,11 @@ test('React-форма держит потолки тарифа в полях: �
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
-test('переключение legacy → React → legacy сохраняет активный прогон', { timeout: 60_000 }, async t => {
+test('три перезагрузки главной сохраняют активный прогон', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
   const site = await startSite();
@@ -977,20 +913,19 @@ test('переключение legacy → React → legacy сохраняет а
       'GET /api/jobs/active': materialize(fixture('GET /api/jobs/active', 'running')),
       'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'running')),
     });
-    for (const form of ['legacy', 'react', 'legacy']) {
-      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
+    for (let load = 0; load < 3; load++) {
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
       await page.waitForFunction(() => document.querySelector('#status-section')?.classList.contains('is-live'));
       assert.equal(await page.locator('#clipStage').count(), 1);
-      assert.equal(await page.locator('#form-section').count(), form === 'legacy' ? 1 : 0);
-      assert.equal(await page.locator('#react-run-shell').count(), form === 'react' ? 1 : 0);
+      assert.equal(await page.locator('#form-section').count(), 0);
+      assert.equal(await page.locator('#react-run-shell').count(), 1);
       assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
     }
     assert.ok(state.seen.filter(r => r.path === '/api/jobs/job-browser').length >= 3);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1003,7 +938,7 @@ test('карточки React-формы занимают две колонки �
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
     const state = await mockHome(page, site.base);
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     assert.equal(await page.locator('#whatCard #modeContainer').count(), 1);
     const positions = () => page.evaluate(() => {
@@ -1023,39 +958,11 @@ test('карточки React-формы занимают две колонки �
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
-test('главная и предпросмотр источника работают с API из эталонов', { timeout: 60_000 }, async t => {
-  const playwright = playwrightModule();
-  if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
-  const site = await startSite();
-  let browser;
-  try {
-    browser = await playwright.chromium.launch({ headless: true });
-    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
-    const state = await mockHome(page, site.base);
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('label').filter({ has: page.locator('input[name="platform"][value="youtube"]') }).click();
-    const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
-    const preview = page.waitForResponse(r => new URL(r.url()).pathname === '/api/youtube/info');
-    await page.locator('#url').fill(url);
-    await preview;
-    await page.waitForFunction(() => !document.querySelector('#quotaLine').hidden);
-    assert.equal(await page.locator('#url').inputValue(), url);
-    assert.ok(state.seen.some(r => r.path === '/api/youtube/info' && r.query.url === url));
-    assert.deepEqual(state.errors, []);
-    assert.deepEqual(state.unexpected, []);
-  } finally {
-    await browser?.close();
-    await site.close();
-  }
-});
-
-for (const form of ['legacy', 'react']) {
+for (const form of ['react']) {
   test(`общий сценарий: ${form} после перезагрузки восстанавливает один идущий прогон`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
     if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -1081,14 +988,13 @@ for (const form of ['legacy', 'react']) {
       for (let load = 0; load < 2; load++) {
         loadIndex = load;
         const beforeLoad = state.seen.length;
-        await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
-        if (form === 'legacy') await homeReady(page, state);
+        await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
         assert.equal(await page.locator('#status-section').isVisible(), true);
-        const cancel = form === 'legacy' ? '#cancelBtn' : '#status-section button.btn--ghost';
+        const cancel = '#status-section button.btn--ghost';
         assert.equal(await page.locator(cancel).isVisible(), true);
         assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
-        if (form === 'react') await page.locator('#status-section .reveal__tab').click();
+        await page.locator('#status-section .reveal__tab').click();
         assert.match(await page.locator('#log').textContent(), /Клип 1 из 3: готов/);
         assert.ok(state.seen.slice(beforeLoad).some(r => r.path === '/api/jobs/job-browser' && r.query.log_from === '0'),
           'после каждой загрузки журнал читается с начала');
@@ -1102,68 +1008,12 @@ for (const form of ['legacy', 'react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
 
-test('запуск из формы посылает согласованное тело и показывает готовые клипы', { timeout: 60_000 }, async t => {
-  const playwright = playwrightModule();
-  if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
-  const site = await startSite();
-  let browser;
-  try {
-    browser = await playwright.chromium.launch({ headless: true });
-    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
-    const materialize = record => ({ status: record.response.status,
-      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
-        .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
-    const acceptedFixture = fixture('POST /api/jobs', 'ok');
-    const replies = [fixture('GET /api/jobs/{job_id}', 'queued'),
-      fixture('GET /api/jobs/{job_id}', 'running'),
-      fixture('GET /api/jobs/{job_id}', 'done')].map(materialize);
-    let body = null;
-    let reads = 0;
-    const state = await mockHome(page, site.base, {
-      'POST /api/jobs': request => { body = request.postDataJSON(); return materialize(acceptedFixture); },
-      'GET /api/jobs/job-browser': () => replies[Math.min(reads++, replies.length - 1)],
-    });
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('label').filter({ has: page.locator('input[name="platform"][value="twitch"]') }).click();
-    await page.locator('#url').fill(acceptedFixture.request.body.url);
-    for (const [name, value] of [['resolution', '720p'], ['cutQuality', 'deep'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.locator('#top').fill('3');
-    await page.locator('#startBtn').click();
-    try {
-      await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 8000 });
-    } catch (error) {
-      throw new Error(`run did not finish: ${JSON.stringify({ body, reads, seen: state.seen,
-        errors: state.errors, unexpected: state.unexpected,
-        startError: await page.locator('#startError').textContent(),
-        stage: await page.locator('#stagePct').textContent() })}`, { cause: error });
-    }
-    const expected = { ...acceptedFixture.request.body };
-    // При выключенном анализе чата пул скрыт и сохраняет исходное 20;
-    // API-эталон снят с явно заданным 15. Без нескольких аудиодорожек форма
-    // опускает поле, которое в эталоне явно равно null.
-    expected.candidate_count = 20;
-    delete expected.audio_language;
-    assert.deepEqual(body, expected);
-    assert.ok(reads >= 3);
-    assert.equal(await page.locator('#clips-section').isVisible(), true);
-    assert.deepEqual(state.errors, []);
-    assert.deepEqual(state.unexpected, []);
-  } finally {
-    await browser?.close();
-    await site.close();
-  }
-});
-
-for (const mode of ['legacy', 'react']) {
+for (const mode of ['react']) {
   test(`общий сценарий: завершившийся без вкладки прогон ${mode} показывается ровно один раз`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
     if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
@@ -1185,30 +1035,25 @@ for (const mode of ['legacy', 'react']) {
         body: JSON.parse(JSON.stringify(doneRecord.response.body).replaceAll('<uuid:1>', 'job-browser')
           .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) };
       const state = await mockHome(page, site.base, { 'GET /api/jobs/job-browser': done });
-      await page.goto(`${site.base}/?runForm=${mode}`, { waitUntil: 'domcontentloaded' });
-      if (mode === 'legacy') await homeReady(page, state);
-      await page.waitForFunction(form => form === 'legacy'
-        ? document.querySelector('#stagePct')?.textContent === '100%'
-        : document.querySelector('#status-section .stage-name')?.getAttribute('data-status') === 'done', mode);
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(form => document.querySelector('#status-section .stage-name')?.getAttribute('data-status') === 'done', mode);
       await page.locator('#clips-section').waitFor({ state: 'visible' });
       assert.equal(await page.locator('#clips-section').isVisible(), true);
       assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:watchRun')), null);
       const firstReads = state.seen.filter(r => r.path === '/api/jobs/job-browser').length;
       assert.equal(firstReads, 1);
       await page.reload({ waitUntil: 'domcontentloaded' });
-      if (mode === 'legacy') await homeReady(page, state);
       assert.equal(await page.locator('#status-section').isVisible(), false);
       assert.equal(state.seen.filter(r => r.path === '/api/jobs/job-browser').length, firstReads);
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
 
-for (const mode of ['legacy', 'react']) {
+for (const mode of ['react']) {
   test(`общий сценарий: гость ${mode} видит вход до проверки незаполненной формы`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
     if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
@@ -1219,8 +1064,7 @@ for (const mode of ['legacy', 'react']) {
       const page = await browser.newPage({ serviceWorkers: 'block' });
       const guest = fixture('GET /api/auth/me', 'guest').response;
       const state = await mockHome(page, site.base, { 'GET /api/auth/me': guest });
-      await page.goto(`${site.base}/?runForm=${mode}`, { waitUntil: 'domcontentloaded' });
-      if (mode === 'legacy') await homeReady(page, state);
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
       await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
       await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
       await page.locator('#startBtn').click();
@@ -1230,54 +1074,12 @@ for (const mode of ['legacy', 'react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
 
-test('publishing сохраняет наблюдение и блокировку нового запуска', { timeout: 60_000 }, async t => {
-  const playwright = playwrightModule();
-  if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
-  const site = await startSite();
-  let browser;
-  try {
-    browser = await playwright.chromium.launch({ headless: true });
-    const page = await browser.newPage({ serviceWorkers: 'block' });
-    const asJob = record => ({ status: record.response.status,
-      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
-        .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
-    const active = asJob(fixture('GET /api/jobs/active', 'running'));
-    const publishing = asJob(fixture('GET /api/jobs/{job_id}', 'running'));
-    const done = asJob(fixture('GET /api/jobs/{job_id}', 'done'));
-    // W01 пока без серверного эталона: здесь только состояние клиента.
-    active.body.job.status = 'publishing';
-    publishing.body.status = 'publishing';
-    publishing.body.job.status = 'publishing';
-    let phase = 'publishing';
-    const state = await mockHome(page, site.base, {
-      'GET /api/jobs/active': active,
-      'GET /api/jobs/job-browser': () => phase === 'publishing' ? publishing : done,
-    });
-    for (let load = 0; load < 2; load++) {
-      await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-      await homeReady(page, state);
-      await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '72%');
-      assert.equal(await page.locator('#startBtn').isDisabled(), true);
-      assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
-    }
-    phase = 'done';
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%');
-    assert.equal(await page.locator('.topnav__link.is-live').count(), 0);
-    assert.deepEqual(state.errors, []);
-    assert.deepEqual(state.unexpected, []);
-  } finally {
-    await browser?.close();
-    await site.close();
-  }
-});
-
-for (const form of ['legacy', 'react']) {
+for (const form of ['react']) {
   test(`общий сценарий: ${form} объясняет частичный результат`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
     if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -1297,8 +1099,7 @@ for (const form of ['legacy', 'react']) {
         'GET /api/jobs/active': active,
         'GET /api/jobs/job-browser': partial,
       });
-      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
-      if (form === 'legacy') await homeReady(page, state);
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
       await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%');
       await page.waitForFunction(() => document.querySelector('#banner')?.textContent?.includes('Часть клипов'));
       assert.match(await page.locator('#banner').textContent(), /Часть клипов/);
@@ -1306,13 +1107,12 @@ for (const form of ['legacy', 'react']) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
 
-for (const form of ['legacy', 'react']) {
+for (const form of ['react']) {
 test(`общий сценарий: ${form} сохраняет ввод и живой статус при смене языка`, { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
@@ -1328,8 +1128,7 @@ test(`общий сценарий: ${form} сохраняет ввод и жив
       'GET /api/jobs/active': materialize(fixture('GET /api/jobs/active', 'running')),
       'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'running')),
     });
-    await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
-    if (form === 'legacy') await homeReady(page, state);
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
     const url = 'https://www.twitch.tv/videos/2345678901';
     await page.locator('label').filter({ has: page.locator('input[name="platform"][value="twitch"]') }).click();
@@ -1343,8 +1142,7 @@ test(`общий сценарий: ${form} сохраняет ввод и жив
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 }
@@ -1360,7 +1158,7 @@ test('общий сценарий: Kick и YouTube запускаются со �
     const materialize = record => ({ status: record.status,
       body: JSON.parse(JSON.stringify(record.body).replaceAll('<uuid:1>', 'job-browser')
         .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
-    for (const [form, choice] of ['legacy', 'react'].flatMap(form => [
+    for (const [form, choice] of ['react'].flatMap(form => [
       { platform: 'kick', mode: 'highlights', url: 'https://kick.com/streamer/videos/12345678-1234-1234-1234-123456789abc' },
       { platform: 'youtube', mode: 'sequential', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
     ].map(choice => [form, choice]))) {
@@ -1373,8 +1171,7 @@ test('общий сценарий: Kick и YouTube запускаются со �
         'POST /api/jobs': request => { body = request.postDataJSON(); return materialize(acceptedRecord); },
         'GET /api/jobs/job-browser': () => replies[Math.min(reads++, replies.length - 1)],
       });
-      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
-      if (form === 'legacy') await homeReady(page, state);
+      await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
       await page.locator(`input[name="platform"][value="${choice.platform}"]`).check({ force: true });
       await page.locator('#url').fill(choice.url);
       if (choice.mode !== 'highlights') {
@@ -1386,12 +1183,14 @@ test('общий сценарий: Kick и YouTube запускаются со �
       const format = page.locator('input[name="vertical"][value="off"]');
       if (await format.isVisible()) await page.locator('label').filter({ has: format }).click();
       await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+      // This scenario checks the submitted platform and mode. The first job
+      // poll proves the accepted launch; waiting for eventual done also waits
+      // through real polling timers and makes this payload check load-sensitive.
+      const firstPoll = page.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/jobs/job-browser');
       await page.locator('#startBtn').click();
       try {
-        await page.waitForFunction(form => form === 'legacy'
-          ? document.querySelector('#stagePct')?.textContent === '100%'
-          : document.querySelector('#status-section .stage-name')?.getAttribute('data-status') === 'done',
-        form, { timeout: 10_000 });
+        await firstPoll;
       } catch (error) {
         throw new Error(`${form}/${choice.platform}/${choice.mode}: ${JSON.stringify({ body, reads,
           seen: state.seen, errors: state.errors, unexpected: state.unexpected,
@@ -1409,12 +1208,11 @@ test('общий сценарий: Kick и YouTube запускаются со �
       await page.close();
     }
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
-for (const form of ['legacy', 'react']) {
+for (const form of ['react']) {
 test(`общий сценарий: ${form} сохраняет запрос и итог при смене языка во время отправки`, { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
@@ -1437,8 +1235,7 @@ test(`общий сценарий: ${form} сохраняет запрос и и
       },
       'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'done')),
     });
-    await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
-    if (form === 'legacy') await homeReady(page, state);
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
     const url = 'https://www.twitch.tv/videos/2345678901';
     await page.locator('label').filter({ has: page.locator('input[name="platform"][value="twitch"]') }).click();
     await page.locator('#url').fill(url);
@@ -1463,8 +1260,7 @@ test(`общий сценарий: ${form} сохраняет запрос и и
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 }

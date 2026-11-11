@@ -1,6 +1,7 @@
 import { downloadUrl } from '../../clipRating.js'
 import { forceDownload } from '../../download.js'
 import { exportFilename } from './exportFilename'
+import { batchBurnStore, type BatchBurnStore } from './batchBurnStore'
 import { exportUiStore } from './exportUiStore'
 
 type Card = HTMLElement
@@ -21,7 +22,7 @@ export interface ExportPageEffects {
 }
 
 /** One instance per initLegacy call, so a previous page cannot own the next page's batch state. */
-export function createExportActions(effects: ExportPageEffects) {
+export function createExportActions(effects: ExportPageEffects, batch: BatchBurnStore = batchBurnStore) {
   let isBatchBurning = false
   const { t } = effects
 
@@ -110,7 +111,6 @@ export function createExportActions(effects: ExportPageEffects) {
   async function burnAllCards(tr: Translations, fromCard: Card | null): Promise<void> {
     if (isBatchBurning) return
     const jobId = effects.currentJob()
-    const allBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.btn--burn-all'))
     const cards = effects.unbakedCards()
     const note = fromCard?.querySelector('.clip__title-status')
     const say = (text: string, cls = '') => {
@@ -122,31 +122,22 @@ export function createExportActions(effects: ExportPageEffects) {
       .replace('{done}', String(done)).replace('{total}', String(cards.length))
 
     if (!cards.length) {
-      allBtns.forEach(b => {
-        b.textContent = t(tr, 'js_burn_all_none', 'Во всех клипах всё вшито')
-        setTimeout(() => {
-          b.textContent = b.dataset.idleText || t(tr, 'js_burn_all_btn', 'Вшить во все клипы')
-        }, 3000)
-      })
+      batch.nothing(t(tr, 'js_burn_all_none', 'Во всех клипах всё вшито'))
       say(t(tr, 'js_burn_all_none', 'Во всех клипах всё вшито'))
       return
     }
 
     isBatchBurning = true
     exportUiStore.setBatchBusy(true)
-    allBtns.forEach(b => {
-      if (!b.dataset.idleText) b.dataset.idleText = b.textContent!.trim()
-      b.disabled = true
-      b.classList.add('is-burning')
-      b.textContent = progress(0)
-    })
+    // Кнопка в шапке выключена и считает клипы (BurnAllButton).
+    batch.start(progress(0))
 
     let doneCount = 0
     let failedCount = 0
     for (let i = 0; i < cards.length; i++) {
       if (effects.currentJob() !== jobId) break
       const card = cards[i]!
-      allBtns.forEach(b => { b.textContent = progress(i + 1) })
+      batch.progress(progress(i + 1))
       if (card !== fromCard) say(progress(i + 1))
       // A broken card must not leave the batch and export menu busy forever.
       let res: BurnResult
@@ -162,23 +153,16 @@ export function createExportActions(effects: ExportPageEffects) {
 
     isBatchBurning = false
     exportUiStore.setBatchBusy(false)
-    if (effects.currentJob() !== jobId) return
+    // Прогон сменился посреди пакета: итог прошлого прогона никому не нужен,
+    // а кнопка не должна остаться выключенной.
+    if (effects.currentJob() !== jobId) { batch.reset(); return }
     const summary = failedCount === 0
       ? t(tr, 'js_burn_all_done', '✓ Вшито во все клипы') + ` (${doneCount})`
       : t(tr, 'js_burn_all_partial', 'Вшито {done} из {total}')
           .replace('{done}', String(doneCount)).replace('{total}', String(cards.length)) +
         ` (${failedCount} ${t(tr, 'js_burn_all_failed', 'с ошибкой')})`
     say(summary, failedCount === 0 ? 'is-success' : 'is-error')
-    allBtns.forEach(b => {
-      b.disabled = false
-      b.classList.remove('is-burning')
-      if (failedCount === 0) b.classList.add('is-success')
-      b.textContent = summary
-      setTimeout(() => {
-        b.classList.remove('is-success')
-        b.textContent = b.dataset.idleText || t(tr, 'js_burn_all_btn', 'Вшить во все клипы')
-      }, 4500)
-    })
+    batch.finish(summary, failedCount === 0)
   }
 
   return {

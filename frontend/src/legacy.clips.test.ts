@@ -23,6 +23,8 @@ import {
   deleteRefusalText as deleteRefusalTextOf,
 } from './shared/api/clipRefusals'
 import { fetchJob } from './shared/api/jobs'
+import { createClipDeletes, type ClipDeletes } from './features/clips/clipDeletes'
+import { createClipExtension, type ClipExtension } from './features/clips/clipExtension'
 import { sliceLegacy } from './test/legacySlice'
 
 // Удаление, дорезка и замена клипов в legacy.js (план управления клипами, этапы 2
@@ -107,22 +109,21 @@ interface Scope {
   STAGE_KEY: string | null
   STAGE_KEYS: string[]
   LAST_CLIPS: Clip[]
-  EXTENSION: Extension | null
-  OP_STATES: Map<string, string>
-  PENDING_DELETES: Map<string, unknown>
-  GONE_CLIPS: Set<string>
+  clipExtension: ClipExtension
+  clipDeletes: ClipDeletes
   $: (id: string) => unknown
   neighbourTile: () => unknown
   stageCard: (key: string) => unknown
   openStage: (key: string) => void
   focused?: unknown
+  deckStore?: unknown
   askedToSignIn?: boolean
   clipHidden(c: Clip): boolean
   runRules(): unknown
   manageAllowed(): boolean
   deleteRefusalText(code: string): string
   requestClipDelete(serverKey: string, focusNext: boolean): void
-  commitClipDelete(pkey: string): Promise<void>
+  clipDeletePorts(): Parameters<typeof createClipDeletes>[0]
   undoClipDelete(pkey: string): void
   esc(text: unknown): string
   extendAllowed(): boolean
@@ -139,7 +140,7 @@ interface Scope {
   requestClipReplace(serverKey: string, candidateId?: string): Promise<unknown>
   watchExtension(): void
   stopExtensionWatch(): void
-  pollExtension(): Promise<void>
+  clipExtensionPorts(): Parameters<typeof createClipExtension>[0]
   applyRunUpdate(update: RunUpdate): void
 }
 
@@ -172,9 +173,8 @@ beforeEach(() => {
       'manageAllowed',
       'deleteRefusalText',
       'requestClipDelete',
-      'commitClipDelete',
+      'clipDeletePorts',
       'undoClipDelete',
-      'esc',
       'extendAllowed',
       'replaceAllowed',
       'openOps',
@@ -188,7 +188,7 @@ beforeEach(() => {
       'requestClipReplace',
       'watchExtension',
       'stopExtensionWatch',
-      'pollExtension',
+      'clipExtensionPorts',
       'applyRunUpdate',
     ],
     {
@@ -201,11 +201,6 @@ beforeEach(() => {
       STAGE_KEYS: [],
       LAST_CLIPS: [{ uid: 'u1', clip: 'clip_1.mp4' }, { clip: 'clip_2_старый.mp4' }],
       LAST_PARTIAL: false,
-      PENDING_DELETES: new Map(),
-      // Отпечаток вошедшего: в этих тестах человек не меняется.
-      deleteOwner: 'owner',
-      GONE_CLIPS: new Set(),
-      REPLACE_SENDING: new Set(),
       RANK_SRC: { chat: 'Чат', ml: 'ML' },
       $: (id: string) => (id === 'clipDeck' ? { classList: { toggle: () => undefined } } : null),
       currentTr: () => ({}),
@@ -214,10 +209,10 @@ beforeEach(() => {
       stopStagePlayer: () => undefined,
       openStage: () => undefined,
       closeStage: () => undefined,
-      neighbourTile: () => null,
-      tileOf: (key: string) => ({ serverKey: key }),
-      focusTile: (tile: unknown) => {
-        scope.focused = tile
+      // Колода — React (5.5б): соседа и фокус ведёт её хранилище.
+      deckStore: {
+        neighbour: () => '',
+        focus: (serverKey: string) => { scope.focused = { serverKey } },
       },
       askToSignIn: () => {
         scope.askedToSignIn = true
@@ -253,13 +248,8 @@ beforeEach(() => {
       RUN_SEQUENTIAL: false,
       RUN_SINGLE: false,
       RUN_UNION: false,
-      EXTENSION: null,
-      OP_STATES: new Map(),
       LOCAL_OP_HOLD: 15000,
       EXT_POLL_MS: 2000,
-      EXT_POLLER: null,
-      EXT_POLL_BUSY: false,
-      EXT_SEEN: '',
       MOMENTS_LIST: null,
       LOG_AT: 0,
       localStorage: { getItem: () => null },
@@ -294,10 +284,16 @@ beforeEach(() => {
       clipReplaceBody,
       clipReplacePath,
       deleteClip,
+      createClipDeletes,
+      createClipExtension,
       sendClipOps,
       fetchJob,
     },
   )
+  // Ожидание и ответ — модуль clipDeletes, проводка к странице — legacy.js.
+  scope.clipDeletes = createClipDeletes(scope.clipDeletePorts())
+  // Дорезка, операции и опрос — модуль clipExtension (5.5г), проводка — legacy.js.
+  scope.clipExtension = createClipExtension(scope.clipExtensionPorts())
 })
 
 function at<T>(list: readonly T[], index: number): T {
@@ -336,8 +332,8 @@ it('клип исчезает сразу, а запрос уходит толь�
   expect(fetches.length).toBe(1)
   expect(at(fetches, 0).init.method).toBe('DELETE')
   expect(at(fetches, 0).url).toBe('/api/jobs/job-1/clips/u1')
-  expect(scope.GONE_CLIPS.has('job-1:u1')).toBe(true)
-  expect(scope.PENDING_DELETES.size).toBe(0)
+  expect(scope.clipDeletes.gone.has('job-1:u1')).toBe(true)
+  expect(scope.clipDeletes.pending.size).toBe(0)
   expect(at(toasts, 0).removed, 'сообщение с «Отменить» убрано').toBe(true)
   expect(scope.LAST_CLIPS.map((c) => clipServerKey(c))).toEqual(['clip_2_старый.mp4'])
 })
@@ -351,7 +347,7 @@ it('«Отменить» возвращает клип и не отправля�
   // Даже если снятый таймер всё-таки сработает — удаления не будет.
   await at(timers, 0).fn()
   expect(fetches.length).toBe(0)
-  expect(scope.GONE_CLIPS.size).toBe(0)
+  expect(scope.clipDeletes.gone.size).toBe(0)
 })
 
 it('имя файла старого прогона уходит в адрес закодированным', async () => {
@@ -365,7 +361,7 @@ it('отказ сервера возвращает клип и объясняе�
   scope.requestClipDelete('u1', true)
   await at(timers, 0).fn()
   expect(renders.at(-1), 'клип вернулся').toEqual(['u1', 'clip_2_старый.mp4'])
-  expect(scope.GONE_CLIPS.size).toBe(0)
+  expect(scope.clipDeletes.gone.size).toBe(0)
   const error = toasts.find((toast) => toast.error)
   expect(error, 'есть сообщение об ошибке').toBeTruthy()
   expect(error?.text).toMatch(/перерисовывается/)
@@ -375,7 +371,7 @@ it('404 — клипа на сервере уже нет: это успех, а 
   fetchAnswer = { status: 404, json: async () => ({ detail: { code: 'clip_not_found' } }) }
   scope.requestClipDelete('u1', true)
   await at(timers, 0).fn()
-  expect(scope.GONE_CLIPS.has('job-1:u1')).toBe(true)
+  expect(scope.clipDeletes.gone.has('job-1:u1')).toBe(true)
   expect(toasts.filter((toast) => toast.error).length).toBe(0)
 })
 
@@ -395,7 +391,7 @@ it('новый прогон во время задержки: удаление �
   await at(timers, 0).fn()
   expect(at(fetches, 0).url, 'адрес — прогона, где нажали').toBe('/api/jobs/job-1/clips/u1')
   expect(renders.length, 'список нового прогона не тронут').toBe(before)
-  expect(scope.GONE_CLIPS.has('job-1:u1')).toBe(true)
+  expect(scope.clipDeletes.gone.has('job-1:u1')).toBe(true)
   expect(scope.clipHidden({ uid: 'u1' }), 'ключ старого прогона новый не прячет').toBe(false)
 })
 
@@ -408,10 +404,11 @@ it('нельзя удалять — ничего не происходит', () 
 })
 
 it('фокус уходит на соседнюю плитку, найденную уже после перерисовки', () => {
-  // У соседа меняется место, и перерисовка заменяет его плитку новой: узел,
-  // запомненный до неё, к этому моменту уже не на странице.
-  const stale = { dataset: { serverKey: 'clip_2_старый.mp4' }, stale: true }
-  scope.neighbourTile = () => stale
+  // У соседа меняется место, и перерисовка заменяет его плитку новой. Сосед
+  // поэтому запоминается ключом (хранилище колоды, 5.5б), а фокус колода
+  // ставит по ключу уже после своей отрисовки.
+  const deck = scope.deckStore as { neighbour: (key: string) => string }
+  deck.neighbour = key => key === 'u1' ? 'clip_2_старый.mp4' : ''
   scope.requestClipDelete('u1', true)
   expect(scope.focused).toEqual({ serverKey: 'clip_2_старый.mp4' })
 })
@@ -457,12 +454,12 @@ it('«+ Ещё клип»: запрос, заготовки в конце и о�
 it('повтор принятой операции не дублирует заготовку и не откатывает её состояние', async () => {
   fetchAnswer = accepted([op('a', 'add', 'pending')])
   await scope.requestClipOps('/clips', { count: 1 })
-  scope.EXTENSION = { id: 'e1', status: 'running', ops: [op('a', 'add', 'working')] }
-  scope.OP_STATES.set('a', 'working')
+  // Опрос уже видел её в работе.
+  scope.adoptExtension({ id: 'e1', status: 'running', ops: [op('a', 'add', 'working')] }, true)
   fetchAnswer = accepted([op('a', 'add', 'pending')])
   await scope.requestClipOps('/clips', { count: 1 })
-  expect(scope.EXTENSION?.ops).toHaveLength(1)
-  expect(scope.OP_STATES.get('a')).toBe('working')
+  expect(scope.clipExtension.current?.ops).toHaveLength(1)
+  expect(scope.openOps().map((o) => o.state)).toEqual(['working'])
 })
 
 it('«Заменить»: пометка на клипе, повторное нажатие не шлёт второй запрос', async () => {
@@ -618,8 +615,8 @@ it('обрыв сети при удалении: клип возвращаетс
   scope.requestClipDelete('u1', true)
   await at(timers, 0).fn()
   expect(error).toHaveBeenCalledWith('Clip delete failed', expect.any(TypeError))
-  expect(scope.GONE_CLIPS.size).toBe(0)
-  expect(scope.PENDING_DELETES.size, 'ожидание снято').toBe(0)
+  expect(scope.clipDeletes.gone.size).toBe(0)
+  expect(scope.clipDeletes.pending.size, 'ожидание снято').toBe(0)
   expect(renders.at(-1), 'клип вернулся').toEqual(['u1', 'clip_2_старый.mp4'])
   expect(at(toasts, -1).error).toBe(true)
   expect(at(toasts, -1).text).toMatch(/Клип не удалён/)

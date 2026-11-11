@@ -25,7 +25,7 @@ export type JobStage =
   | 'error'
   | 'cancelled'
 
-/** Тело POST /api/jobs, как его собирает startJob в legacy.js (21 поле; JobRequest в schemas.py). */
+/** Тело POST /api/jobs, как его собирает форма запуска (buildJobBody; 21 поле; JobRequest в schemas.py). */
 export interface JobRequestBody {
   url: string
   top: number

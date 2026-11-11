@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clipCountLabel, dayLabel, humanBytes, methodLabel } from './format';
 import ClipStage from '../../components/ClipStage';
+import { useEditorHost } from '../../features/clip-editor/editorHost';
 import Fold from './Fold';
 import HistoryRun from './HistoryRun';
 import HistoryEmpty from './HistoryEmpty';
@@ -133,47 +134,24 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
   })), [shownRuns]);
 
   /* Правка клипа — в том же окне, что сразу после нарезки, но здесь, на
-     месте: ClipStage стоит на странице всегда, а initLegacy без формы запуска
-     поднимает только окно и его обработчики. После закрытия окна история
+     месте: ClipStage стоит на странице всегда, а редактор без формы запуска
+     поднимает только окно и его обработчики. Загрузку, последний клик и уход
+     со страницы ведёт editorHost (M03). После закрытия окна история
      перечитывается: новое название и вшитый файл должны быть видны сразу. */
-  const editor = useRef(null);
-  const editorModule = useRef(null);
-  const editorLoad = useRef(null);
-  const editorRequest = useRef(0);
-  const mounted = useRef(true);
+  const editor = useEditorHost();
   const editedRef = useRef(onEdited);
   useEffect(() => { editedRef.current = onEdited; }, [onEdited]);
   useEffect(() => {
-    mounted.current = true;
     const stage = document.getElementById('clipStage');
     const onClose = () => { if (editedRef.current) editedRef.current(); };
     if (stage) stage.addEventListener('close', onClose);
-    return () => {
-      mounted.current = false;
-      editorRequest.current += 1;
-      if (stage) stage.removeEventListener('close', onClose);
-    };
+    return () => { if (stage) stage.removeEventListener('close', onClose); };
   }, []);
 
   // intent: 'edit' — открыть на вкладке правки, 'burn' — вшить и скачать
   // (выбор у «Скачать» клипа, в который ничего не вшито).
-  async function openEditor(runId, candidateId, intent = null) {
-    const request = ++editorRequest.current;
-    try {
-      if (!editorLoad.current) {
-        editorLoad.current = import('../../legacy').then((module) => {
-          editorModule.current = module;
-          return module;
-        });
-      }
-      const module = editorModule.current || await editorLoad.current;
-      if (!mounted.current || request !== editorRequest.current) return;
-      if (!editor.current) editor.current = module.initLegacy();
-      editor.current.openRunForEditing(runId, candidateId, intent);
-    } catch (e) {
-      console.warn('Clip editor init:', e);
-      editorLoad.current = null;
-    }
+  function openEditor(runId, candidateId, intent = null) {
+    void editor.open(runId, candidateId, intent);
   }
 
   const methods = useMemo(
@@ -323,7 +301,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
   }
 
   // Окно правки стоит в разметке всегда и на одном месте — сразу после
-  // списка. initLegacy ищет #clipStage один раз при монтировании, а история
+  // списка. Провайдер подключает #clipStage один раз при монтировании, а история
   // сначала приходит пустой: если бы окно стояло в двух ветках по-разному,
   // React пересоздал бы его, и обработчики остались бы на старом узле.
   return (
@@ -443,7 +421,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
           </Fold>
         ) : null}
       </div>
-      <ClipStage />
+      <ClipStage session={editor.session} commands={editor.commands} />
       <ClearHistoryDialog
         open={clearOpen}
         facts={facts}

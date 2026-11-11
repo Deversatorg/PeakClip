@@ -7,6 +7,12 @@
    карточку клипа и localStorage. footageState и footagePositionLabel остаются
    в legacy.js до этапа 4: они есть в обеих сторонах.
 
+   С 5.6.3 сводку вставки на кнопке вкладки собирает tabSummaryOf
+   (features/clip-editor/tabSummary, кнопки — ConnectedClipTabs), а обёртки
+   footageSummary и footagePositionLabel из legacy.js ушли. Случай footageSummary
+   зовёт pageFootageSummary: на старой стороне — прежнюю обёртку со словарём
+   страницы, на новой — сводку вкладки «Вставка» с переводом из того же словаря.
+
    Входы без допущений о разметке: числа с NaN, ±Infinity, -0 и огромными
    значениями; строки, null, undefined, Symbol, BigInt, объекты с бросающими
    valueOf и toString; выборы без полей и с мусором; карточки без dataset,
@@ -369,11 +375,14 @@ export default {
   id: 2,
   title: 'геометрия, часы и ключи вставки (shared/media/footage, shared/storage/footageStore, features/clip-editor/footageLayout)',
   base: '7a62234',
-  modules: ['shared/media/footage.ts', 'shared/storage/footageStore.ts', 'features/clip-editor/footageLayout.ts'],
+  // С 5.6.1 подпись положения — в tabSummary.ts (общая с кнопкой вкладки), а
+  // legacy.js отдаёт ей перевод через sayIn.
+  modules: ['shared/media/footage.ts', 'shared/storage/footageStore.ts', 'features/clip-editor/footageLayout.ts',
+    'features/clip-editor/tabSummary.ts'],
   functions: ['footageStoreKey', 'footageState', 'restoreFootageState', 'footageLayoutKey', 'footageClock', 'footageCleanUrl',
-    'footagePositionLabel', 'footageSummary', 'footageForBurn', 'footageGeometry', 'footageBand', 'footageCover',
+    'footageSummary', 'footageForBurn', 'footageGeometry', 'footageBand', 'footageCover',
     'footagePlacement', 'footageDrift', 'footageCatchUp'],
-  helpers: [],
+  oldHelpers: ['footagePositionLabel'],
   oldConsts: ['FOOTAGE_DEFAULTS'],
   sameConsts: ['FOOTAGE_DEFAULTS'],
   stubs(tools) {
@@ -397,6 +406,15 @@ export default {
         return state
       },
     }
+    // Как страница переводит сводку вставки: старая обёртка со словарём, новая —
+    // сводка вкладки с переводом через функцию (тот же t этой стороны).
+    world.pageFootageSummary = (/** @type {unknown[]} */ ...args) => {
+      if (tools.kind === 'old') return world.footageSummary(...args)
+      const [pick, tr] = args
+      const none = { title: { values: null, off: false }, subs: undefined, color: undefined, music: undefined, frame: undefined }
+      return tools.exported('tabSummaryOf')('footage', { ...none, footage: pick },
+        (/** @type {string} */ key, /** @type {string} */ fallback) => world.t(tr, key, fallback)).value
+    }
     return world
   },
   cases: {
@@ -413,7 +431,7 @@ export default {
     // Перевод страницы: то настоящий t из legacy.js, то заглушка.
     footageSummary: fresh((r, env) => {
       env.world.t = r.chance(0.5) ? env.world.realT : env.world.stubT
-      return { args: arity(r, [genPick(r, env), genTr(r)], 0) }
+      return { fn: 'pageFootageSummary', args: arity(r, [genPick(r, env), genTr(r)], 0) }
     }),
     footageForBurn: fresh((r, env) => cardCase(r, env)),
     restoreFootageState: fresh((r, env) => restoreCase(r, env)),
@@ -502,15 +520,15 @@ export default {
     },
     {
       id: 'L06-summary-eager-label',
-      file: 'legacy.js',
-      from: '  return footageSummaryOf(pick, position => footagePositionLabel(tr, position));',
-      to: '  footagePositionLabel(tr, pick && pick.position);\n  return footageSummaryOf(pick, position => footagePositionLabel(tr, position));',
+      file: 'features/clip-editor/tabSummary.ts',
+      from: "    return { value: footageSummary(pick, position => footagePositionLabel(say, position)), style: '', on: !!pick }",
+      to: "    footagePositionLabel(say, pick?.position as FootagePosition)\n    return { value: footageSummary(pick, position => footagePositionLabel(say, position)), style: '', on: !!pick }",
     },
     {
       id: 'L07-summary-wrong-tr',
-      file: 'legacy.js',
-      from: 'position => footagePositionLabel(tr, position));',
-      to: 'position => footagePositionLabel({}, position));',
+      file: 'features/clip-editor/tabSummary.ts',
+      from: 'position => footagePositionLabel(say, position)),',
+      to: 'position => footagePositionLabel((_key: string, fallback: string) => fallback, position)),',
     },
     {
       id: 'L08-import-alias-typo',

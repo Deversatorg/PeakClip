@@ -94,6 +94,16 @@ it('releases stage resources once when the native dialog closes', () => {
   expect(commands.release).toHaveBeenCalledOnce()
 })
 
+it('a close event that arrives after the window reopened releases nothing', () => {
+  const { commands, dialog, session, view } = setupCommands()
+  view.rerender(<ClipStage session={session} commands={commands} />)
+  // close() then showModal() for another clip before the queued close event.
+  dialog.setAttribute('open', '')
+  fireEvent(dialog, new Event('close'))
+
+  expect(commands.release).not.toHaveBeenCalled()
+})
+
 it('releases an open stage when its route unmounts', () => {
   const { commands, view } = setupCommands()
   view.unmount()

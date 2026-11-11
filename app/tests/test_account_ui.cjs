@@ -342,7 +342,8 @@ test('повторное письмо: кнопка ходит в существ
   const notice = read('components/auth/VerifyEmailNotice.jsx');
   const page = read('pages/VerifyEmailPage.jsx');
   const shared = read('resendMail.js');
-  const legacy = read('legacy.js');
+  const runActions = read('features/run/RunActions.tsx');
+  const runForm = read('features/run/RunForm.tsx');
   const dict = read('../public/i18n.js');
 
   // Кнопка без маршрута на сервере — это кнопка, которая ничего не делает и
@@ -362,8 +363,11 @@ test('повторное письмо: кнопка ходит в существ
   assert.match(notice, /<ResendVerification/, 'в плашке нет кнопки');
   assert.match(page, /<ResendVerification/, 'на странице с устаревшей ссылкой нет кнопки');
   // Выбор resend по ответу сервера проверяет startFailure.test.ts; этот тест
-  // оставляет проверку, что кнопка формы действительно отправляет письмо.
-  assert.match(legacy, /requestResend\(\)/, 'кнопка у формы запуска не отправляет письмо');
+  // оставляет проверку, что у формы запуска кнопка та же, что отправляет
+  // письмо. Старая форма в legacy.js звала requestResend() сама; её удалили
+  // в этапе 5 (порция 5.3), форма — React (RunForm → RunActions).
+  assert.match(runActions, /<ResendVerification/, 'у формы запуска нет кнопки повторного письма');
+  assert.match(runForm, /resend=\{controller\.resend\}/, 'форма запуска не передаёт кнопке решение сервера');
   // Плашка показывается только неподтверждённому: подтверждённому она
   // висела бы вечным упрёком.
   assert.match(notice, /emailVerified === false/, 'плашка не смотрит на emailVerified');

@@ -1,10 +1,11 @@
 
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { editorSession } from '../features/clip-editor/editorSession';
-import { stageCommands } from '../features/clip-editor/stageCommands';
 import { useI18n } from '../useI18n';
 
-/* Окно правки клипа. Одно на два места: главная (RunTool — сразу после
+/** @type {import('../features/clip-editor/editorProvider').StageCommands} */
+const NOOP_COMMANDS = { close() {}, step(_delta) {}, release() {} };
+
+/* Окно правки клипа. Одно на два места: главная (RunForm — сразу после
    нарезки) и вкладка истории в профиле (ClipHistoryTab). React выводит счётчик
    и доступность листания из editorSession; карточки и остальные действия пока
    остаются в legacy.js. Поэтому окну всё равно, на какой странице оно стоит.
@@ -13,7 +14,7 @@ import { useI18n } from '../useI18n';
    то, откуда открыли, — всё это браузер делает сам. В окне входа тот же
    минимум пришлось писать руками (components/auth/AuthModal.jsx), и
    повторять это второй раз незачем. */
-export default function ClipStage({ session = editorSession, commands = stageCommands }) {
+export default function ClipStage({ session, commands = NOOP_COMMANDS }) {
   const { t } = useI18n();
   const dialogRef = useRef(null);
   useEffect(() => {
@@ -45,7 +46,12 @@ export default function ClipStage({ session = editorSession, commands = stageCom
   };
   return (
     <dialog ref={dialogRef} className="clipstage" id="clipStage" onClick={handleBackdropClick}
-            onKeyDown={handleKeyDown} onClose={() => commands.release()}>
+            onKeyDown={handleKeyDown} onClose={(event) => {
+              // Событие close приходит задачей позже закрытия. Если окно за это
+              // время открыли снова (другой клип), уборка прежнего не должна его
+              // закрыть: карточку и плеер уже сменил openStage.
+              if (!event.currentTarget.open) commands.release();
+            }}>
       <div className="clipstage__bar">
         {/* Место клипа названо в паспорте карточки. Здесь только положение в
              прогоне: «2 из 10» отвечает на другой вопрос, сколько ещё осталось

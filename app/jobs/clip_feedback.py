@@ -124,6 +124,11 @@ def pick_source(candidate_id, clip, ranking_groups, params):
         return "chat"
     if reranker == "local_ml_only":
         return "model"
+    if reranker == "local_ml":
+        # «Два способа» без групп: прогон ещё идёт — группы выдачи runner
+        # пишет в конце, — и чей момент, пока не узнать. Выгрузка досчитает
+        # по группам закончившегося прогона (beta_export._provenance).
+        return "unknown"
     return reranker
 
 

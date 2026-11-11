@@ -1,4 +1,5 @@
 export type ExportFormat = string
+export type ExportDetails = Readonly<{ title: string; hasUnbaked: boolean; decorNote: string }>
 
 export type ExportUiSnapshot = Readonly<{
   href: string
@@ -18,6 +19,7 @@ function snapshot(href: string, fmt: ExportFormat, open: boolean, busy: boolean,
 export class ExportUiStore {
   private readonly values = new Map<string, ExportUiSnapshot>()
   private readonly listeners = new Map<string, Set<Listener>>()
+  private readonly details = new Map<string, ExportDetails>()
   private batchBusyValue = false
 
   get batchBusy(): boolean {
@@ -35,6 +37,17 @@ export class ExportUiStore {
 
   getSnapshot(key: string): ExportUiSnapshot | null {
     return this.values.get(key) ?? null
+  }
+
+  getDetails(key: string): ExportDetails | null {
+    return this.details.get(key) ?? null
+  }
+
+  setDetails(key: string, title: string, hasUnbaked: boolean, decorNote: string): void {
+    const current = this.details.get(key)
+    if (current?.title === title && current.hasUnbaked === hasUnbaked && current.decorNote === decorNote) return
+    this.details.set(key, Object.freeze({ title, hasUnbaked, decorNote }))
+    this.notify(key)
   }
 
   subscribe(key: string, listener: Listener): () => void {
@@ -86,6 +99,7 @@ export class ExportUiStore {
 
   delete(key: string): boolean {
     const deleted = this.values.delete(key)
+    this.details.delete(key)
     if (deleted) this.notify(key)
     return deleted
   }
@@ -93,6 +107,7 @@ export class ExportUiStore {
   clearAll(): void {
     const keys = [...this.values.keys()]
     this.values.clear()
+    this.details.clear()
     this.batchBusyValue = false
     for (const key of keys) this.notify(key)
   }

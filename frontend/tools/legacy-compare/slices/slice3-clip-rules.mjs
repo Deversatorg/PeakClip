@@ -244,6 +244,7 @@ export default {
   title: 'правила клипов и тексты отказов (features/clips/clipRules, shared/api/clipRefusals)',
   base: '9dee480',
   modules: ['features/clips/clipRules.ts', 'shared/api/clipRefusals.ts'],
+  directModules: ['features/clips/clipExtension.ts'],
   functions: ['clipServerKey', 'clipHidden', 'manageAllowed', 'clipDomKey', 'extendAllowed', 'replaceAllowed',
     'extensionActive', 'extensionBusy', 'pendingTiles', 'deleteRefusalText', 'clipOpsRefusal'],
   project(label, data, env) {
@@ -266,8 +267,14 @@ export default {
     const cur = tools.cur
     // Настоящие t, esc и isNativeVertical из legacy.js этой стороны, но с записью вызовов.
     const rawT = tools.realFunction('t')
-    const rawEsc = tools.realFunction('esc')
-    const rawNative = tools.realFunction('isNativeVertical')
+    // esc нужен только старой стороне: в новой legacy.js его нет с 5.4б
+    // (номера графика рисует React), а заготовки и раньше шли без него.
+    const rawEsc = tools.kind === 'old' ? tools.realFunction('esc') : (/** @type {unknown} */ s) => String(s)
+    // С 5.6.1 isNativeVertical — однострочник в features/clip-editor/clipCardModel.ts
+    // (clipCardModel.test.ts); модуль карточки срез не грузит, чтобы заглушка с
+    // журналом осталась на месте импорта. Новая сторона делает ту же проверку.
+    const rawNative = tools.kind === 'old' ? tools.realFunction('isNativeVertical')
+      : (/** @type {any} */ c) => c.vertical_mode === 'native'
     /** @type {Record<string, any>} */
     const sandbox = {
       $: (/** @type {string} */ id) => { cur.log.push(['$', id]); return cur.deck },
@@ -278,6 +285,21 @@ export default {
       },
       esc: (/** @type {unknown} */ s) => { cur.log.push(['esc', s]); return rawEsc(s) },
       isNativeVertical: (/** @type {unknown} */ c) => { cur.log.push(['native']); return rawNative(c) },
+      // С 5.5в ожидающие и удалённые держит features/clips/clipDeletes, а
+      // clipHidden читает их у него. Здесь это те же наборы случая, что у
+      // старой стороны в PENDING_DELETES и GONE_CLIPS.
+      clipDeletes: {
+        get pending() { return sandbox.PENDING_DELETES },
+        get gone() { return sandbox.GONE_CLIPS },
+      },
+      // С 5.5г дорезку держит features/clips/clipExtension; extensionBusy и
+      // pendingTiles спрашивают у него открытые операции и занятость. Здесь —
+      // та же дорезка случая (EXTENSION старой стороны), а отбор операций и
+      // занятость — функции модулей этой стороны (openOpsOf, extensionBusy), не копии.
+      clipExtension: {
+        openOps: () => tools.exported('openOpsOf')(sandbox.EXTENSION),
+        busy: () => tools.exported('extensionBusy')(sandbox.EXTENSION, () => tools.exported('openOpsOf')(sandbox.EXTENSION)),
+      },
       tk: function tk() {},
       quotaRefusal: (/** @type {any} */ d) => { cur.log.push(['quota', d]); return 'Q:' + (d && d.code) },
       errorText: (/** @type {unknown} */ a, /** @type {string} */ s) => {

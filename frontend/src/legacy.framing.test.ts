@@ -2,7 +2,10 @@
 import { expect, it } from 'vitest'
 import { storedClipUrl, storeClipData as storeClipDataOf } from './features/clips/clipStore'
 import * as framingStore from './features/clip-editor/framingStore'
+import { createFramingActions } from './features/clip-editor/framingActions'
+import { applyBurnResultToCard } from './features/clip-editor/burnResultActions'
 import { ExportUiStore } from './features/clip-editor/exportUiStore'
+import { RestoreStore, restorableOf } from './features/clip-editor/restoreStore'
 import { clipFileLinksStore, type ClipFileLinks } from './features/clip-editor/clipFileLinksStore'
 import { clipTitleStore } from './features/clip-editor/clipTitleStore'
 import legacySource from './legacy.js?raw'
@@ -17,9 +20,10 @@ import { sliceLegacy } from './test/legacySlice'
 // то, что legacy.js импортирует из shared/api и features/clips, подставляется
 // настоящими функциями из модулей под теми же именами. Сами проверки ссылок
 // и поиск в хранилище проверены рядом с модулями: clipUrls.test.ts,
-// clipStore.test.ts. applyBurnResult и applyFramingResult остаются в legacy.js
-// до этапа 4, recoverClipUrl и storeClipData — обёртками (карта страницы,
-// прогон страницы, разбор карточки).
+// clipStore.test.ts. applyBurnResult теперь вызывает burnResultActions;
+// applyFramingResult с 5.6.4 — обёртка над framingActions.apply, его здесь
+// собирают на вырезанных функциях; recoverClipUrl и storeClipData — обёртки
+// (карта страницы, прогон страницы, разбор карточки).
 //
 // Раньше все эти проверки жили в app/tests/test_framing_burn_regression.cjs.
 
@@ -68,7 +72,6 @@ interface FramingState {
 // Всё, что тест берёт у вырезанного legacy.js или подменяет в нём по ходу.
 interface Scope {
   syncRestore: unknown
-  disarmRestore: unknown
   CLIP_STORE: Map<string, { url: string }>
   CURRENT_RUN_ID?: string | null
   framingState(key: string): FramingState
@@ -87,13 +90,18 @@ function createSandbox(): Scope {
   framingStore.clear()
   clipFileLinksStore.clearAll()
   clipTitleStore.clearAll()
-  return sliceLegacy<Scope>(
-    ['clipTitle', 'setClipTitle', 'clipFileLinks', 'updateClipFileLinks', 'recoverClipUrl', 'storeClipData', 'syncRestore', 'disarmRestore', 'applyBurnResult', 'applyFramingResult'],
+  // Кадр карточки (framingActions, 5.6.4) на ссылках и раскладке вырезанного legacy.js.
+  let framing: ReturnType<typeof createFramingActions> | null = null
+  const sb = sliceLegacy<Scope>(
+    ['clipTitle', 'setClipTitle', 'clipFileLinks', 'updateClipFileLinks', 'recoverClipUrl', 'storeClipData', 'syncRestore', 'applyBurnResult', 'applyFramingResult'],
     {
       console,
       CLIP_STORE: new Map(),
       // Export panel state is empty here; these tests exercise clip URLs and titles.
       exportUiStore: new ExportUiStore(),
+      // «Вернуть исходное видео» с 5.6.3 — restoreStore (RestoreButton); ссылкам клипа не нужна.
+      restoreStore: new RestoreStore(),
+      restorableOf,
       titleStyles: new Map(),
       colorGrades: new Map(),
       framingStore,
@@ -103,8 +111,15 @@ function createSandbox(): Scope {
       t: (tr: Record<string, string> | undefined, key: string, def: string) => (tr && tr[key]) || def,
       esc: (s: unknown) => (s ? String(s).replace(/"/g, '&quot;') : ''),
       mediaUrl: (u: string) => u,
-      applyTitlePreview: () => undefined,
       applyColorPreview: () => undefined,
+      // Player source is exercised by clipMediaResult.test.tsx and browser
+      // scenarios. This legacy slice checks only links, titles and framing.
+      applyClipMediaResult: () => undefined,
+      clipCardShellHost: { setMediaView: () => undefined },
+      applyBurnResultToCard,
+      clearClipPicks: () => undefined,
+      burnedSubtitles: () => null,
+      subtitleStates: { applyVersion: () => undefined },
       syncTileTitle: (card: Card) => {
         if (card && card._tile && card.querySelector) {
           const inp = card.querySelector('.clip__title-input') as Field | null
@@ -123,7 +138,7 @@ function createSandbox(): Scope {
       setClipVersions: () => undefined,
       // Export controls are page UI; the state transition under test is the
       // card's clip URL/title update.
-      renderExportControls: () => undefined,
+      syncExportDetails: () => undefined,
       // Наложение субтитров в окне клипа (legacy.js: applySubtitlePreview) — ссылкам не нужно.
       applySubtitlePreview: () => undefined,
       // Отметка «что вшито в файл» для выбора перед скачиванием (legacy.js: markBaked).
@@ -132,6 +147,7 @@ function createSandbox(): Scope {
       pickStyle: () => 'tiktok_classic',
       pickColorGrade: () => null,
       framingState: (key: string) => framingStore.ensure(key),
+      framingActions: { apply: (...args: Parameters<ReturnType<typeof createFramingActions>['apply']>) => framing!.apply(...args) },
       twinCards: (card: Card) => card._twins || [],
       // Вынесенное из legacy.js, под теми именами, под которыми оно его импортирует.
       isNonEmptyString,
@@ -140,6 +156,15 @@ function createSandbox(): Scope {
       storeClipDataOf,
     },
   )
+  const unused = () => { throw new Error('не нужно применению кадра') }
+  framing = createFramingActions({
+    job: () => null, store: framingStore, links: card => sb.clipFileLinks(card as unknown as Card),
+    recover: card => sb.recoverClipUrl(card as unknown as Card), validUrl: isValidClipUrl, colorGrade: () => null,
+    waitForRender: unused, cardForKey: () => null, twins: () => [], title: () => '',
+    applyBurn: (card, data, title, tr) => sb.applyBurnResult(card as unknown as Card, data, title, tr),
+    sessionExpired: unused, t: (_tr, _key, fallback) => fallback,
+  })
+  return sb
 }
 
 function createCard(
@@ -498,7 +523,7 @@ it('обёртки: storeClipData берёт прогон страницы, reco
   expect(sb.recoverClipUrl(cardVerticalOnly)).toBeNull()
 })
 
-it('мосты window.* на месте, а проверки ссылок legacy.js берёт из модуля', () => {
+it('тестовые мосты window.* удалены, а проверки ссылок legacy.js берёт из модуля', () => {
   for (const name of [
     'applyBurnResult',
     'applyFramingResult',
@@ -508,9 +533,9 @@ it('мосты window.* на месте, а проверки ссылок legacy
     'CLIP_STORE',
     'storeClipData',
   ]) {
-    expect(legacySource.includes(`window.${name} = ${name};`), `window.${name}`).toBe(true)
+    expect(legacySource.includes(`window.${name} = ${name};`), `window.${name}`).toBe(false)
   }
   // Копии проверок ссылок в legacy.js не осталось: он импортирует их из shared/api.
   expect(legacySource).not.toMatch(/function (isNonEmptyString|isValidClipUrl)\(/)
-  expect(legacySource).toMatch(/import \{ isNonEmptyString, isValidClipUrl \} from '\.\/shared\/api\/clipUrls'/)
+  expect(legacySource).toMatch(/import \{ isNonEmptyString, isValidClipUrl, mediaUrl \} from '\.\/shared\/api\/clipUrls'/)
 })

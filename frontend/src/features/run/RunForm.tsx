@@ -10,9 +10,12 @@ import SourceCard from './SourceCard'
 import { usePlatform } from './usePlatform'
 import { useRunController } from './useRunController'
 import { useRetryRestore } from './useRetryRestore'
+import { useEditorHost } from '../clip-editor/editorHost'
 import RunActions from './RunActions'
 import { StatusPanel } from './StatusPanel'
 import { PeaksIsland } from './PeaksIsland'
+import ClipDeck from '../clips/ClipDeck'
+import BurnAllButton from '../clip-editor/BurnAllButton'
 import type { SourceInfo } from '../../shared/api/sourceInfo'
 
 /** Opt-in controlled form. Job actions and status are connected in g4. */
@@ -24,7 +27,8 @@ export default function RunForm() {
   const [state, setState] = useState<RunFormState>(() => ({ ...DEFAULT_FORM, sourceCredit: readSourceCredit() }))
   const [youtubeDuration, setYoutubeDuration] = useState<number | null>(null)
   const onSourceInfo = useCallback((info: SourceInfo | null) => setYoutubeDuration(info?.duration ?? null), [])
-  const controller = useRunController(state, youtubeDuration)
+  const editor = useEditorHost()
+  const controller = useRunController(state, youtubeDuration, editor.results)
   const stateRef = useRef(state)
   useEffect(() => { stateRef.current = state }, [state])
   const applyRetry = useCallback((form: RunFormState) => {
@@ -37,15 +41,10 @@ export default function RunForm() {
   const retryNote = useRetryRestore(controller.run.epoch, () => stateRef.current, devMode, applyRetry)
   const hasJob = Boolean(controller.run.jobId)
   useEffect(() => {
-    if (!hasJob) return
-    let mounted = true
     // The clip/editor island is needed only once a run exists. The results
-    // port keeps resets and snapshots until this module registers its owner.
-    void import('../../legacy').then(({ initLegacy }) => {
-      if (mounted) initLegacy({ runForm: 'react' })
-    }).catch(error => console.warn('Clip editor init:', error))
-    return () => { mounted = false }
-  }, [hasJob])
+    // provider keeps resets and snapshots until the lazy renderer binds.
+    if (hasJob) void editor.start()
+  }, [hasJob, editor])
   const onChange = useCallback((patch: Partial<RunFormState>) => {
     if (patch.url !== undefined || patch.platform !== undefined) setYoutubeDuration(null)
     setState(previous => {
@@ -124,10 +123,7 @@ export default function RunForm() {
             <div className="verdict" id="clipsVerdict" />
           </div>
           <div className="panel__title-group clipshead__acts">
-            <button type="button" className="btn btn--burn-all" id="burnAllTitlesBtn"
-              title={t('js_burn_all_title', 'Вшить оформление во все клипы, где оно ещё не вшито. Прежние версии сохранятся')}>
-              {t('js_burn_all_btn', 'Вшить во все клипы')}
-            </button>
+            <BurnAllButton />
           </div>
         </div>
         <div className="clipbar" id="clipManageBar" hidden>
@@ -140,8 +136,8 @@ export default function RunForm() {
           </button>
         </div>
         <div className="clipmoments" id="clipMoments" hidden />
-        <div className="clipdeck" id="clipDeck" />
-        <ClipStage />
+        <ClipDeck />
+        <ClipStage session={editor.session} commands={editor.commands} />
       </div>
       <div id="plot-section" className="panel hidden dev-only">
         <div className="panel__head"><span className="panel__title">{t('panel_plot', 'График вовлечённости')}</span></div>

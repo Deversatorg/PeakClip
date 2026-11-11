@@ -142,7 +142,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
     local_source = None
     clip_candidates = None
     if mode == "clip":
-        from twitch_clip import metadata, moment, prepare_clip_file, source
+        from twitch_clip import metadata, moment, prepare_clip_file, source, twitch_stream
         print("STEP 1/3: Reading the Twitch Clip...")
         with timings.track("scan"):
             info = metadata(url)
@@ -177,7 +177,12 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             "from_vod": where["from_vod"], "reason": where["reason"],
             "captions_cropped": bool(prepared and prepared["cropped"]),
             "kept_height": prepared["keep"] if prepared else 1.0,
-            "note": prepared["note"] if prepared else ""}
+            "note": prepared["note"] if prepared else "",
+            # Запись стрима, из которой сделан клип, — для признаков момента
+            # (jobs/beta_export): сам клип их не несёт, их считают по записи.
+            # `window` — где клип нашёлся в записи; без сверки кадров — None,
+            # и тогда остаётся только подсказка Twitch `vod_offset`.
+            "stream": twitch_stream(info, where)}
         # Окно зафиксировано и не может быть длиннее потолка клипа
         # (clip_contract.final_window): клип режется целиком.
         max_duration = max(max_duration, math.ceil(where["end"] - where["start"]))

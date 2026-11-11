@@ -19,7 +19,8 @@ export type RestoreTitleReply =
   | { kind: 'restored'; data: RestoreTitleResult }
   /** Отказ ниже 500. detail как пришёл; 409 — точки возврата нет. */
   | { kind: 'refused'; status: number; detail: unknown }
-  | { kind: 'lost'; status: number | null }
+  /** detail — код 5xx-отказа (pilot_paused, disk_space_low), как у versionSwitch. */
+  | { kind: 'lost'; status: number | null; detail?: unknown }
 
 export const RESTORE_TITLE_PATH = '/api/clips/restore-title'
 
@@ -32,8 +33,10 @@ export async function restoreClipTitle(clipUrl: string, verticalUrl: string | nu
       body: JSON.stringify({ clip_url: decodeURI(clipUrl), vertical_url: verticalUrl ? decodeURI(verticalUrl) : null }),
     })
   } catch { /* ответ потерян — ниже */ }
-  if (!res || res.status >= 500) return { kind: 'lost', status: res ? res.status : null }
+  if (!res) return { kind: 'lost', status: null }
   const data: unknown = await res.json().catch(() => null)
+  const detail = (data as { detail?: unknown } | null)?.detail
+  if (res.status >= 500) return detail === undefined ? { kind: 'lost', status: res.status } : { kind: 'lost', status: res.status, detail }
   if (!res.ok) return { kind: 'refused', status: res.status, detail: (data as { detail?: unknown } | null)?.detail }
   if (!data) return { kind: 'lost', status: res.status }
   return { kind: 'restored', data: data as RestoreTitleResult }

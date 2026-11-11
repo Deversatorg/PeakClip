@@ -21,8 +21,9 @@ npm run measure:home -- --label working-tree --out home-load.json  # после 
 | Путь | Что там |
 |---|---|
 | `src/App.jsx` | маршруты: `/` (главная), `/training`, `/compare` |
-| `src/components/` | разметка главной: hero, «как работает», шортсы, форма запуска (`RunTool.jsx`) |
-| `src/legacy.js` | поведение главной: форма, опрос задачи, карточки клипов, оценки версий |
+| `src/components/` | разметка главной: hero, «как работает», шортсы; окно клипа (`ClipStage.jsx`) |
+| `src/features/run/` | форма запуска и сопровождение прогона (`RunForm.tsx`) |
+| `src/legacy.js` | карточки клипов и окно редактора (переносится на React, этапы 5–6); вход — `features/clip-editor/editorHost.ts` |
 | `src/training.js` | страница разметки датасета; `trainingPreview.js` и `trainingRating.js` — её части с тестами |
 | `src/comparison.js` | слепое A/B-сравнение моделей |
 | `public/i18n.js` | переводы интерфейса (7 языков), `window.setLanguage` |

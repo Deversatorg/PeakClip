@@ -3,7 +3,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { playwrightModule, startSite, fixture, mockHome, homeReady } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
+// Каждый сценарий запускает прогон с одним видом: 720p, без вертикали.
+const LOOKS = [['resolution', '720p'], ['vertical', 'off']];
 
 test('legacy clip editor opens, wraps through clips, pauses on close, and reopens', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
@@ -32,18 +34,9 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
       status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')),
     }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     try {
-      await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+      await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     } catch (error) {
       throw new Error(`Finished run did not render: ${JSON.stringify({ seen: state.seen, errors: state.errors,
         unexpected: state.unexpected, startError: await page.locator('#startError').textContent().catch(() => null),
@@ -154,8 +147,7 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -184,17 +176,8 @@ test('legacy clip editor subtitle panel updates once and retains its preference'
       status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')),
     }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length >= 2);
 
     const tiles = page.locator('#clipDeck .cliptile');
@@ -252,8 +235,7 @@ test('legacy clip editor subtitle panel updates once and retains its preference'
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -287,16 +269,7 @@ test('undoing deletion restores the server version instead of a removed card sel
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     const tile = page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]');
     await tile.waitFor();
     await tile.click();
@@ -316,8 +289,7 @@ test('undoing deletion restores the server version instead of a removed card sel
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -363,17 +335,8 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
       status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')),
     }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length >= 2);
 
     await page.locator('#clipDeck .cliptile').first().click();
@@ -415,8 +378,7 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -458,17 +420,8 @@ test('switching clip versions restores the baked title style before further edit
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length >= 2);
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
@@ -527,8 +480,7 @@ test('switching clip versions restores the baked title style before further edit
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -553,17 +505,8 @@ test('manual framing controls keep crop state in the rerender request', { timeou
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
@@ -606,8 +549,7 @@ test('manual framing controls keep crop state in the rerender request', { timeou
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -631,17 +573,8 @@ test('manual crop editor reads the clean master of a storage-signed clip from th
       'GET /api/jobs/clip-editor-signed-frame-job': { status: 200, body: reply },
       'GET /api/clips/source': { status: 404, body: { detail: { code: 'no_source' } } },
     });
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
@@ -655,8 +588,7 @@ test('manual crop editor reads the clean master of a storage-signed clip from th
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -703,16 +635,7 @@ test('framing render resolves queued success, refusal, error and expired session
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4);
     await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
@@ -773,8 +696,7 @@ test('framing render resolves queued success, refusal, error and expired session
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -810,17 +732,8 @@ test('stale framing response cannot update a clip after a new run starts', { tim
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const oldCard = page.locator('#clipStage .clip:not([hidden])');
@@ -833,7 +746,7 @@ test('stale framing response cannot update a clip after a new run starts', { tim
     await page.waitForFunction(() => !document.querySelector('#clipStage')?.open);
 
     await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const newCard = page.locator('#clipStage .clip:not([hidden])');
@@ -857,8 +770,7 @@ test('stale framing response cannot update a clip after a new run starts', { tim
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -892,17 +804,8 @@ test('stale title render cannot update a clip after a new run starts', { timeout
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const oldCard = page.locator('#clipStage .clip:not([hidden])');
@@ -915,7 +818,7 @@ test('stale title render cannot update a clip after a new run starts', { timeout
     await page.waitForFunction(() => !document.querySelector('#clipStage')?.open);
 
     await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const newCard = page.locator('#clipStage .clip:not([hidden])');
@@ -934,8 +837,7 @@ test('stale title render cannot update a clip after a new run starts', { timeout
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -952,26 +854,20 @@ test('title render settles on a replacement card and keeps duplicate requests bl
       .replaceAll('<uuid:2>', 'replacement-title-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].versions = [{ id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true }];
     reply.clips[0].active_version = 'v1';
+    reply.status = 'running';
+    reply.progress.percent = 72;
+    let runReply = reply;
     let releaseRender, renderPosts = 0;
     const renderResponse = new Promise(resolve => { releaseRender = resolve; });
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'replacement-title-job' } },
-      'GET /api/jobs/replacement-title-job': { status: 200, body: reply },
+      'GET /api/jobs/replacement-title-job': () => ({ status: 200, body: runReply }),
       'POST /api/clips/rerender-title': () => { renderPosts++; return renderResponse; },
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip'), null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
@@ -979,9 +875,28 @@ test('title render settles on a replacement card and keeps duplicate requests bl
     const request = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__title-input').press('Control+Enter');
     await request;
+    // Reconcile through the same results port as a late server snapshot. A
+    // raw clone of React's article has no React root and cannot receive the
+    // returned file; the app replaces a card through clipCardShellHost.make.
+    const replacement = structuredClone(reply);
+    replacement.status = 'done';
+    replacement.progress.percent = 100;
+    replacement.clips[0].duration_s = Number(replacement.clips[0].duration_s || 0) + 1;
     await page.evaluate(() => {
       const old = document.querySelector('#clipsList .clip:not([hidden])');
-      old.replaceWith(old.cloneNode(true));
+      old.dataset.oldCard = '1';
+      // Simulate a server replacement of a card with no saved local edit;
+      // the pending render lock is independent of the touched marker.
+      old.dataset.touched = '';
+    });
+    runReply = replacement;
+    await page.evaluate(async () => {
+      const { runStore } = await import('/src/features/run/runStore.ts');
+      await runStore.tick();
+    });
+    await page.waitForFunction(() => {
+      const current = document.querySelector('#clipsList .clip:not([hidden])');
+      return current && current.dataset.oldCard !== '1';
     });
     assert.equal(await card.locator('.clip__title-input').isDisabled(), true,
       'the replacement inherits the in-flight lock');
@@ -997,8 +912,7 @@ test('title render settles on a replacement card and keeps duplicate requests bl
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1036,17 +950,8 @@ test('color controls update the preview and burn request, then reset to neutral'
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
@@ -1110,8 +1015,7 @@ test('color controls update the preview and burn request, then reset to neutral'
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1135,16 +1039,7 @@ test('color edits stay in sync between the chat and ML cards for one clip', { ti
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 2);
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
@@ -1163,8 +1058,7 @@ test('color edits stay in sync between the chat and ML cards for one clip', { ti
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1206,16 +1100,7 @@ test('color edits, version changes, and reset stay paired across chat and ML', {
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 2);
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
@@ -1253,8 +1138,7 @@ test('color edits, version changes, and reset stay paired across chat and ML', {
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1287,16 +1171,7 @@ test('color metadata arriving after a card initializes its panel and preview', {
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     const card = page.locator('#clipsList .clip').first();
     await card.waitFor({ state: 'attached' });
     await card.evaluate(node => { window.__earlyColorCard = node; });
@@ -1333,8 +1208,7 @@ test('color metadata arriving after a card initializes its panel and preview', {
     assert.deepEqual(state.unexpected, []);
   } finally {
     releaseMeta?.();
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1364,20 +1238,11 @@ test('a fresh card and a clip restored after undo take their color from the serv
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(async () => {
       const { titleStyleMetaStore } = await import('/src/features/clip-editor/titleStyleMetaStore.ts');
       return !!titleStyleMetaStore.getSnapshot()?.color_grade?.defaults;
     });
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
     const card = page.locator('#clipsList .clip').first();
     await card.waitFor({ state: 'attached' });
     await card.locator('[data-grade="brightness"]').waitFor({ state: 'attached' });
@@ -1425,8 +1290,7 @@ test('a fresh card and a clip restored after undo take their color from the serv
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1475,17 +1339,8 @@ test('music chart search and picks remain linked to the selected clip', { timeou
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
@@ -1549,8 +1404,7 @@ test('music chart search and picks remain linked to the selected clip', { timeou
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1605,17 +1459,8 @@ test('footage selection controls persist layout and clear the preview', { timeou
       body: route.request().url().endsWith('/thumb')
         ? Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
         : video }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
@@ -1716,8 +1561,7 @@ test('footage selection controls persist layout and clear the preview', { timeou
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1754,16 +1598,7 @@ for (const [next, title] of Object.entries(deletionCases)) {
         'DELETE /api/jobs/delete-job/clips/uid-c1': next === 'inflight'
           ? () => new Promise(resolve => answerDelete(resolve)) : deleted,
       });
-      await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-      await homeReady(page, state);
-      await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-      await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-      await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-      for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-        await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-      }
-      await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-      await page.locator('#startBtn').click();
+      await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
       try {
         await page.waitForFunction(() => document.querySelector('#clipDeck.clipdeck--manage .cliptile[data-server-key="uid-c1"]'),
           null, { timeout: 10_000 });
@@ -1808,8 +1643,7 @@ for (const [next, title] of Object.entries(deletionCases)) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -1868,16 +1702,7 @@ for (const [outcome, title] of Object.entries(lostSwitchCases)) {
       });
       await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
         body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-      await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-      await homeReady(page, state);
-      await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-      await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-      await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-      for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-        await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-      }
-      await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-      await page.locator('#startBtn').click();
+      await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
       await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length >= 2, null, { timeout: 10_000 });
       await page.locator('#clipDeck .cliptile').first().click();
       await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
@@ -1908,8 +1733,7 @@ for (const [outcome, title] of Object.entries(lostSwitchCases)) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
-      await browser?.close();
-      await site.close();
+      await closeBrowserSite(browser, site);
     }
   });
 }
@@ -1938,16 +1762,7 @@ test('a double click on replace sends one request', { timeout: 60_000 }, async t
       'GET /api/jobs/replace-job': { status: 200, body: reply },
       'POST /api/jobs/replace-job/clips/uid-c1/replace': () => { replaces += 1; return answered; },
     });
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelector('#clipDeck.clipdeck--replace .cliptile[data-server-key="uid-c1"]'),
       null, { timeout: 10_000 });
     const swap = page.locator('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__act--replace');
@@ -1960,8 +1775,7 @@ test('a double click on replace sends one request', { timeout: 60_000 }, async t
     assert.equal(await page.locator('.cliptoast--error').count(), 0);
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -1988,16 +1802,7 @@ test('add placeholders follow the extension state in the deck', { timeout: 60_00
           ...op, state: index === 0 ? 'working' : 'pending' })) } } : reply }),
       'POST /api/jobs/add-job/clips': () => { added = true; return accepted; },
     });
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelector('#clipManageBar:not([hidden]) #clipAddBtn'),
       null, { timeout: 10_000 });
     await page.locator('#clipAddBtn').click();
@@ -2014,8 +1819,7 @@ test('add placeholders follow the extension state in the deck', { timeout: 60_00
     assert.equal(await page.locator('#clipDeck .cliptile:last-child').getAttribute('data-clip-key'), 'op-op-2');
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2058,16 +1862,7 @@ test('a replaced card reads the new file links after an extension update', { tim
       'POST /api/jobs/links-job/clips': () => { added = true; return accepted; },
       'POST /api/clips/rerender-title': { status: 400, body: { detail: 'test refusal' } },
     });
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelector('#clipManageBar:not([hidden]) #clipAddBtn'),
       null, { timeout: 10_000 });
     const card = page.locator('#clipsList .clip[data-server-key="uid-c1"]');
@@ -2093,8 +1888,7 @@ test('a replaced card reads the new file links after an extension update', { tim
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2113,32 +1907,41 @@ test('history editor replaces a touched card when another job reuses its clip ke
     second.run_id = 'history-run-b';
     second.clips[0].url = '/files/history-job-b/second.mp4';
     second.clips[0].title = 'Second job title';
+    const historyRun = (runId, title) => ({ runId, title, sourceUrl: 'https://twitch.tv/videos/1',
+      platform: 'twitch', status: 'done', startedAt: '2026-10-12T10:00:00Z', vodDurationSec: 600,
+      elapsedSec: 20, reranker: 'off', expiresAt: null, pinned: false, pinnedAt: null,
+      clips: [{ key: `clip-${runId}`, favorite: false, candidateId: 'c1', atSec: 10, durationSec: 15,
+        title, vertical: 'off', subtitleStyle: '', resolution: '720p', burnSubs: false, bare: false,
+        thumb: null, url: `/files/${runId}/a.mp4`, mainUrl: `/files/${runId}/a.mp4`,
+        downloadUrl: `/files/${runId}/a.mp4`, clipIds: {} }] });
     const state = await mockHome(page, site.base, {
-      'GET /api/runs': { status: 200, body: { runs: [], total: 0 } },
+      'GET /api/runs': { status: 200, body: { runs: [historyRun('history-job-a', 'First history job'),
+        historyRun('history-job-b', 'Second history job')], total: 2, active: null } },
       'GET /api/account/storage': { status: 200, body: { outputBytes: 0, cacheBytes: 0, freeBytes: 0 } },
+      'GET /api/auth/legal': { status: 200, body: { published: false } },
       'GET /api/jobs/history-job-a': { status: 200, body: first },
       'GET /api/jobs/history-job-b': { status: 200, body: second },
     });
-    await page.goto(`${site.base}/profile?tab=history`, { waitUntil: 'domcontentloaded' });
-    await page.locator('#clipsList').waitFor({ state: 'attached' });
-    await page.evaluate(async () => {
-      const { initLegacy } = await import('/src/legacy.js');
-      window.__historyEditor = initLegacy();
-      await window.__historyEditor.openRunForEditing('history-job-a', 'c1');
-    });
+    await page.goto(`${site.base}/profile`, { waitUntil: 'domcontentloaded' });
+    await page.locator('.prof__cliptoggle').first().waitFor({ timeout: 10_000 });
+    for (const toggle of await page.locator('.prof__cliptoggle').all()) await toggle.click();
+    await page.locator('.clipline').filter({ hasText: 'First history job' })
+      .getByRole('button', { name: 'Редактировать' }).click();
     const card = page.locator('#clipsList .clip[data-server-key="uid-c1"]');
     await card.locator('.clip__title-input').fill('Edited first job');
     assert.equal(await card.getAttribute('data-touched'), '1');
     await page.locator('#clipStageClose').click();
-    await page.evaluate(() => window.__historyEditor.openRunForEditing('history-job-b', 'c1'));
+    await page.locator('.clipline').filter({ hasText: 'Second history job' })
+      .getByRole('button', { name: 'Редактировать' }).click();
+    await page.waitForFunction(url => document.querySelector('#clipsList .clip[data-server-key="uid-c1"] .clip__title-input')
+      ?.dataset.url === url, second.clips[0].url, { timeout: 15_000 });
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-url'), second.clips[0].url);
     assert.equal(await card.locator('.clip__title-input').inputValue(), second.clips[0].title);
     assert.ok((await card.locator('.clip__player').getAttribute('src')).includes('second.mp4'));
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2173,16 +1976,7 @@ test('free moments panel lists, adds, replaces and reports failures', { timeout:
         return ops('POST /api/jobs/{job_id}/clips/{key}/replace', 'op-rep');
       },
     });
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelector('#clipManageBar:not([hidden]) #clipPickBtn:not([hidden])'),
       null, { timeout: 10_000 });
 
@@ -2222,8 +2016,7 @@ test('free moments panel lists, adds, replaces and reports failures', { timeout:
     assert.equal(await page.locator('#clipMoments').isHidden(), true);
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2255,23 +2048,17 @@ test('verdict, group headings and the empty deck line', { timeout: 90_000 }, asy
       'GET /api/jobs/verdict-job': { status: 200, body: reply },
       ...Object.fromEntries(['uid-c1', 'uid-c2', 'uid-c3'].map(key => [`DELETE /api/jobs/verdict-job/clips/${key}`, deleted])),
     });
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4, null, { timeout: 10_000 });
 
-    const deck = await page.locator('#clipDeck > *').evaluateAll(nodes => nodes.map(node =>
+    // Колода пересобирает заголовки групп при каждой отрисовке, а на форме по
+    // умолчанию после итога прогона приходят ещё метаданные оформления (своя
+    // отрисовка). Найти узлы и прочитать их — в одном такте страницы.
+    const deck = await page.evaluate(() => [...document.querySelectorAll('#clipDeck > *')].map(node =>
       node.classList.contains('clips__group')
         ? ['group', node.querySelector('h3')?.textContent, node.querySelector('p')?.textContent]
         : ['tile', node.dataset.clipKey?.replace(/-[^-]+$/, ''), node.dataset.serverKey]));
-    const verdict = await page.locator('#clipsVerdict > *').evaluateAll(nodes => nodes.map(node =>
+    const verdict = await page.evaluate(() => [...document.querySelectorAll('#clipsVerdict > *')].map(node =>
       [node.className, node.querySelector('.vfact__k')?.textContent ?? null, node.querySelector('b')?.textContent ?? null]));
     if (process.env.DUMP_VERDICT) console.log(JSON.stringify({ deck, verdict }));
     assert.deepEqual(deck, [
@@ -2329,8 +2116,7 @@ test('verdict, group headings and the empty deck line', { timeout: 90_000 }, asy
     assert.equal(await page.locator('#clipsCount').textContent(), '0');
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2354,16 +2140,7 @@ test('clip messages: undo, placement in the clip window and refusal', { timeout:
       'GET /api/jobs/toast-job': { status: 200, body: reply },
       'DELETE /api/jobs/toast-job/clips/uid-c2': refused,
     });
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelector('#clipDeck.clipdeck--manage .cliptile[data-server-key="uid-c1"]'),
       null, { timeout: 10_000 });
     const where = () => page.evaluate(() => {
@@ -2407,8 +2184,7 @@ test('clip messages: undo, placement in the clip window and refusal', { timeout:
     await page.waitForFunction(() => !document.querySelector('#clipToasts .cliptoast'), null, { timeout: 9_000 });
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2448,16 +2224,7 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4, null, { timeout: 10_000 });
 
     const twins = () => page.locator('#clipsList .clip[data-server-key="uid-c1"]').evaluateAll(cards => cards.map(card => ({
@@ -2555,8 +2322,7 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     assert.equal(burns.length, 1);
     assert.deepEqual(state.errors, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2590,16 +2356,7 @@ test('late title-style metadata updates an existing clip overlay and controls', 
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     const firstCard = page.locator('#clipsList .clip').first();
     await firstCard.waitFor({ state: 'attached' });
     await firstCard.evaluate(card => { window.__lateStyleCard = card; });
@@ -2650,8 +2407,7 @@ test('late title-style metadata updates an existing clip overlay and controls', 
     assert.deepEqual(state.unexpected, []);
   } finally {
     releaseMeta?.();
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2671,24 +2427,14 @@ test('title panel explains failed style metadata instead of going blank', { time
       'POST /api/jobs': { status: 202, body: { job_id: 'missing-style-job' } },
       'GET /api/jobs/missing-style-job': { status: 200, body: reply },
     });
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.locator('#clipDeck .cliptile').first().click();
     const card = page.locator('#clipStage .clip:not([hidden])');
     await card.locator('.clip__tab[data-tab="title"]').click();
     await card.locator('.clip__panel[data-tab="title"] .clip__panel-empty')
       .getByText(/Настройки не загрузились|Settings.*load/i).waitFor({ timeout: 3_000 });
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2720,16 +2466,7 @@ test('title presets stay in sync across the chat/ml pair and all open panels', {
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4, null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
@@ -2764,8 +2501,7 @@ test('title presets stay in sync across the chat/ml pair and all open panels', {
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });
 
@@ -2799,16 +2535,7 @@ test('title profile from the clip reaches the burn request', { timeout: 60_000 }
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
     await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 3, null, { timeout: 10_000 });
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
@@ -2827,7 +2554,6 @@ test('title profile from the clip reaches the burn request', { timeout: 60_000 }
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
-    await browser?.close();
-    await site.close();
+    await closeBrowserSite(browser, site);
   }
 });

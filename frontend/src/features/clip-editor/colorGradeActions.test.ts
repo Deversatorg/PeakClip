@@ -79,5 +79,7 @@ describe('color grade actions', () => {
     expect(moved.value).toBe('C, G')
     expect(moved.on).toBe(true)
     expect(moved.style.startsWith('filter:')).toBe(true)
+    // Порог — тысячная: сдвиг в пять тысячных уже правка.
+    expect(colorTabSummary({ ...neutral, saturation: 1.005 }, names).value).toBe('S')
   })
 })

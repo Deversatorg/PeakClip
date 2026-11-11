@@ -2,7 +2,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { playwrightModule, startSite, fixture, mockHome, homeReady } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
+// Каждый сценарий запускает прогон с одним видом: 720p, без вертикали.
+const LOOKS = [['resolution', '720p'], ['vertical', 'off']];
 
 // Baseline for step 6 (music and footage) before the lane and footage
 // orchestration leave legacy.js: what the card sends to the burn request.
@@ -37,17 +39,8 @@ async function openClip(t, jobId, reply, handlers, setup) {
   });
   await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO }));
   if (setup) await setup(page);
-  await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-  await homeReady(page, state);
-  await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-  await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-  await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-  for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-    await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-  }
-  await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-  await page.locator('#startBtn').click();
-  await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 15_000 });
+  await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+  await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 15_000 });
   await page.locator('#clipDeck .cliptile').first().click();
   await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
   const card = page.locator('#clipStage .clip:not([hidden])');
@@ -63,14 +56,16 @@ async function openClip(t, jobId, reply, handlers, setup) {
     assert.equal(burns.length, before + 1, 'one burn request per Ctrl+Enter');
     return burns[burns.length - 1];
   };
-  const close = async () => { await browser.close(); await site.close(); };
+  const close = async () => { await closeBrowserSite(browser, site); };
   return { page, card, state, burn, close };
 }
 
 function fakeAudio(page) {
   return page.addInitScript(() => {
+    window.__previewAudios = [];
     window.Audio = class PreviewAudio extends EventTarget {
-      constructor() { super(); this.src = ''; this.currentTime = 0; this.volume = 1; this.paused = true; }
+      constructor() { super(); this.src = ''; this.currentTime = 0; this.volume = 1; this.paused = true;
+        window.__previewAudios.push(this); }
       play() { this.paused = false; this.dispatchEvent(new Event('playing')); return Promise.resolve(); }
       pause() { this.paused = true; }
     };
@@ -92,6 +87,33 @@ async function pickTrack(card) {
   await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-pick').click();
   await card.locator('.clip__music-lane[data-state="ready"]').waitFor();
 }
+
+test('clearing the music tab stops its preview, forgets the pick and returns focus', { timeout: 90_000 }, async t => {
+  const opened = await openClip(t, 'music-clear-job', jobReply('music-clear-job'), musicHandlers(true), fakeAudio);
+  if (!opened) return;
+  const { page, card, state, close } = opened;
+  try {
+    await pickTrack(card);
+    await card.locator('.clip__music-solo').click();
+    await page.waitForFunction(() => window.__previewAudios.some(audio => !audio.paused));
+
+    await card.locator('.clip__tab-x[data-tab-clear="music"]').click();
+    await page.waitForFunction(() => {
+      const card = document.querySelector('#clipStage .clip:not([hidden])');
+      return card?.querySelector('.clip__music-pick')?.hidden
+        && document.activeElement === card.querySelector('.clip__tab[data-tab="music"]')
+        && window.__previewAudios.every(audio => audio.paused);
+    });
+    assert.equal(await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-pick')
+      .getAttribute('aria-pressed'), 'false');
+    assert.equal(await card.evaluate(element => localStorage.getItem(
+      `peakclip:music:${element.dataset.runId}:${element.dataset.candidate}`)), null);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await close();
+  }
+});
 
 test('the picked music fragment and its mix go into the burn request', { timeout: 90_000 }, async t => {
   const opened = await openClip(t, 'music-burn-job', jobReply('music-burn-job'), musicHandlers(true), fakeAudio);

@@ -1,9 +1,14 @@
+import { createContext, useContext } from 'react'
+
 export type ClipKey = string
 
 export interface EditorSessionSnapshot {
   readonly clipKeys: readonly ClipKey[]
   readonly selectedKey: ClipKey | null
   readonly count: number
+  /** Открытая вкладка инспектора; null — все свёрнуты. Одна на окно: следующий
+   *  клип и повторное открытие показывают ту, на которой человек остановился. */
+  readonly tab: string | null
 }
 
 function freezeKeys(keys: readonly ClipKey[]): readonly ClipKey[] {
@@ -13,8 +18,9 @@ function freezeKeys(keys: readonly ClipKey[]): readonly ClipKey[] {
 function makeSnapshot(
   clipKeys: readonly ClipKey[],
   selectedKey: ClipKey | null,
+  tab: string | null = null,
 ): EditorSessionSnapshot {
-  return Object.freeze({ clipKeys, selectedKey, count: clipKeys.length })
+  return Object.freeze({ clipKeys, selectedKey, count: clipKeys.length, tab })
 }
 
 export class EditorSession {
@@ -37,6 +43,18 @@ export class EditorSession {
     if (!this.snapshot.clipKeys.includes(key)) return false
     if (this.snapshot.selectedKey !== key) this.update(this.snapshot.clipKeys, key)
     return true
+  }
+
+  /** Открыть вкладку (null — свернуть все). */
+  selectTab(tab: string | null): void {
+    if (this.snapshot.tab === tab) return
+    this.snapshot = makeSnapshot(this.snapshot.clipKeys, this.snapshot.selectedKey, tab)
+    for (const listener of this.listeners) listener()
+  }
+
+  /** Щелчок по кнопке вкладки: открыть, а повторный — свернуть. */
+  toggleTab(tab: string): void {
+    this.selectTab(this.snapshot.tab === tab ? null : tab)
   }
 
   close(): void {
@@ -65,7 +83,7 @@ export class EditorSession {
   }
 
   private update(clipKeys: readonly ClipKey[], selectedKey: ClipKey | null): void {
-    this.snapshot = makeSnapshot(clipKeys, selectedKey)
+    this.snapshot = makeSnapshot(clipKeys, selectedKey, this.snapshot.tab)
     for (const listener of this.listeners) listener()
   }
 
@@ -76,5 +94,10 @@ export class EditorSession {
   }
 }
 
-/** Temporary bridge: legacy publishes the ordered deck; React owns shell rendering. */
-export const editorSession = new EditorSession()
+export const EditorSessionContext = createContext<EditorSession | null>(null)
+
+export function useEditorSession(): EditorSession {
+  const session = useContext(EditorSessionContext)
+  if (!session) throw new Error('Clip card is outside its editor session')
+  return session
+}

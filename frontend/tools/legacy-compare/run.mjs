@@ -7,22 +7,28 @@ import slice1 from './slices/slice1-music-lane.mjs'
 import slice2 from './slices/slice2-footage.mjs'
 import slice3 from './slices/slice3-clip-rules.mjs'
 import slice4 from './slices/slice4-clip-links.mjs'
-import slice5 from './slices/slice5-clip-requests.mjs'
-import slice6 from './slices/slice6-job-requests.mjs'
-import slice6b from './slices/slice6b-form-requests.mjs'
-import slice7 from './slices/slice7-progress.mjs'
-import slice8 from './slices/slice8-run-form.mjs'
 import slice9 from './slices/slice9-subtitles.mjs'
 import slice10 from './slices/slice10-color-state.mjs'
 import slice11 from './slices/slice11-color-actions.mjs'
+import slice12 from './slices/slice12-peak-chart.mjs'
+import slice13 from './slices/slice13-deck-model.mjs'
+import slice14 from './slices/slice14-clip-deletes.mjs'
+import slice15 from './slices/slice15-clip-extension.mjs'
+import slice16 from './slices/slice16-burn-errors.mjs'
+import slice17 from './slices/slice17-title-duration.mjs'
 
-const SLICES = [slice1, slice2, slice3, slice4, slice5, slice6, slice6b, slice7, slice8, slice9, slice10, slice11]
+// 6b, 7 и 8 сверяли функции старой формы запуска; она удалена в этапе 5
+// (порция 5.3), последний полный отчёт с ними — на 50bc558. 5 и 6 сверяли
+// запросы дорезки и опрос по одной функции с состоянием страницы снаружи; с
+// порции 5.5г это состояние в features/clips/clipExtension, и дорезку целиком
+// сверяет срез 15 (последний отчёт с 5 и 6 — на 4491859).
+const SLICES = [slice1, slice2, slice3, slice4, slice9, slice10, slice11, slice12, slice13, slice14, slice15, slice16, slice17]
 const DEFAULT_RUNS = 2000
 const DEFAULT_SEED = 20261020
 
 const USAGE = `Сверка старого legacy.js с новым на случайных входах.
 
-  npm run compare:legacy -- [--slice 1|2|3|4|5|6|6b|7|8|9|10|11|all] [--runs N] [--seed S] [--base <sha>]
+  npm run compare:legacy -- [--slice 1|2|3|4|9|10|11|12|13|14|15|16|17|all] [--runs N] [--seed S] [--base <sha>]
                             [--mutations] [--fn имя[,имя]] [--case N] [--strict-messages]
 
   --slice             какой срез сверять (по умолчанию all)
@@ -82,7 +88,7 @@ function intOption(name, fallback, min) {
 }
 
 const wanted = values.slice === 'all' ? SLICES : SLICES.filter((slice) => String(slice.id) === values.slice)
-if (!wanted.length) usageError(`--slice: 1, 2, 3, 4, 5, 6, 6b, 7, 8, 9, 10 или all, получено «${values.slice}»`)
+if (!wanted.length) usageError(`--slice: 1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13 или all, получено «${values.slice}»`)
 if (values.base && wanted.length > 1) usageError('--base задаётся для одного среза: у каждого среза своя база')
 if (values.mutations && values.case !== undefined) usageError('--case повторяет один случай сверки и с --mutations не совмещается')
 

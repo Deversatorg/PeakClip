@@ -2,7 +2,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { playwrightModule, startSite, fixture, mockHome, homeReady } = require('../../frontend/tools/browser/harness.cjs');
+const { playwrightModule, startSite, closeBrowserSite, fixture, mockHome, startRun } = require('../../frontend/tools/browser/harness.cjs');
+// Каждый сценарий запускает прогон с одним видом: 720p, без вертикали.
+const LOOKS = [['resolution', '720p'], ['vertical', 'off']];
 
 // Baseline for step 8 (export) on the current code: what a person gets from
 // the download button, the source item and burn-and-download. The scenarios
@@ -32,25 +34,50 @@ async function openClip(t, jobId, reply, handlers = {}, files = route => route.f
     ...handlers,
   });
   await page.route('**/files/**', files);
-  await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
-  await homeReady(page, state);
-  await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-  await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-  await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-  for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-    await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-  }
-  await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-  await page.locator('#startBtn').click();
-  await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 15_000 });
+  await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+  await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%', null, { timeout: 15_000 });
   await page.locator('#clipDeck .cliptile').first().click();
   await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
   const card = page.locator('#clipStage .clip:not([hidden])');
-  const close = async () => { await browser.close(); await site.close(); };
+  const close = async () => { await closeBrowserSite(browser, site); };
   return { page, card, state, close };
 }
 
 const posts = (state, path) => state.seen.filter(request => request.method === 'POST' && request.path === path).length;
+
+test('export controls retain their link, title, and menu when the card is edited', { timeout: 90_000 }, async t => {
+  const reply = jobReply('export-card-job', clip => ({ ...clip, files: { horizontal: 'f-card' } }));
+  const opened = await openClip(t, 'export-card-job', reply);
+  if (!opened) return;
+  const { page, card, state, close } = opened;
+  try {
+    const snapshot = async () => card.locator('.clip__cta').evaluate(root => ({
+      href: root.querySelector('.clip__download')?.getAttribute('href'),
+      filename: root.querySelector('.clip__download')?.getAttribute('download'),
+      label: root.querySelector('.clip__dl-label')?.textContent,
+      expanded: root.querySelector('.clip__dl-more')?.getAttribute('aria-expanded'),
+      actions: Array.from(root.querySelectorAll('[data-dl-act]'), item => item.getAttribute('data-dl-act')),
+    }));
+    const before = await snapshot();
+    await card.locator('.clip__title-input').fill('Новое имя');
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__download')
+      ?.getAttribute('download') === 'Новое имя.mp4');
+    const edited = await snapshot();
+    await card.locator('.clip__dl-more').click();
+    const openedMenu = await snapshot();
+    assert.equal(before.expanded, 'false');
+    assert.equal(edited.filename, 'Новое имя.mp4');
+    assert.equal(edited.href, before.href);
+    assert.equal(openedMenu.expanded, 'true');
+    assert.deepEqual(openedMenu.actions, ['burn', 'burn-all', 'source']);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+    if (process.env.DUMP_EXPORT_CARD) fs.writeFileSync(process.env.DUMP_EXPORT_CARD,
+      JSON.stringify({ before, edited, openedMenu }, null, 2) + '\n');
+  } finally {
+    await close();
+  }
+});
 
 test('download without edits sends one download signal and saves the clip under its title', { timeout: 90_000 }, async t => {
   const reply = jobReply('export-plain-job', clip => ({ ...clip, files: { horizontal: 'f-1' } }));
