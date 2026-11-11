@@ -46,9 +46,10 @@ import { clipToastBox, placeClipToasts, showToastIn } from './features/clips/toa
 import { createPageClipRatings } from './features/clips/clipRatingsPage';
 import { announceClipOps, pendingClipTiles, requestPageClipAdd, requestPageClipReplace, syncClipOpsMarks } from './features/clips/clipOpsPage';
 import { createMomentsPanel } from './features/clips/momentsPanelState';
-import { createVersionActions } from './features/clip-editor/versionActions';
+import { createFramePagePorts, ensureFrameState, applyFrameResult } from './features/clip-editor/framePageActions';
+import { createVersionPageActions, seedVersions, setCardVersions, switchVersionOnCard, syncCardRestore } from './features/clip-editor/versionPageActions';
 import { createEditorOperations } from './features/clip-editor/editorOperations';
-import { restorableOf, restoreStore } from './features/clip-editor/restoreStore';
+import { restoreStore } from './features/clip-editor/restoreStore';
 import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
   VERT_KEY, clipCardModel as clipCardModelOf, isNativeVertical,
@@ -2609,20 +2610,20 @@ function colorGradeState(domKey, initial = null) {
    ========================================================================== */
 
 function framingState(domKey, c = null) {
-  return framingStore.ensure(domKey, c);
+  return ensureFrameState(framingStore, domKey, c);
 }
 
 /* Перерендер кадра и как новая версия кадра ложится на карточку —
    features/clip-editor/framingActions (порция 5.6.4). Здесь то, что про
    страницу: ссылки карточки, цветокор панели и раскладка ответа. */
 function framingPorts() {
-  return {
+  return createFramePagePorts({
     job: () => runSnapshot.jobId,
     store: framingStore,
+    grades: colorGrades,
     links: clipFileLinks,
     recover: recoverClipUrl,
     validUrl: isValidClipUrl,
-    colorGrade: key => pickColorGrade(colorGrades.get(key)),
     waitForRender,
     cardForKey: stageCard,
     twins: twinCards,
@@ -2630,7 +2631,7 @@ function framingPorts() {
     applyBurn: applyBurnResult,
     sessionExpired,
     t,
-  };
+  });
 }
 
 /* Что применено в версии — подписи с цветной меткой под номером: музыка,
@@ -2640,24 +2641,18 @@ function framingPorts() {
 /* React draws the version strip inside ClipMedia; this seed runs before its
    first render, so the initial server history is visible immediately. */
 function versionStrip(domKey, c) {
-  if (c && Array.isArray(c.versions)) {
-    versionStore.ensure(domKey, c.versions, c.active_version || null);
-  }
+  seedVersions(versionStore, domKey, c);
 }
 
 function setClipVersions(card, versions, active) {
-  if (!Array.isArray(versions)) return;
-  const key = card?.dataset.clipKey;
-  if (!key) return;
-  const current = active || (versions.find(v => v.active) || {}).version_id || null;
-  versionStore.setVersions(key, versions, current);
+  setCardVersions(versionStore, card, versions, active);
 }
 
 /* Переключение версии, «Вернуть исходное видео» и сверка потерянного ответа —
    features/clip-editor/versionActions (порция 5.6.3). Здесь то, что про
    страницу: как новая версия ложится на карточку и откуда брать прогон. */
 function versionActionsOfPage() {
-  return createVersionActions({
+  return createVersionPageActions({
     job: () => runSnapshot.jobId,
     versions: versionStore,
     restores: restoreStore,
@@ -2670,11 +2665,9 @@ function versionActionsOfPage() {
     serverKey: clipServerKey,
     twins: twinCards,
     title: clipTitle,
-    applySwitched: (target, data, title, tr) => {
-      titleStyleActions.restore(target, data.title_style);
-      restoreVersionColorGrade(target, data);
-      applyFramingResult(target, data, title, tr);
-    },
+    restoreStyle: (target, style) => titleStyleActions.restore(target, style),
+    restoreColor: restoreVersionColorGrade,
+    applyFrame: applyFramingResult,
     applyRestored: applyBurnResult,
     sessionExpired,
     t,
@@ -2682,14 +2675,13 @@ function versionActionsOfPage() {
 }
 
 function switchCardVersion(card, verId, tr) {
-  return versionActions.switchTo(card, verId, tr);
+  return switchVersionOnCard(versionActions, card, verId, tr);
 }
 
 /* «Вернуть исходное видео» видна, когда у клипа есть исходник v1 и активна
    другая версия (restoreStore, RestoreButton). */
 function syncRestore(card, data) {
-  const key = card?.dataset.clipKey;
-  if (key) restoreStore.setVisible(key, restorableOf(data));
+  syncCardRestore(restoreStore, card, data);
 }
 
 /* The selected MP4 determines the neutral point for the live color preview.
@@ -2699,7 +2691,7 @@ function restoreVersionColorGrade(card, data) {
 }
 
 function applyFramingResult(card, data, title, tr) {
-  framingActions.apply(card, data, title, tr);
+  applyFrameResult(framingActions, card, data, title, tr);
 }
 
 function applyColorPreview(card) {

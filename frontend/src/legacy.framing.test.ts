@@ -3,9 +3,11 @@ import { expect, it } from 'vitest'
 import { storedClipUrl, storeClipData as storeClipDataOf } from './features/clips/clipStore'
 import * as framingStore from './features/clip-editor/framingStore'
 import { createFramingActions } from './features/clip-editor/framingActions'
+import { applyFrameResult } from './features/clip-editor/framePageActions'
 import { applyBurnResultToCard } from './features/clip-editor/burnResultActions'
 import { ExportUiStore } from './features/clip-editor/exportUiStore'
-import { RestoreStore, restorableOf } from './features/clip-editor/restoreStore'
+import { RestoreStore } from './features/clip-editor/restoreStore'
+import { syncCardRestore } from './features/clip-editor/versionPageActions'
 import { clipFileLinksStore, type ClipFileLinks } from './features/clip-editor/clipFileLinksStore'
 import { clipTitleStore } from './features/clip-editor/clipTitleStore'
 import legacySource from './legacy.js?raw'
@@ -103,7 +105,7 @@ function createSandbox(): Scope {
       exportUiStore: new ExportUiStore(),
       // «Вернуть исходное видео» с 5.6.3 — restoreStore (RestoreButton); ссылкам клипа не нужна.
       restoreStore: new RestoreStore(),
-      restorableOf,
+      syncCardRestore,
       titleStyles: new Map(),
       colorGrades: new Map(),
       framingStore,
@@ -150,6 +152,7 @@ function createSandbox(): Scope {
       pickColorGrade: () => null,
       framingState: (key: string) => framingStore.ensure(key),
       framingActions: { apply: (...args: Parameters<ReturnType<typeof createFramingActions>['apply']>) => framing!.apply(...args) },
+      applyFrameResult,
       twinCards: (card: Card) => card._twins || [],
       // Вынесенное из legacy.js, под теми именами, под которыми оно его импортирует.
       isNonEmptyString,
