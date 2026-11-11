@@ -287,7 +287,8 @@ export default {
   id: 4,
   title: 'проверка и восстановление ссылок, хранилище клипа (shared/api/clipUrls, features/clips/clipStore)',
   base: '4fc53a9',
-  modules: ['shared/api/clipUrls.ts', 'features/clips/clipStore.ts', 'features/clip-editor/clipFileLinksStore.ts'],
+  modules: ['shared/api/clipUrls.ts', 'features/clips/clipStore.ts', 'features/clip-editor/clipFileLinksStore.ts',
+    'features/clip-editor/clipLinksPage.ts'],
   // Старому storeClipData нужен clipDomKey: на базовом коммите legacy.js уже импортирует его из clipRules.
   oldModules: ['features/clips/clipRules.ts'],
   functions: ['isNonEmptyString', 'isValidClipUrl', 'storeClipData', 'recoverClipUrl'],
@@ -368,15 +369,15 @@ export default {
     },
     {
       id: 'legacy-recover-no-write-back',
-      file: 'legacy.js',
-      from: '    if (input) updateClipFileLinks(card, { wideUrl: stored });\n',
+      file: 'features/clip-editor/clipLinksPage.ts',
+      from: '    if (input) ports.update(card, { wideUrl: stored })\n',
       to: '',
     },
     {
       id: 'legacy-store-no-page-run',
       file: 'legacy.js',
-      from: "storeClipDataOf(CLIP_STORE, c, i, runId, runResults.runId || '', mediaUrl);",
-      to: "storeClipDataOf(CLIP_STORE, c, i, runId, '', mediaUrl);",
+      from: "storeClipDataPage(c, i, runId, CLIP_STORE, runResults.runId || '', mediaUrl, storeClipDataOf);",
+      to: "storeClipDataPage(c, i, runId, CLIP_STORE, '', mediaUrl, storeClipDataOf);",
     },
   ],
 }

@@ -58,6 +58,10 @@ import { reconcileClips } from './features/clips/reconcileClips';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import { clipTitleStore } from './features/clip-editor/clipTitleStore';
 import { clipTitleProfileStore } from './features/clip-editor/clipTitleProfileStore';
+import {
+  storeClipDataPage, clipTitlePage, setClipTitlePage, clipTitleProfilePage,
+  clipFileLinksPage, updateClipFileLinksPage, recoverClipUrlPage,
+} from './features/clip-editor/clipLinksPage';
 import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
 import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
 import { ClipVoteController } from './features/clip-editor/ClipVoteController';
@@ -546,126 +550,44 @@ function twinCards(card) {
 
 // Обёртка над features/clips/clipStore: прогон страницы берётся здесь.
 function storeClipData(c, i, runId = '') {
-  storeClipDataOf(CLIP_STORE, c, i, runId, runResults.runId || '', mediaUrl);
+  storeClipDataPage(c, i, runId, CLIP_STORE, runResults.runId || '', mediaUrl, storeClipDataOf);
 }
 
 /* Название клипа — то, что уйдёт в файл. Держит его clipTitleStore по ключу
    карточки, поле в ClipHeader только рисует. Чтение поля — запас для карточки
    без записи (вырезки legacy.js в тестах). */
 function clipTitle(card) {
-  const key = card?.dataset?.clipKey;
-  if (key && clipTitleStore.has(key)) return clipTitleStore.getSnapshot(key);
-  const input = card?.querySelector?.('.clip__title-input');
-  return input ? input.value : '';
+  return clipTitlePage(card, clipTitleStore);
 }
 
 function setClipTitle(card, text) {
-  const key = card?.dataset?.clipKey;
-  if (key) clipTitleStore.set(key, text);
-  // До перерисовки ClipHeader поле показывает то же самое.
-  const input = card?.querySelector?.('.clip__title-input');
-  if (input && input.value !== text) input.value = text;
+  setClipTitlePage(card, text, clipTitleStore);
 }
 
 function clipTitleProfile(card) {
-  return clipTitleProfileStore.getSnapshot(card?.dataset?.clipKey || '');
+  return clipTitleProfilePage(card, clipTitleProfileStore);
 }
 
 function clipFileLinks(card) {
-  const input = card?.querySelector?.('.clip__title-input');
-  const key = card?.dataset?.clipKey || input?.dataset?.clipId;
-  if (!key) return null;
-  const existing = clipFileLinksStore.get(key);
-  if (existing) return existing;
-  return clipFileLinksStore.ensure(key, {
-    wideUrl: input?.dataset?.url || '',
-    originalUrl: input?.dataset?.origUrl || '',
-    verticalUrl: input?.dataset?.vurl || '',
-    subtitleUrl: input?.dataset?.sub || '',
-  });
+  return clipFileLinksPage(card, clipFileLinksStore);
 }
 
 function updateClipFileLinks(card, change) {
-  const input = card?.querySelector?.('.clip__title-input');
-  const key = card?.dataset?.clipKey || input?.dataset?.clipId;
-  const next = key && clipFileLinks(card) ? clipFileLinksStore.patch(key, change) : null;
-  // Temporary projection for old controls and source-reading tests. The store
-  // owns the active URLs; a remounted React header receives these values.
-  if (input && input.dataset) {
-    if (Object.hasOwn(change, 'wideUrl')) input.dataset.url = next?.wideUrl ?? change.wideUrl;
-    if (Object.hasOwn(change, 'originalUrl')) input.dataset.origUrl = next?.originalUrl ?? change.originalUrl;
-    if (Object.hasOwn(change, 'verticalUrl')) input.dataset.vurl = next?.verticalUrl ?? change.verticalUrl;
-    if (Object.hasOwn(change, 'subtitleUrl')) input.dataset.sub = next?.subtitleUrl ?? change.subtitleUrl;
-  }
-  return next;
+  return updateClipFileLinksPage(card, change, clipFileLinksStore, clipFileLinks);
 }
 
 function recoverClipUrl(card) {
-  if (!card) return null;
-  const input = card.querySelector ? card.querySelector('.clip__title-input') : null;
-
-  // 1. The active file links are owned by the card store. The input's data
-  // attributes remain a projection for handlers that have not moved yet.
-  const links = clipFileLinksStore.get(card.dataset?.clipKey || input?.dataset?.clipId || '');
-  // Keep the old malformed-card failure boundary for the comparison stand.
-  const projectedOriginal = input && input.dataset.origUrl;
-  const originalUrl = links?.originalUrl || projectedOriginal;
-  if (isValidClipUrl(originalUrl)) {
-    updateClipFileLinks(card, { wideUrl: originalUrl });
-    return originalUrl;
-  }
-
-  // 2. Парная карточка того же момента (twinCards)
-  const twins = typeof twinCards === 'function' ? twinCards(card) : [];
-  for (const twin of twins) {
-    const twinInput = twin.querySelector ? twin.querySelector('.clip__title-input') : null;
-    if (twinInput) {
-      const twinLinks = clipFileLinks(twin);
-      const twinUrl = isValidClipUrl(twinLinks?.wideUrl) ? twinLinks.wideUrl : twinInput.dataset.url;
-      const twinOriginal = isValidClipUrl(twinLinks?.originalUrl)
-        ? twinLinks.originalUrl : twinInput.dataset.origUrl;
-      if (isValidClipUrl(twinUrl)) {
-        if (input) updateClipFileLinks(card, { wideUrl: twinUrl });
-        return twinUrl;
-      }
-      if (isValidClipUrl(twinOriginal)) {
-        if (input) updateClipFileLinks(card, { wideUrl: twinOriginal });
-        return twinOriginal;
-      }
-    }
-  }
-
-  // 3. Сохранённые данные прогона в CLIP_STORE, строго по (run_id, clip_id / candidate_id)
-  const currentRun = runResults.runId || '';
-  const runId = (card.dataset && card.dataset.runId) || (input && input.dataset && input.dataset.runId) || currentRun || '';
-  const candId = (card.dataset && card.dataset.candidate) || (input && input.dataset && input.dataset.candidateId) || null;
-  const clipKey = (card.dataset && card.dataset.clipKey) || (input && input.dataset && input.dataset.clipId) || null;
-
-  const stored = storedClipUrl(CLIP_STORE, runId, candId, clipKey);
-  if (stored !== null) {
-    if (input) updateClipFileLinks(card, { wideUrl: stored });
-    return stored;
-  }
-
-  // 4. The extra file links are a React projection of clipFileLinksStore.
-  if (card.querySelectorAll) {
-    const files169 = card.querySelectorAll('.clip__files a');
-    for (const a of files169) {
-      if (a.textContent && a.textContent.includes('16:9')) {
-        const href = a.getAttribute('href') || a.href;
-        if (isValidClipUrl(href) && !href.includes('_vertical')) {
-          if (input) updateClipFileLinks(card, { wideUrl: href });
-          return href;
-        }
-      }
-    }
-  }
-
-  // Если достоверную исходную ссылку восстановить нельзя, не угадываем её
-  // и возвращаем null: вызывающий код предложит обновить список клипов.
-  return null;
+  return recoverClipUrlPage(card, {
+    links: clipFileLinksStore,
+    update: updateClipFileLinks,
+    read: clipFileLinks,
+    twins: typeof twinCards === 'function' ? twinCards : undefined,
+    store: CLIP_STORE,
+    runId: () => runResults.runId || '',
+    storedClipUrl,
+    validUrl: isValidClipUrl,
+  });
 }
-
 function prepareClipEditorState(c, domKey, tr) {
   // Initialize card state before rendering either the current HTML shell or
   // its React replacement. Twin cards may already have copied shared values.

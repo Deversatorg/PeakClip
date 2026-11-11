@@ -10,6 +10,10 @@ import { RestoreStore } from './features/clip-editor/restoreStore'
 import { syncCardRestore } from './features/clip-editor/versionPageActions'
 import { clipFileLinksStore, type ClipFileLinks } from './features/clip-editor/clipFileLinksStore'
 import { clipTitleStore } from './features/clip-editor/clipTitleStore'
+import {
+  storeClipDataPage, clipTitlePage, setClipTitlePage, clipFileLinksPage,
+  updateClipFileLinksPage, recoverClipUrlPage,
+} from './features/clip-editor/clipLinksPage'
 import legacySource from './legacy.js?raw'
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls'
 import { sliceLegacy } from './test/legacySlice'
@@ -159,6 +163,12 @@ function createSandbox(): Scope {
       isValidClipUrl,
       storedClipUrl,
       storeClipDataOf,
+      storeClipDataPage,
+      clipTitlePage,
+      setClipTitlePage,
+      clipFileLinksPage,
+      updateClipFileLinksPage,
+      recoverClipUrlPage,
     },
   )
   const unused = () => { throw new Error('не нужно применению кадра') }
