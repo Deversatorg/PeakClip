@@ -7,6 +7,7 @@ import { createDecorActions } from './features/clip-editor/decorActions';
 import { createSubtitleCardActions } from './features/clip-editor/subtitleCardActions';
 import { createFootagePickActions } from './features/clip-editor/footagePickActions';
 import { createFootageFileActions } from './features/clip-editor/footageFileActions';
+import { clearCardStores } from './features/clip-editor/cardStores';
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
@@ -416,25 +417,14 @@ function resetResultsView(platform) {
   // Новый прогон — новые клипы: окно предыдущего закрывается до того, как из
   // него вынут карточку, иначе оно осталось бы висеть пустым.
   discardJobCards();
-  subtitleNoteStore.clear();
   if ($('clips-section')) hide('clips-section');
   if ($('plot-section')) hide('plot-section');
   // Скрытый график — всё ещё картинка прошлого прогона (и прошлого аккаунта).
   if ($('plotImg')) $('plotImg').removeAttribute('src');
   clearVerdict();
-  // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
-  // очистки карта росла бы от запуска к запуску.
-  titleStyles.clear(); titleOverlayViewStore.clearAll();
-  clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
-  musicPicks.clear(); musicLaneStore.clear();
-  footageSelectionStore.clearAll();
-  versionStore.clearAll();
-  exportUiStore.clearAll();
-  exportUiStore.setBatchBusy(exportActions.isBatchBurning);
-  colorGrades.clear(); colorPreviewStore.clearAll();
-  framingStore.clear();
-  subtitleStates.clear();
-  bakedDecor.clear();
+  // Ключи карточек держатся за candidate_id прошлого прогона: без очистки
+  // хранилища росли бы от запуска к запуску (features/clip-editor/cardStores).
+  clearPageCardStores();
   // Набор нового прогона пополняется до самого конца: удалять из него можно
   // только потом. Отложенные удаления прошлого прогона доходят сами — у
   // каждого свой прогон в ключе.
@@ -1540,14 +1530,11 @@ function settleRun(data) {
    его ключи и копились бы от раза к разу (runResults.clearJob). */
 function discardRunCards() {
   discardJobCards();
-  titleStyles.clear(); titleOverlayViewStore.clearAll();
-  versionStore.clearAll(); exportUiStore.clearAll();
-  clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
-  exportUiStore.setBatchBusy(exportActions.isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
-  musicPicks.clear(); musicLaneStore.clear();
-  footageSelectionStore.clearAll();
-  framingStore.clear();
-  subtitleStates.clear(); subtitleNoteStore.clear(); bakedDecor.clear();
+  clearPageCardStores();
+}
+
+function clearPageCardStores() {
+  clearCardStores({ baked: bakedDecor, batchBusy: () => exportActions.isBatchBurning });
 }
 
 /* Сообщение рисует React (features/clips/ClipToasts); возвращается ручка с
