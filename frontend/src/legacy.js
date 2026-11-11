@@ -6,15 +6,12 @@ import { createTitleTextActions } from './features/clip-editor/titleTextActions'
 import { createDecorActions } from './features/clip-editor/decorActions';
 import { createSubtitleCardActions } from './features/clip-editor/subtitleCardActions';
 import { createFootagePickActions } from './features/clip-editor/footagePickActions';
+import { createFootageFileActions } from './features/clip-editor/footageFileActions';
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
 import { createColorPageActions } from './features/clip-editor/colorPageActions';
-import {
-  NEUTRAL_GRADE,
-} from './features/clip-editor/colorGradeActions';
 import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
-import { isWorkRefusalCode, workRefusalMessage } from './shared/workRefusal';
 import { switchClipVersion } from './shared/api/versionSwitch';
 import { restoreClipTitle } from './shared/api/restoreTitle';
 import { musicLaneStore } from './features/clip-editor/musicLaneStore';
@@ -87,10 +84,7 @@ import {
 } from './features/clip-editor/subtitleModel';
 import { subtitleSelectionStore } from './features/clip-editor/subtitleSelectionStore';
 import { subtitleNoteStore } from './features/clip-editor/subtitleNoteStore';
-import {
-  activeDecorVersion, bakedDecorParts, DecorBaselineStore,
-  firstUnbakedDecorPart, NO_DECOR, sameDecor,
-} from './features/clip-editor/decorModel';
+import { DecorBaselineStore, NO_DECOR, sameDecor } from './features/clip-editor/decorModel';
 import { StageMedia } from './features/clip-editor/stageMedia';
 import { createStageController } from './features/clip-editor/stageController';
 import { refreshExpiredMedia } from './shared/media/refreshExpiredMedia';
@@ -108,10 +102,8 @@ import { createMusicPageActions } from './features/clip-editor/musicPageActions.
 // Те, что читают перевод или карточку клипа (footageSummary, footageForBurn),
 // остаются здесь обёртками с прежними именами, а чистые ядра импортируются с
 // суффиксом Of; restoreFootageState — обёртка над readFootageState.
-import { footageCleanUrl } from './shared/media/footage';
 import { footageStoreKey, readFootageState } from './shared/storage/footageStore';
 import {
-  footageLayoutKey,
   footageForBurn as footageForBurnOf,
 } from './features/clip-editor/footageLayout';
 // Правила набора клипов — чистые функции: ключи клипов, что можно делать с
@@ -1192,6 +1184,33 @@ const footagePicks = createFootagePickActions({
   preview: card => applyFootagePreview(card),
   prepare: card => { prepareFootage(card); },
 });
+// Подготовка и удаление ролика, вшитое после прожига, чистый мастер —
+// features/clip-editor/footageFileActions (6.5б-2).
+const footageFiles = createFootageFileActions({
+  store: footageSelectionStore,
+  state: key => footageState(key),
+  loadCatalog: fresh => loadFootageCatalog(fresh),
+  save: card => storeFootage(card),
+  commit: card => commitFootage(card),
+  sync: card => syncFootagePick(card),
+  preview: card => applyFootagePreview(card),
+  colorPreview: card => applyColorPreview(card),
+  setStatus: (card, text, kind) => setFootageStatus(card, text, kind),
+  setAddStatus: (card, text, kind) => setFootageAddStatus(card, text, kind),
+  fillGrid: card => fillFootageGrid(card),
+  cards: () => document.querySelectorAll('.clip'),
+  prepareItem: id => prepareFootageItem(id),
+  deleteItem: id => deleteFootageItem(id),
+  fileLinks: card => clipFileLinks(card),
+  validUrl: url => isValidClipUrl(url),
+  activeVersion: key => versionStore.getSnapshot(key)?.activeVersion,
+  language: () => currentTr(),
+  t,
+});
+function prepareFootage(card) { return footageFiles.prepare(card); }
+function deleteFootage(card, id) { return footageFiles.remove(card, id); }
+function settleFootage(card, data) { footageFiles.settle(card, data); }
+function cleanSourceUrl(card, player) { return footageFiles.cleanSourceUrl(card, player); }
 function commitFootage(card) { footagePicks.commit(card); }
 function fillFootageGrid(card) { return footagePicks.fillGrid(card); }
 function footageCatalogShown(card) { return footagePicks.shown(card); }
@@ -1246,31 +1265,6 @@ function storeFootage(card) {
   } catch { /* приватный режим */ }
 }
 
-/* Чистый мастер того, что играет плеер карточки. Локально — сосед файла;
-   в сервисе мастер лежит на диске сервера, а не в хранилище, и его отдаёт
-   GET /api/clips/source (тот же, что «Скачать исходник»; отвечает и на
-   Range, так что плеер перематывает). Версия в адресе — чтобы после смены
-   кадра браузер не показал мастер прежней версии из кэша. */
-function cleanSourceUrl(card, player) {
-  const local = footageCleanUrl(player.getAttribute('src') || '');
-  if (local) return local;
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return '';
-  const links = clipFileLinks(card);
-  const vertical = card.classList.contains('clip--v') && isValidClipUrl(links?.verticalUrl);
-  let clip = vertical ? links.verticalUrl : links?.wideUrl;
-  if (!isValidClipUrl(clip)) return '';
-  try {
-    clip = decodeURI(clip);
-  } catch {
-    // ссылка уже в обычном виде
-  }
-  const history = versionStore.getSnapshot(card.dataset.clipKey);
-  return '/api/clips/source?' + new URLSearchParams({
-    clip, target: vertical ? 'vertical' : 'horizontal', v: history?.activeVersion || '',
-  }).toString();
-}
-
 /* Что уходит в прожиг: выбранный ролик и раскладка. null — кадр как есть.
    Вставка ложится только на вертикальную версию: класс карточки читается,
    лишь когда выбор есть. */
@@ -1311,85 +1305,6 @@ const footageMediaActions = createFootageMediaActions({
 function handleFootageVideoError(card, video) { return footageMediaActions.handleVideoError(card, video); }
 function swapFootageBase(player, clean) { return footageMediaActions.swapBase(player, clean); }
 function applyFootagePreview(card) { return footageMediaActions.applyPreview(card); }
-
-/* Рабочая копия и копия для предпросмотра. Свой ролик готов с загрузки,
-   пресет готовится при первом выборе: у 4K это до минуты, дальше мгновенно. */
-async function prepareFootage(card) {
-  const key = card.dataset.clipKey;
-  const pick = footageState(key).pick;
-  if (!pick) return;
-  if (pick.ready) { applyFootagePreview(card); return; }
-  const tr = currentTr();
-  const id = pick.id;
-  setFootageStatus(card, t(tr, 'js_foot_preparing', 'Готовлю ролик: у 4K это до минуты…'), 'busy');
-  try {
-    const reply = await prepareFootageItem(id);
-    if (reply.kind !== 'ready') throw Object.assign(new Error('prepare failed'), { detail: reply.detail });
-    const current = footageState(key).pick;
-    if (!card.isConnected || !current || current.id !== id) return;   // пока ждали, выбрали другой ролик
-    const duration = Number(reply.duration) || current.duration || 60;
-    footageSelectionStore.updatePick(key, {
-      ready: true, duration, hasAudio: reply.hasAudio,
-      start: Math.min(Number(current.start) || 0, Math.max(0, duration - 1)),
-    });
-    storeFootage(card);
-    const catalog = await loadFootageCatalog().catch(() => null);
-    const item = catalog && (catalog.items || []).find(entry => entry.id === id);
-    if (item) { item.ready = true; item.duration = duration; }
-    setFootageStatus(card, '');
-    syncFootagePick(card);
-  } catch (err) {
-    const current = footageState(key).pick;
-    if (card.isConnected && current && current.id === id) {
-      // Пауза и занятые ролики (P e736932) объясняются; прочее — общим текстом.
-      setFootageStatus(card, isWorkRefusalCode(err?.detail)
-        ? workRefusalMessage(err.detail, (k, f) => t(tr, k, f), '')
-        : t(tr, 'js_foot_prepare_err', 'Не удалось подготовить ролик. Выберите другой или повторите позже.'), 'error');
-    }
-  }
-}
-
-/* Подтверждение удаления живёт в React-плитке; здесь остаётся запрос и
-   синхронизация всех карточек, где был выбран этот ролик. */
-async function deleteFootage(card, id) {
-  const tr = currentTr();
-  const deleted = await deleteFootageItem(id);
-  if (!deleted.ok) {
-    // P 5e1a19d: файл в обработке клипа — так и сказать.
-    setFootageAddStatus(card, workRefusalMessage(isWorkRefusalCode(deleted.detail) ? deleted.detail : null,
-      (k, f) => t(tr, k, f), t(tr, 'js_foot_delete_err', 'Не удалось удалить файл. Повторите позже.')), 'error');
-    return false;
-  }
-  // Ролик мог стоять во вставке — и у этого клипа, и у других открытых.
-  document.querySelectorAll('.clip').forEach(other => {
-    const state = footageState(other.dataset.clipKey);
-    if (state.pick && state.pick.id === id) {
-      footageSelectionStore.setPick(other.dataset.clipKey, null);
-      commitFootage(other);
-      syncFootagePick(other);
-    }
-  });
-  loadFootageCatalog(true);
-  await fillFootageGrid(card);
-  return true;
-}
-
-/* После прожига и возврата: что теперь вшито в файл. Плеер к этому моменту
-   уже показывает новый файл, так что предпросмотр поверх него снимается. */
-function settleFootage(card, data) {
-  const player = card.querySelector('.clip__player');
-  if (player) {
-    delete player.dataset.footBase;
-    applyColorPreview(card);
-  }
-  const key = card.dataset.clipKey;
-  const state = footageState(key);
-  if (data.restored) footageSelectionStore.setBurned(key, null);
-  else if ('footage' in data) footageSelectionStore.setBurned(key,
-    data.footage && state.pick ? footageLayoutKey(state.pick) : null);
-  storeFootage(card);
-  syncFootagePick(card);
-}
 
 /* Вернулись к исходнику (полоса «Версии» → «Исходник»): видео без правок, и
    поверх него тоже ничего. Всё выбранное для этой карточки снимается — трек,
@@ -1459,7 +1374,6 @@ const decorActions = createDecorActions({
   subStyleName: (tr, style) => subStyleName(tr, style),
   subPositionName: (tr, position) => subPositionName(tr, position),
 });
-function decorParts(card) { return decorActions.parts(card); }
 function markBaked(card) { decorActions.markBaked(card); }
 function unbakedDecor(card) { return decorActions.unbaked(card); }
 function firstUnbakedTab(card) { return decorActions.firstUnbakedTab(card); }

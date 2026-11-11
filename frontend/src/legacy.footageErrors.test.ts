@@ -1,30 +1,30 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest'
-import { isWorkRefusalCode, workRefusalMessage } from './shared/workRefusal'
-import { sliceLegacy } from './test/legacySlice'
+import { createFootageFileActions } from './features/clip-editor/footageFileActions'
 
 // Отказы подготовки и удаления своего ролика (P e736932, 5e1a19d): код
-// отказа объясняется, прочее — общим текстом вкладки.
-
-interface Scope {
-  prepareFootage: (card: object) => Promise<void>
-  deleteFootage: (card: object, id: string) => Promise<boolean>
-}
+// отказа объясняется, прочее — общим текстом вкладки. С 6.5б-2 подготовка и
+// удаление — footageFileActions; раньше сценарий вырезал их из legacy.js.
 
 function setup(reply: unknown, removal: unknown) {
   const statuses: [string, string | undefined][] = []
-  const card = { dataset: { clipKey: 'clip-a' }, isConnected: true }
-  const scope = sliceLegacy<Scope>(['prepareFootage', 'deleteFootage'], {
-    footageState: () => ({ pick: { id: 'item-1', ready: false } }),
-    applyFootagePreview: vi.fn(), currentTr: () => ({}),
-    t: (_tr: object, _key: string, fallback: string) => fallback,
-    setFootageStatus: (_card: object, text: string, kind?: string) => statuses.push([text, kind]),
-    setFootageAddStatus: (_card: object, text: string, kind?: string) => statuses.push([text, kind]),
-    prepareFootageItem: async () => reply,
-    deleteFootageItem: async () => removal,
-    isWorkRefusalCode, workRefusalMessage,
+  const card = { dataset: { clipKey: 'clip-a' }, isConnected: true } as unknown as HTMLElement
+  const actions = createFootageFileActions({
+    store: { setPick: vi.fn(), updatePick: vi.fn(), setBurned: vi.fn() } as never,
+    state: () => ({ pick: { id: 'item-1', ready: false }, burned: null, status: null }) as never,
+    loadCatalog: async () => ({}),
+    save: vi.fn(), commit: vi.fn(), sync: vi.fn(), preview: vi.fn(), colorPreview: vi.fn(),
+    setStatus: (_card, text, kind) => statuses.push([text, kind]),
+    setAddStatus: (_card, text, kind) => statuses.push([text, kind]),
+    fillGrid: async () => undefined,
+    cards: () => [],
+    prepareItem: async () => reply as never,
+    deleteItem: async () => removal as never,
+    fileLinks: () => null, validUrl: () => false, activeVersion: () => null,
+    language: () => ({}),
+    t: (_tr, _key, fallback) => fallback,
   })
-  return { scope, card, statuses }
+  return { actions, card, statuses }
 }
 
 it.each([
@@ -33,8 +33,8 @@ it.each([
   ['not_found', 'Не удалось подготовить ролик'],
   [undefined, 'Не удалось подготовить ролик'],
 ])('prepare refusal %s', async (detail, text) => {
-  const { scope, card, statuses } = setup({ kind: 'failed', detail }, null)
-  await scope.prepareFootage(card)
+  const { actions, card, statuses } = setup({ kind: 'failed', detail }, null)
+  await actions.prepare(card)
   expect(statuses.at(-1)?.[0]).toContain(text)
   expect(statuses.at(-1)?.[1]).toBe('error')
 })
@@ -44,7 +44,7 @@ it.each([
   ['Свой текст сервера', 'Не удалось удалить файл'],
   [undefined, 'Не удалось удалить файл'],
 ])('delete refusal %s', async (detail, text) => {
-  const { scope, card, statuses } = setup(null, { ok: false, detail })
-  expect(await scope.deleteFootage(card, 'item-1')).toBe(false)
+  const { actions, card, statuses } = setup(null, { ok: false, detail })
+  expect(await actions.remove(card, 'item-1')).toBe(false)
   expect(statuses.at(-1)).toEqual([expect.stringContaining(text), 'error'])
 })
