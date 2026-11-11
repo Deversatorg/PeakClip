@@ -4,6 +4,7 @@ import { titleStyleStore } from './features/clip-editor/titleStyleStore';
 import { createTitleStyleActions } from './features/clip-editor/titleStyleActions';
 import { createTitleTextActions } from './features/clip-editor/titleTextActions';
 import { createDecorActions } from './features/clip-editor/decorActions';
+import { createSubtitleCardActions } from './features/clip-editor/subtitleCardActions';
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
@@ -216,6 +217,16 @@ export function initLegacy(editorProvider) {
     burn: card => burnSingleCard(card, currentTr()),
     appliedText: () => t(currentTr(), 'js_title_applied',
       'Название обновлено в превью. «Вшить и скачать» запишет его в файл, Ctrl+Enter — только вшить.'),
+  });
+  // Субтитры карточки: подпись окна, выбор пары, блок прожига —
+  // features/clip-editor/subtitleCardActions (6.4д).
+  const subtitleActions = createSubtitleCardActions({
+    states: subtitleStates,
+    notes: subtitleNoteStore,
+    openCard: key => stageCard(key),
+    twins: card => twinCards(card),
+    syncCta: card => syncDownloadCta(card),
+    preview: card => applySubtitlePreview(card),
   });
   const pageListeners = new AbortController();
   const pageSignal = pageListeners.signal;
@@ -1073,39 +1084,10 @@ function syncClipHeaderState(card, entry, fresh = false, changedFile = false) {
   });
 }
 
-function setSubtitleNote(card, text) {
-  const key = card.dataset.clipKey;
-  if (stageCard(key) !== card) return;
-  subtitleNoteStore.set(key, text);
-}
-
-function storeSubtitleState(card, state) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  subtitleStates.save(input.dataset.clipId, state, card.dataset.runId, card.dataset.candidate);
-}
-
-function changeSubtitleSelection(card, change) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  const next = subtitleStates.change(input.dataset.clipId, change,
-    card.dataset.runId, card.dataset.candidate);
-  [card, ...twinCards(card)].forEach(one => {
-    if (one !== card) storeSubtitleState(one, next);
-    one.dataset.touched = '1';
-    syncDownloadCta(one);
-  });
-  applySubtitlePreview(card);
-}
-
-/* Блок subtitles запроса прожига. У клипов без слов — ничего: их субтитры
-   вшиты при нарезке, и сервер идёт прежним путём. */
-function subtitlesForBurn(card) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input || !card.dataset.words) return undefined;
-  const st = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
-  return { enabled: st.enabled, style: st.style, position: st.position };
-}
+function setSubtitleNote(card, text) { subtitleActions.note(card, text); }
+function storeSubtitleState(card, state) { subtitleActions.store(card, state); }
+function changeSubtitleSelection(card, change) { subtitleActions.change(card, change); }
+function subtitlesForBurn(card) { return subtitleActions.forBurn(card); }
 
 /* Одно правило для окна клипа со словами (2026-10-12).
 
