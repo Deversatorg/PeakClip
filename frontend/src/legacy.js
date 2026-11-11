@@ -2,6 +2,7 @@ import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from 
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import { titleStyleStore } from './features/clip-editor/titleStyleStore';
 import { createTitleStyleActions } from './features/clip-editor/titleStyleActions';
+import { createTitleTextActions } from './features/clip-editor/titleTextActions';
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
@@ -200,6 +201,19 @@ export function initLegacy(editorProvider) {
     twins: card => twinCards(card),
     showOverlay: key => titleOverlayViewStore.setHidden(key, false),
     syncCta: card => syncDownloadCta(card),
+  });
+  // Ввод и Enter в поле названия — features/clip-editor/titleTextActions (6.4б).
+  const titleTextActions = createTitleTextActions({
+    twins: card => twinCards(card),
+    title: card => clipTitle(card),
+    setTitle: (card, text) => setClipTitle(card, text),
+    syncCta: card => syncDownloadCta(card),
+    showOverlay: key => titleOverlayViewStore.setHidden(key, false),
+    syncTile: card => syncTileTitle(card),
+    reveal: card => titleStyleActions.reveal(card),
+    burn: card => burnSingleCard(card, currentTr()),
+    appliedText: () => t(currentTr(), 'js_title_applied',
+      'Название обновлено в превью. «Вшить и скачать» запишет его в файл, Ctrl+Enter — только вшить.'),
   });
   const pageListeners = new AbortController();
   const pageSignal = pageListeners.signal;
@@ -885,7 +899,7 @@ function clipCardModel(c, i, tr, domKey, opts = {}, wantVertical = false) {
       onVersionSwitch: id => withCard(domKey, card => switchCardVersion(card, id, currentTr())),
       onFootageVideoError: video => withCard(domKey, card => handleFootageVideoError(card, video)),
     },
-    header: { ...model.header, onTitleInput: handleTitleInput, onTitleKeyDown: handleTitleKeydown },
+    header: { ...model.header, onTitleInput: e => titleTextActions.input(e.target), onTitleKeyDown: e => titleTextActions.keydown(e) },
     extras: { ...model.extras, onCopy: async text => {
       try { await navigator.clipboard.writeText(text); return true; }
       catch { return false; }
@@ -2836,57 +2850,6 @@ function resetColorGrade(card) {
     syncDownloadCta(own);
     applyColorPreview(own);
   }));
-}
-
-function handleTitleInput(e) {
-  const input = e.target.closest('.clip__title-input');
-  if (!input) return;
-  const card = input.closest('.clip');
-  if (!card) return;
-  // С этого момента карточка принадлежит человеку: пересобирать её на
-  // очередном пополнении списка нельзя — вместе с DOM уедет и правка.
-  card.dataset.touched = '1';
-  // Подтверждение выдавалось под конкретный текст. Текст изменился — значит
-  // подтверждать нужно заново.
-  syncDownloadCta(card);
-  // Текст наложения рисует ClipMedia из хранилища названий.
-  const typed = clipTitle(card);
-  titleOverlayViewStore.setHidden(card.dataset.clipKey, false);
-  syncTileTitle(card);
-
-  // Название уходит в файл, а файл у пары один. Оставить во второй карточке
-  // прежний текст значит показать неправду и дать вшить не то.
-  twinCards(card).forEach(twin => {
-    twin.dataset.touched = '1';
-    setClipTitle(twin, typed);
-    syncDownloadCta(twin);
-    titleOverlayViewStore.setHidden(twin.dataset.clipKey, false);
-    syncTileTitle(twin);
-  });
-}
-
-/* Enter в текстовом поле — рефлекс «применить», и раньше он сразу запускал
-   прожиг: перекодирование, которое перезаписывает mp4 на диске без пути назад.
-   Вешать необратимое на рефлекс нельзя. Теперь Enter обновляет превью, а
-   прожиг просит либо кнопку, либо осознанный Ctrl/Cmd+Enter. */
-function handleTitleKeydown(e) {
-  if (e.key !== 'Enter' || !e.target || !e.target.matches('.clip__title-input')) return;
-  e.preventDefault();
-  const card = e.target.closest('.clip');
-  if (!card) return;
-
-  if (e.ctrlKey || e.metaKey) {
-    burnSingleCard(card, currentTr());
-    return;
-  }
-
-  titleStyleActions.reveal(card);
-  const status = card.querySelector('.clip__title-status');
-  if (status && !status.classList.contains('is-warn')) {
-    status.textContent = t(currentTr(), 'js_title_applied',
-                           'Название обновлено в превью. «Вшить и скачать» запишет его в файл, Ctrl+Enter — только вшить.');
-    status.className = 'clip__title-status';
-  }
 }
 
 /* Разложить итог прожига по одной карточке: ссылки, кадр в плеере, поле.
