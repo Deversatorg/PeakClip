@@ -1,6 +1,7 @@
 import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import { titleStyleStore } from './features/clip-editor/titleStyleStore';
+import { createTitleStyleActions } from './features/clip-editor/titleStyleActions';
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
@@ -169,7 +170,7 @@ let titleStyleMeta = null;
 const titleStyles = titleStyleStore;
 /* Клипы, у которых заголовок убран из кадра крестиком на вкладке «Заголовок».
    Отдельно от titleStyles, и это не случайность: оформление общее на прогон
-   (syncAllStyles копирует его во все карточки) и запоминается для следующих
+   (titleStyleActions переносит его на все карточки) и запоминается для следующих
    прогонов (rememberStyle), а «убрать заголовок» — решение про один клип.
    В запрос прожига оно уходит режимом off (см. titleStyleForBurn). */
 /* История версий клипа приходит с прогоном и после прожига, перекадрирования
@@ -185,6 +186,21 @@ const subtitleStates = subtitleSelectionStore;
 
 
 export function initLegacy(editorProvider) {
+  /* Оформление заголовка карточки: снимок, правка, пресет, сброс, вшитое в
+     версию — features/clip-editor/titleStyleActions (6.4а). Здесь — метаданные
+     стилей, память правок и карточки страницы. */
+  const titleStyleActions = createTitleStyleActions({
+    styles: titleStyles,
+    defaults: styleId => defaultsFor(titleStyleMeta, styleId),
+    profile: card => clipTitleProfile(card),
+    recall: () => recallStyle(),
+    remember: values => rememberStyle(values),
+    pick: style => pickStyle(style),
+    cards: () => document.querySelectorAll('.clip'),
+    twins: card => twinCards(card),
+    showOverlay: key => titleOverlayViewStore.setHidden(key, false),
+    syncCta: card => syncDownloadCta(card),
+  });
   const pageListeners = new AbortController();
   const pageSignal = pageListeners.signal;
   const editorSession = editorProvider.session;
@@ -812,7 +828,7 @@ function prepareClipEditorState(c, domKey, tr) {
   // Initialize card state before rendering either the current HTML shell or
   // its React replacement. Twin cards may already have copied shared values.
   const styleId = c.title_profile || c.subtitle_style || 'tiktok_classic';
-  titleStyleState(domKey, styleId, c.title_style);
+  titleStyleActions.ensure(domKey, styleId, c.title_style);
   colorGradeState(domKey, parseColorGrade(c.color_grade));
   const runId = c.run_id || runResults.runId || '';
   // Без каталога выбранный раньше трек не поднимается: иначе он попал бы в
@@ -833,10 +849,10 @@ function withCard(key, act) {
 }
 
 const panelActions = {
-  titleChange: (key, change) => withCard(key, card => changeTitleStyle(card, change)),
+  titleChange: (key, change) => withCard(key, card => titleStyleActions.change(card, change)),
   titleReturn: key => withCard(key, returnTitle),
-  titleReset: key => withCard(key, resetTitleStyle),
-  titlePreset: (key, values) => withCard(key, card => applyPresetValues(card, values)),
+  titleReset: key => withCard(key, card => titleStyleActions.reset(card)),
+  titlePreset: (key, values) => withCard(key, card => titleStyleActions.preset(card, values)),
   colorChange: (key, name, value) => withCard(key, card => changeColorGrade(card, name, value)),
   colorReset: key => withCard(key, resetColorGrade),
   frameRerender: key => withCard(key, card => framingActions.rerender(card, currentTr())),
@@ -940,7 +956,7 @@ function returnTitle(card) {
     syncDownloadCta(one);
   });
   // Вернули заголовок — показываем его сразу, а не только до конца интро.
-  revealTitle(card);
+  titleStyleActions.reveal(card);
 }
 
 /* Оформление для запроса прожига: убранный заголовок уходит режимом off. */
@@ -2120,7 +2136,7 @@ function renderClips(clips, partial, follow = null) {
     if (!entry.link) return;
     const { clip: c, key } = entry;
     if (!titleStyles.has(key)) {
-      titleStyleState(entry.link, c.title_profile || c.subtitle_style || 'tiktok_classic', c.title_style);
+      titleStyleActions.ensure(entry.link, c.title_profile || c.subtitle_style || 'tiktok_classic', c.title_style);
       titleStyles.copy(key, entry.link);
     }
     if (!colorGrades.has(key)) {
@@ -2672,21 +2688,6 @@ function momentListView(list) {
 // Раскрытие деталей больше не нуждается в обработчике: <details> открывается
 // сам, переживает пересборку карточки и печатается раскрытым.
 
-/* Ручки оформления заголовка.
-
-   Числа здесь — те же единицы холста, что уходят в ASS: кегль множителем к
-   кеглю профиля, обводка и тень в единицах холста, длительность в секундах.
-   Границы берутся из ответа сервера, чтобы ползунок не обещал того, что сервер
-   не примет. */
-function titleStyleState(domKey, styleId, initial = null) {
-  if (!titleStyles.has(domKey)) {
-    const base = defaultsFor(titleStyleMeta, styleId);
-    if (!base) return null;
-    titleStyles.ensure(domKey, base, recallStyle(), initial);
-  }
-  return titleStyles.get(domKey);
-}
-
 /* Цветокор живёт отдельно по каждому файлу. В отличие от оформления
    заголовка он не запоминается как глобальный пресет: случайно перенести
    экспозицию одного фрагмента на весь прогон было бы слишком легко. */
@@ -2761,7 +2762,7 @@ function versionActionsOfPage() {
     twins: twinCards,
     title: clipTitle,
     applySwitched: (target, data, title, tr) => {
-      restoreVersionTitleStyle(target, data.title_style);
+      titleStyleActions.restore(target, data.title_style);
       restoreVersionColorGrade(target, data);
       applyFramingResult(target, data, title, tr);
     },
@@ -2782,24 +2783,6 @@ function syncRestore(card, data) {
   if (key) restoreStore.setVisible(key, restorableOf(data));
 }
 
-/* The active version carries the title styling baked into its MP4. Restore
-   those controls before markBaked snapshots the newly selected file. */
-function restoreVersionTitleStyle(card, style) {
-  if (!style || typeof style !== 'object' || Array.isArray(style)) return;
-  const input = card.querySelector('.clip__title-input');
-  const values = input && titleStyles.get(input.dataset.clipId);
-  if (!values) return;
-  const defaults = defaultsFor(titleStyleMeta, clipTitleProfile(card) || 'tiktok_classic') || {};
-  const next = { ...defaults, ...pickStyle(style) };
-  if (next.mode === 'off') {
-    titleStyles.setOff(input.dataset.clipId, true);
-    next.mode = defaults.mode || 'intro';
-  } else {
-    titleStyles.setOff(input.dataset.clipId, false);
-  }
-  titleStyles.merge(input.dataset.clipId, next);
-}
-
 /* The selected MP4 determines the neutral point for the live color preview.
    Restore its grade before applyBurnResult snapshots what is baked. */
 function restoreVersionColorGrade(card, data) {
@@ -2813,73 +2796,6 @@ function restoreVersionColorGrade(card, data) {
 
 function applyFramingResult(card, data, title, tr) {
   framingActions.apply(card, data, title, tr);
-}
-
-/* Кегль превью заголовка ведётся от ширины плеера — её меряет ClipMedia
-   (frameWidth.ts, порция 5.6.4). Здесь — только вернуть заголовок на экран,
-   когда его правят: посреди воспроизведения он мог уйти после интро. */
-function revealTitle(card) {
-  const key = card?.dataset.clipKey;
-  if (!key || !titleStyles.get(key) || !card.querySelector('.clip__title-overlay')) return;
-  titleOverlayViewStore.setHidden(key, false);
-}
-
-function changeTitleStyle(card, change) {
-  const input = card.querySelector('.clip__title-input');
-  const values = input && titleStyles.get(input.dataset.clipId);
-  if (!values) return;
-  const next = titleStyles.change(input.dataset.clipId, change);
-  if (!next) return;
-  card.dataset.touched = '1';
-  revealTitle(card);
-  syncAllStyles(card, next);
-  syncDownloadCta(card);
-  rememberStyle(next);
-}
-
-/* Оформление заголовка одно на весь прогон: правка на одной карточке сразу
-   переносится на все остальные. Подбирать одни и те же кегль, цвет и подложку
-   на каждом клипе заново — ровно та работа, которую человек делать не хочет.
-
-   Каждая карточка хранит собственный снимок: у карточек бывают разные
-   профили, и «Вернуть как в профиле» должно вернуть каждой её умолчания.
-   Пары одного момента получают одинаковые значения. */
-function syncAllStyles(card, values) {
-  const twins = new Set(twinCards(card));
-  document.querySelectorAll('.clip').forEach(other => {
-    if (other === card) return;
-    const field = other.querySelector('.clip__title-input');
-    const key = field && field.dataset.clipId;
-    if (!key) return;
-    if (twins.has(other)) {
-      // Обе карточки одного момента получают одинаковый снимок оформления.
-      titleStyles.set(key, values);
-    } else {
-      const own = titleStyles.get(key);
-      if (!own) return;
-      titleStyles.merge(key, values);
-    }
-    // Пометку «правлено» ставим только паре. Прочие карточки можно спокойно
-    // пересобирать на пополнении списка: значения живут в titleStyles, и
-    // новая разметка возьмёт их оттуда же.
-    if (twins.has(other)) other.dataset.touched = '1';
-    if (twins.has(other)) revealTitle(other);
-    syncDownloadCta(other);
-  });
-}
-
-/* Пресет применяется так же, как ручная правка: к этой карточке и ко всем
-   остальным, и запоминается для следующих прогонов. */
-function applyPresetValues(card, values) {
-  const input = card.querySelector('.clip__title-input');
-  const own = input && titleStyles.get(input.dataset.clipId);
-  if (!own) return;
-  const next = titleStyles.merge(input.dataset.clipId, values);
-  card.dataset.touched = '1';
-  syncDownloadCta(card);
-  revealTitle(card);
-  syncAllStyles(card, next);
-  rememberStyle(next);
 }
 
 function applyColorPreview(card) {
@@ -2920,19 +2836,6 @@ function resetColorGrade(card) {
     syncDownloadCta(own);
     applyColorPreview(own);
   }));
-}
-
-function resetTitleStyle(card) {
-  const input = card.querySelector('.clip__title-input');
-  const values = input && titleStyles.get(input.dataset.clipId);
-  const fresh = input && defaultsFor(titleStyleMeta, clipTitleProfile(card) || 'tiktok_classic');
-  if (!values || !fresh) return;
-  const next = titleStyles.merge(input.dataset.clipId, fresh);
-  card.dataset.touched = '1';
-  revealTitle(card);
-  syncAllStyles(card, next);
-  syncDownloadCta(card);
-  rememberStyle(next);
 }
 
 function handleTitleInput(e) {
@@ -2977,7 +2880,7 @@ function handleTitleKeydown(e) {
     return;
   }
 
-  revealTitle(card);
+  titleStyleActions.reveal(card);
   const status = card.querySelector('.clip__title-status');
   if (status && !status.classList.contains('is-warn')) {
     status.textContent = t(currentTr(), 'js_title_applied',
