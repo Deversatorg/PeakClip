@@ -21,9 +21,10 @@ function gradeStore(log) {
 
 export default {
   id: 10, title: 'состояние цвета и восстановление версии', base: '65417e7',
-  modules: ['colorGrade.js'],
-  // С 6.6г-а3 цвет карточки собирает editorPageCards, legacy.js его не импортирует.
-  directModules: ['features/clip-editor/colorPageActions.ts'],
+  // С 6.6г-а3 цвет карточки собирает editorPageCards, с 6.6г-г1 legacy.js не
+  // импортирует и colorGrade.js: функции модулей сверяются напрямую.
+  modules: [],
+  directModules: ['colorGrade.js', 'features/clip-editor/colorPageActions.ts'],
   oldModules: ['colorGrade.js'],
   functions: ['colorGradeState', 'restoreVersionColorGrade'],
   stubs({ kind, cur, exported }) {

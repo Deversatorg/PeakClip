@@ -5,6 +5,8 @@ import {
   createEditorCardPage, createEditorPageCards, type EditorCardPage, type EditorPageCards, type LatePage,
 } from './editorPageCards'
 import { createEditorPageActions, type EditorPageActions, type LateActionPage } from './editorPageActions'
+import { createPageText, type PageText } from './editorPageText'
+import { createEditorPageView, type EditorPageView } from './editorPageView'
 
 /* Контекст страницы редактора (порция 6.6г-а; план — 86-stage6.md, «План
    6.6г»). То, что сборка страницы создаёт до всего остального и отдаёт
@@ -32,6 +34,10 @@ export interface EditorPageContext {
   readonly cards: EditorPageCards & { readonly cardPage: EditorCardPage }
   /** Долгие операции, окно, результаты, экспорт, оценки, моменты и версии. */
   readonly actions: EditorPageActions
+  /** Словарь страницы (6.6г-г1). */
+  readonly text: PageText
+  /** Вид результатов: плашка, итог, график, сброс экрана (6.6г-г1). */
+  readonly resultsView: EditorPageView
   /** Функции страницы из legacy.js для портов действий; страница кладёт их
       сама до привязки канала результатов (6.6г-а2, уйдёт в 6.6г-б). */
   readonly late: LatePage & LateActionPage
@@ -47,15 +53,23 @@ export function createEditorPageContext(provider: EditorProvider): {
   const late: LatePage & LateActionPage = { api: null, actions: null }
   // Порядок: действия карточки, действия страницы, затем модель карточки —
   // ей нужны оценки, версии и экспорт. При создании никто порты не зовёт.
-  const cardActions = createEditorPageCards(provider, late)
+  // Словари языков — window.translations (i18n), один раз при сборке, как раньше.
+  const translations = typeof window !== 'undefined' ? (window as { translations?: Record<string, Record<string, string>> }).translations : undefined
+  const text = createPageText(translations ?? {})
+  const flags = createRunFlags()
+  const cardActions = createEditorPageCards(provider, late, text)
   const actions = createEditorPageActions(provider, late, cardActions)
-  const cards = { ...cardActions, cardPage: createEditorCardPage(provider, late, cardActions, actions) }
+  const cardPage = createEditorCardPage(provider, late, text, cardActions, actions)
+  const cards = { ...cardActions, cardPage }
+  const resultsView = createEditorPageView({ provider, late, text, flags, cardShells, cards: cardActions, cardPage, actions })
   const page: EditorPageContext = {
     provider,
-    run: { snapshot: provider.runSnapshot, flags: createRunFlags() },
+    run: { snapshot: provider.runSnapshot, flags },
     view: { session: provider.session, cardShells, signal: listeners.signal },
     cards,
     actions,
+    text,
+    resultsView,
     late,
   }
   return {

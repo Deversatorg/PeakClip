@@ -1,27 +1,16 @@
-import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from './subtitleOverlay.js';
-import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
-import { titleStyleStore } from './features/clip-editor/titleStyleStore';
-import { clearCardStores } from './features/clip-editor/cardStores';
-import * as framingStore from './features/clip-editor/framingStore';
-import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
 import { applyClipMediaResult } from './features/clip-editor/clipMediaResult';
 import { applyBurnResultToCard } from './features/clip-editor/burnResultActions';
 import { createHistoryOpen } from './features/clip-editor/historyOpen';
 import { createRenderResults } from './features/clip-editor/renderResults';
-import * as versionStore from './features/clip-editor/versionStore';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { replaceChoicesPage, momentListViewPage } from './features/clips/momentsPage';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
 // График пиков рисует React (PeaksIsland, порция 5.4б); здесь — сверка момента с карточкой.
-import { momentSeconds } from './features/clips/peakChart';
 import { peakChartStore } from './features/clips/peakChartStore';
 import { deckStore } from './features/clips/deckStore';
 import { clock } from './shared/format/clock';
 import { fetchMoments } from './shared/api/moments';
-import { verdictStore } from './features/clips/verdictStore';
-import { verdictFacts } from './features/clips/verdict';
-import { clipsCountStore } from './features/clips/clipsCountStore';
 import {
   deleteRefusalTextPage,
   requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage,
@@ -35,13 +24,13 @@ import {
   announceOpsPage, pendingTilesPage, syncOpsMarksPage, clipOpsRefusalPage,
   requestClipOpsPage, requestClipAddPage, requestClipReplacePage, applyRunUpdatePage,
 } from './features/clips/clipExtensionPage';
-import { ensureFrameState, applyFrameResult } from './features/clip-editor/framePageActions';
-import { seedVersions, setCardVersions, switchVersionOnCard, syncCardRestore } from './features/clip-editor/versionPageActions';
+import { applyFrameResult } from './features/clip-editor/framePageActions';
+import { syncCardRestore } from './features/clip-editor/versionPageActions';
 import { DELETE_DELAY, LOCAL_OP_HOLD, EXT_POLL_MS } from './features/clip-editor/editorPageActions';
 import { restoreStore } from './features/clip-editor/restoreStore';
 import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
-  VERT_KEY, isNativeVertical,
+  isNativeVertical,
 } from './features/clip-editor/clipCardModel';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import { clipTitleStore } from './features/clip-editor/clipTitleStore';
@@ -52,25 +41,20 @@ import {
 } from './features/clip-editor/clipLinksPage';
 import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
 import { loadTitleStyleMeta } from './titleStyle.js';
-import { colorDefaults } from './colorGrade.js';
 // Шкала беты — своя, с лабораторной (clipGrades.js выше) не путать: у беты 0 — сломанный клип.
 import {
   devHeaders, quotaRefusal,
 } from './quotaForm.js';
-import { loadAccount, refreshAccount } from './useAccount.js';
-import { handleRenderSessionExpiry } from './renderSessionExpiry.js';
+import { loadAccount } from './useAccount.js';
 import { errorText } from './components/auth/messages.js';
 // Состояние задания (сверка версии, дорезка, открытие из истории): адрес,
 // заголовки и разбор ответа — в shared/api/jobs; страница решает, что показать.
 import { fetchJob } from './shared/api/jobs';
 import { runStore } from './features/run/runStore';
 import {
-  SUB_STYLE_LABEL_KEYS as SUB_KEY,
-  normalizeSubState, burnedSubtitles,
+  burnedSubtitles,
 } from './features/clip-editor/subtitleModel';
 import { subtitleSelectionStore } from './features/clip-editor/subtitleSelectionStore';
-import { NO_DECOR, sameDecor } from './features/clip-editor/decorModel';
-import { musicPicks } from './features/clip-editor/musicPickStore';
 import { ownerTag } from './shared/storage/runMark';
 // Входы ленты из карточки — musicLanePage; расчёты — shared/media/musicLane.
 // Вставка под клипом — чистые функции геометрии, часов и ключей; рисование и
@@ -104,7 +88,6 @@ import {
 // Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
 // window.isNonEmptyString и window.isValidClipUrl.
 import { isNonEmptyString, isValidClipUrl, mediaUrl } from './shared/api/clipUrls';
-import { waitForRender as pollRender } from './shared/api/renderPolling';
 // Хранилище клипов страницы и его чистые функции. storeClipData и recoverClipUrl
 // здесь остаются обёртками: первая берёт прогон, вторая разбирает карточку.
 import {
@@ -116,8 +99,6 @@ import {
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
    по-разному. */
-let titleStyleMeta = null;
-const titleStyles = titleStyleStore;
 /* Клипы, у которых заголовок убран из кадра крестиком на вкладке «Заголовок».
    Отдельно от titleStyles, и это не случайность: оформление общее на прогон
    (titleStyleActions переносит его на все карточки) и запоминается для следующих
@@ -127,7 +108,6 @@ const titleStyles = titleStyleStore;
    и переключения. Пара карточек одного момента подписана на один ключ. */
 // React subscribes per card. Paired cards receive the same grade through
 // syncTwinColor, without relying on a shared mutable object.
-const colorGrades = colorGradeStore;
 /* Вкладка «Субтитры» (план 2026-10-07): { enabled, style, position } клипа.
    Клип после нарезки чистый; субтитры видны предпросмотром поверх него
    (subtitleOverlay.js — libass в браузере) и ложатся в файл прожигом. Пара
@@ -140,11 +120,16 @@ const subtitleStates = subtitleSelectionStore;
    его после dispose ниже. */
 export function initLegacy(editorProvider, page) {
   // Действия карточки собирает вход страницы (editorPageCards, 6.6г-а2).
-  const titleStyleActions = page.cards.titleStyle;
   const colorActions = page.cards.color;
   const subtitleActions = page.cards.subtitles;
   // Вкладки, крестик и панели карточки — тоже вход страницы (6.6г-а4).
   const { tabOpened } = page.cards;
+  // Словарь, вид результатов и помощники карточки — вход страницы (6.6г-г1).
+  const { tk, currentTr } = page.text;
+  const { showBanner, askToSignIn, sessionExpired, renderVerdict, discardRunCards,
+    resetResultsView, momentCard, renderPlot } = page.resultsView;
+  const { stageCard, stageLabel, syncTileTitle, markTileBurned, unmarkTileBurned,
+    setClipVersions, waitForRender, subtitlePreview, applySubtitlePreview, clearClipPicks } = page.cards;
   // Слушатель смены аккаунта остаётся с проводкой удаления клипов.
   const pageSignal = page.view.signal;
   const editorSession = page.view.session;
@@ -153,11 +138,9 @@ export function initLegacy(editorProvider, page) {
   const runSnapshot = page.run.snapshot;
   // Результаты и действия страницы собраны до legacy.js (6.6г-а3); функции
   // страницы они читают лениво через page.late.actions.
-  const { runResults, exportActions, stage, editorOperations,
-    clipRatings, momentsPanel, versionActions } = page.actions;
+  const { runResults, exportActions, stage, editorOperations, momentsPanel } = page.actions;
   const { clipDeletes, clipExtension, titleBurn, framingActions } = editorOperations;
   const clipCardShellHost = page.view.cardShells;
-  const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
   // Провайдер страницы подключает результаты и окно клипа на главной и в
   // истории профиля; форма запуска уже принадлежит React.
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
@@ -166,7 +149,6 @@ export function initLegacy(editorProvider, page) {
   // не загрузилось — панель заголовка объясняет это сама.
   titleStyleMetaStore.begin();
   const titleMetaReady = loadTitleStyleMeta().then(meta => {
-    titleStyleMeta = meta;
     titleStyleMetaStore.set(meta);
     if (meta && runSnapshot.clips.length && $('clipsList')?.querySelector('.clip')) {
       // Cards can arrive while metadata is still loading. Populate editor
@@ -208,19 +190,13 @@ const runFlags = page.run.flags;
 
 
 function $(id) { return document.getElementById(id); }
-function show(id) { $(id).classList.remove('hidden'); }
-function hide(id) { $(id).classList.add('hidden'); }
+
+// Срезы 2, 3 и 16 берут эту функцию настоящей из текста legacy.js; та же —
+// page.text.t (editorPageText). Уйдёт со стендом в 6.6г-г2.
+function t(tr, key, fallback) { return tr[key] !== undefined ? tr[key] : fallback; }
 
 const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-function showBanner(text) {
-  const b = $('banner');
-  // Плашка есть только на главной. В истории окно правки открывается само по
-  // себе, и отказ открыть прогон иначе пропал бы молча.
-  if (!b) { window.alert(text); return; }
-  b.classList.remove('hidden');
-  b.textContent = text;
-}
 
 
 // Удалять клипы есть где только у сервиса: локальный инструмент держит
@@ -229,58 +205,19 @@ function showBanner(text) {
 // удаления, дорезки и замены (этап 5, порция 5.1). В истории колоды нет, и
 // manageAllowed там всё равно ложно.
 
-function askToSignIn() {
-  window.dispatchEvent(new CustomEvent('peakclip:need-account'));
-}
 
 /* 401 в редакторе: окно входа и перечитанный аккаунт (P 83c7006), чтобы шапка
    и стор прогона узнали, что сессии больше нет. */
-function sessionExpired() {
-  handleRenderSessionExpiry({ status: 401 }, { askToSignIn, refreshAccount });
-}
 
 
 /* Ключ карточки ведётся от момента и может повториться в другом задании.
    Перед очисткой состояния задания снимаем карточки, включая тронутые:
    reconcileClips сохраняет их локальные правки внутри одного задания. */
-function discardJobCards() {
-  closeStage();
-  editorSession.replaceClips([]);
-  clipCardShellHost.disposeAll($('clipsList'));
-  clearVoteControllers();
-  const clipsList = $('clipsList');
-  if (clipsList) clipsList.innerHTML = '';
-  deckStore.clear();
-}
 
 /* Экран прогона в исходное состояние: новый запуск и возвращение к идущему
    прогону начинают с одного и того же чистого листа. Параметры — то, что
    страница ждёт от результата (вшитые субтитры, формат), помнит
    runResults.reset; здесь — окно, карточки и график (подписан площадкой). */
-function resetResultsView(platform) {
-  // График пиков рисует React (порция 5.4б): новый прогон — пустой график.
-  peakChartStore.reset(platform || '');
-  // Новый прогон — новые клипы: окно предыдущего закрывается до того, как из
-  // него вынут карточку, иначе оно осталось бы висеть пустым.
-  discardJobCards();
-  if ($('clips-section')) hide('clips-section');
-  if ($('plot-section')) hide('plot-section');
-  // Скрытый график — всё ещё картинка прошлого прогона (и прошлого аккаунта).
-  if ($('plotImg')) $('plotImg').removeAttribute('src');
-  clearVerdict();
-  // Ключи карточек держатся за candidate_id прошлого прогона: без очистки
-  // хранилища росли бы от запуска к запуску (features/clip-editor/cardStores).
-  clearPageCardStores();
-  // Набор нового прогона пополняется до самого конца: удалять из него можно
-  // только потом. Отложенные удаления прошлого прогона доходят сами — у
-  // каждого свой прогон в ключе.
-  runFlags.reset();
-  clipExtension.reset();
-  clipRatings.reset();
-  restoreStore.clear();
-  closeMoments();
-  syncManage();
-}
 
 
 /* Состояние графика пиков — в features/clips/peakChartStore.ts (порция 5.4б). */
@@ -290,17 +227,6 @@ function resetResultsView(platform) {
    округляются, и требовать совпадения до символа значило бы не найти карточку
    почти никогда. Не нашлось в пределах трёх секунд — клипа этого момента нет
    (ещё режется или не попал в отбор). */
-function momentCard(moment) {
-  if (!moment) return null;
-  const target = Math.round(momentSeconds(moment));
-  let card = null;
-  let best = Infinity;
-  document.querySelectorAll('#clipsList .clip[data-event-sec]').forEach(node => {
-    const diff = Math.abs(Number(node.dataset.eventSec) - target);
-    if (diff < best) { best = diff; card = node; }
-  });
-  return card && best <= 3 ? card : null;
-}
 
 
 
@@ -310,54 +236,22 @@ function momentCard(moment) {
    который у человека есть: что из этого его формат. Теперь плеер ровно
    один, тот, который заказали; второй файл остаётся ссылкой в подвале. */
 
-function t(tr, key, fallback) { return tr[key] !== undefined ? tr[key] : fallback; }
 
 // Тот же перевод функцией (key, fallback) — так его берут модули окна клипа.
-function sayIn(tr) { return (key, fallback) => t(tr, key, fallback); }
 
 /* Один и тот же словарь собирался в четырёх местах одинаковыми тремя
    строками. Цепочка запасных вариантов ru -> en -> выбранный. */
 /* Строка из словаря по ключу. Раньше здесь было обращение прямо к словарю
    выбранного языка, без цепочки ru -> en -> выбранный: ключа, которого нет в
    этом языке, на экране было написано буквально «undefined». */
-function tk(key, fallback) {
-  const value = currentTr()[key];
-  return value !== undefined ? value : (fallback !== undefined ? fallback : key);
-}
 
-function currentTr() {
-  const lang = localStorage.getItem('ui_lang') || 'ru';
-  return Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
-}
 
 
 /* Число готовых клипов в шапке раздела — features/clips/clipsCountStore и
    ClipsCount (6.6в). */
-function setClipsCount(n) { clipsCountStore.set(n); }
 
-function clearVerdict() {
-  if ($('clipsVerdict')) verdictStore.set([]);
-  setClipsCount(null);
-}
 
-// Имена моделей умного отбора для итога прогона (поле model_track клипа).
-const MODEL_TRACK_NAMES = { active: 'действующая', staged_v3: 'graded v3' };
 
-function renderVerdict(clips, tr, wantVertical) {
-  // Итог и число — у формы главной (ClipsVerdict, ClipsCount; 6.6в). В
-  // истории формы нет, и итог там не подводится.
-  if (!$('clipsVerdict')) return;
-  setClipsCount(clips.length);
-  // Клипов не осталось (удалили все): про формат и субтитры сказать нечего,
-  // а «9:16 не вышло» над пустой колодой было бы неправдой. Ноль — в числе.
-  verdictStore.set(verdictFacts(clips, !!wantVertical, {
-    say: (key, fallback) => t(tr, key, fallback),
-    isNativeVertical,
-    cropKey: mode => VERT_KEY[mode] || '',
-    styleKey: style => SUB_KEY[style] || '',
-    trackName: track => MODEL_TRACK_NAMES[track] || track,
-  }));
-}
 
 
 /* Момент, вошедший в оба топа, — это один файл на диске, показанный дважды.
@@ -429,8 +323,7 @@ function withCard(key, act) {
    aria-expanded; стрелки только переводят фокус между ними. */
 // Музыка карточки собрана до legacy.js (editorPageCards, 6.6г-а3).
 const musicPage = page.cards.music;
-const { musicPlay,
-  saveMusicPick, fillMusicList, syncMusicPick, stopMusic } = musicPage;
+const { stopMusic } = musicPage;
 // titleBurnPorts создаётся раньше musicPage; имя должно подняться как function.
 function musicForBurn(card) { return musicPage.musicForBurn(card); }
 /* Сводки на кнопках вкладок считает ConnectedClipTabs из хранилищ карточки
@@ -445,11 +338,7 @@ function titleStyleForBurn(domKey) {
 
 /* Разметку карточки и её панели рисует ClipCardShell. Legacy.js ещё связывает
    состояние прогона с действиями внутри карточки; этот мост уйдёт в 5.7. */
-function clearVoteControllers() {
-  cardPageActions.clearVoteControllers();
-}
 
-function setSubtitleNote(card, text) { subtitleActions.note(card, text); }
 function subtitlesForBurn(card) { return subtitleActions.forBurn(card); }
 
 /* Одно правило для окна клипа со словами (2026-10-12).
@@ -463,23 +352,7 @@ function subtitlesForBurn(card) { return subtitleActions.forBurn(card); }
 
    Если в файл ничего не вшито (исходник после нарезки), он сам и есть
    чистая основа — плеер не перезагружается. */
-const subtitlePreview = new SubtitlePreviewController({
-  overlay: { show: showSubtitles, hide: hideSubtitles, isOn: subtitlesOn, fallback: showSubtitleFallback },
-  isCurrent: card => card.dataset.clipKey === stageKey() && stageCard(stageKey()) === card,
-  selection: key => subtitleStates.get(key) || normalizeSubState({}),
-  hasBaseline: key => bakedDecor.has(key),
-  isCleanFile: key => bakedDecor.has(key) && sameDecor(bakedDecor.get(key), NO_DECOR),
-  hasUnbaked: card => !!unbakedDecor(card),
-  clipUrl: card => clipFileLinks(card)?.wideUrl || '',
-  swapBase: swapFootageBase,
-  applyColor: applyColorPreview,
-  setNote: setSubtitleNote,
-  translate: (key, fallback) => t(currentTr(), key, fallback),
-});
 
-function applySubtitlePreview(card) {
-  return subtitlePreview.update(card);
-}
 
 
 /* ---------------- Музыка: подсказка трендового трека ----------------
@@ -522,11 +395,8 @@ function applySubtitlePreview(card) {
    features/clip-editor/footagePickActions (6.5б); подготовка и удаление ролика,
    вшитое после прожига, чистый мастер — footageFileActions (6.5б-2). Оба
    собирает вход страницы (editorPageCards, 6.6г-а3). */
-const footagePicks = page.cards.footagePicks;
 const footageFiles = page.cards.footageFiles;
 function settleFootage(card, data) { footageFiles.settle(card, data); }
-function commitFootage(card) { footagePicks.commit(card); }
-function syncFootagePick(card) { footagePicks.sync(card); }
 
 function footageState(domKey) {
   return footageSelectionStore.ensure(domKey);
@@ -584,8 +454,6 @@ function footageForBurn(card) {
    одна полоса на весь кадр: пуск, время, перемотка, звук. */
 /* The canvas, controls and adapter live in ClipMedia. These page callbacks
    supply the active job's clean source and subtitle preview. */
-const footageMediaActions = page.cards.footageMedia;
-function swapFootageBase(player, clean) { return footageMediaActions.swapBase(player, clean); }
 
 /* Вернулись к исходнику (полоса «Версии» → «Исходник»): видео без правок, и
    поверх него тоже ничего. Всё выбранное для этой карточки снимается — трек,
@@ -593,28 +461,6 @@ function swapFootageBase(player, clean) { return footageMediaActions.swapBase(pl
    бы исходник с прежними слоями, будто они ещё на месте. Те же действия, что
    у «убрать трек», «Убрать вставку», «Сбросить» и крестика заголовка; их
    можно вернуть так же, как выбирали. Зовётся для каждой карточки пары. */
-function clearClipPicks(card) {
-  const input = card.querySelector('.clip__title-input');
-  if (!input) return;
-  if (musicPlay.card === card) stopMusic();
-  if (musicPicks.has(card.dataset.clipKey)) {
-    saveMusicPick(card, null);
-    syncMusicPick(card);
-  }
-  const foot = footageState(card.dataset.clipKey);
-  if (foot.pick || foot.burned) {
-    footageSelectionStore.setState(card.dataset.clipKey, { pick: null, burned: null });
-    commitFootage(card);
-    syncFootagePick(card);
-  }
-  const grade = colorGrades.get(card.dataset.clipKey);
-  const neutral = colorDefaults(titleStyleMeta);
-  if (grade && neutral) {
-    colorGrades.set(card.dataset.clipKey, neutral);
-    applyColorPreview(card);
-  }
-  titleStyles.setOff(input.dataset.clipId, true);
-}
 
 /* --- Скачать то, что видно в окне (план субтитров, этап 6) -----------------
    Клип после нарезки чистый: заголовок, субтитры, цвет, музыка и вставка
@@ -623,7 +469,6 @@ function clearClipPicks(card) {
    помнит, какое оформление вшито в файл (строкой — по ней и сравнивает), и
    при расхождении «Скачать» сначала спрашивает: вшить и скачать, вернуться к
    правке или скачать как есть. */
-const bakedDecor = page.cards.bakedDecor;
 
 /* Оформление против файла, «Скачать» и подпись под ним, занятость кнопки,
    меню — features/clip-editor/decorActions (6.4г). Здесь — откуда страница
@@ -634,7 +479,6 @@ function unbakedDecor(card) { return decorActions.unbaked(card); }
 function firstUnbakedTab(card) { return decorActions.firstUnbakedTab(card); }
 function openDecorTab(card, tab) { decorActions.openTab(card, tab); }
 function syncExportDetails(card) { decorActions.syncDetails(card); }
-function syncDownloadCta(card) { decorActions.syncCta(card); }
 function setDownloadBusy(card, busy) { decorActions.setBusy(card, busy); }
 function unbakedCards() { return decorActions.unbakedCards(); }
 function closeDownloadMenu(card) { decorActions.closeMenu(card); }
@@ -658,20 +502,9 @@ function renderClips(clips, partial, follow = null) {
    Здесь — поиск карточки по ключу и имя окна для читалки; остальное — обёртки
    с прежними именами для тех, кто их зовёт. */
 
-function stageCard(key) {
-  if (!key) return null;
-  const safe = (window.CSS && CSS.escape) ? CSS.escape(key) : key;
-  return document.querySelector(`#clipsList .clip[data-clip-key="${safe}"]`);
-}
 
 /* Имя окна читалке: номер в шапке говорит «второй из десяти», а место в топе и
    название клипа — что именно открыли. */
-function stageLabel(card) {
-  const tr = currentTr();
-  const src = card.dataset.srcName ? card.dataset.srcName + ', ' : '';
-  const name = clipTitle(card).trim();
-  return `${src}${t(tr, 'js_rank', 'Место')} ${card.dataset.rank || ''}${name ? '. ' + name : ''}`;
-}
 
 function syncStage() { stage.sync(); }
 function openStage(key) { stage.open(key); }
@@ -680,20 +513,8 @@ function releaseStage() { stage.release(); }
 function stepStage(delta) { stage.step(delta); }
 
 /* Название правят в карточке, а ищут клип по плитке: разойтись им нельзя. */
-function syncTileTitle(card) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  // Правленое имя живёт в хранилище колоды и переживает новую модель плитки.
-  deckStore.setTitle(card.dataset.clipKey, clipTitle(card).trim());
-}
 
-function markTileBurned(card, tr) {
-  if (card) deckStore.setBurned(card.dataset.clipKey, t(tr, 'js_tile_burned', 'заголовок вшит'));
-}
 
-function unmarkTileBurned(card) {
-  if (card) deckStore.unsetBurned(card.dataset.clipKey);
-}
 
 /* ---------------- Набор клипов: удаление ----------------
    План управления клипами, этап 2. Ожидание, запрос и ответ на него —
@@ -769,14 +590,7 @@ function settleRun(data) {
 
 /* Пришёл другой прогон: карточки и состояние ручек прошлого держались бы за
    его ключи и копились бы от раза к разу (runResults.clearJob). */
-function discardRunCards() {
-  discardJobCards();
-  clearPageCardStores();
-}
 
-function clearPageCardStores() {
-  clearCardStores({ baked: bakedDecor, batchBusy: () => exportActions.isBatchBurning });
-}
 
 /* Сообщение рисует React (features/clips/ClipToasts); возвращается ручка с
    remove(): её держит отложенное удаление, чтобы снять «Отменить». Сообщение
@@ -1053,9 +867,6 @@ function colorGradeState(domKey, initial = null) {
    Кадрирование 9:16 (Framing): режимы, ручная рамка, перерендер и версии
    ========================================================================== */
 
-function framingState(domKey, c = null) {
-  return ensureFrameState(framingStore, domKey, c);
-}
 
 /* Перерендер кадра и как новая версия кадра ложится на карточку —
    features/clip-editor/framingActions (порция 5.6.4). Здесь то, что про
@@ -1066,20 +877,11 @@ function framingState(domKey, c = null) {
    заголовок (если его не убрали крестиком), перекадрирование — кадр. */
 /* React draws the version strip inside ClipMedia; this seed runs before its
    first render, so the initial server history is visible immediately. */
-function versionStrip(domKey, c) {
-  seedVersions(versionStore, domKey, c);
-}
 
-function setClipVersions(card, versions, active) {
-  setCardVersions(versionStore, card, versions, active);
-}
 
 /* Переключение версии, «Вернуть исходное видео» и сверка потерянного ответа —
    features/clip-editor/versionActions (порция 5.6.3). Здесь то, что про
    страницу: как новая версия ложится на карточку и откуда брать прогон. */
-function switchCardVersion(card, verId, tr) {
-  return switchVersionOnCard(versionActions, card, verId, tr);
-}
 
 /* «Вернуть исходное видео» видна, когда у клипа есть исходник v1 и активна
    другая версия (restoreStore, RestoreButton). */
@@ -1133,10 +935,6 @@ function applyBurnResult(card, data, newTitle, tr) {
   });
 }
 
-async function waitForRender(renderId, onStatus) {
-  return pollRender(renderId, { stuckMessage: t(currentTr(), 'js_render_stuck',
-    'перерисовка не началась: очередь не движется. Попробуйте позже.'), onStatus });
-}
 
 /* Вшить название в видео одной карточки — features/clip-editor/titleBurn
    (порция 5.6.2). Здесь то, что про страницу: что уходит в запрос из панелей,
@@ -1184,11 +982,6 @@ peakChartStore.setPort({
   },
 });
 
-function renderPlot(url) {
-  if (!url) return;
-  show('plot-section');
-  $('plotImg').src = encodeURI(url);
-}
   /* Человек вышел или вошёл другой. На общем компьютере экран прогона
      прежнего человека — его клипы с подписанными ссылками — оставался на
      главной, а опрос продолжал стучаться за ним. Теперь экран сбрасывается,
@@ -1239,12 +1032,9 @@ function renderPlot(url) {
 
   // Функции страницы для портов действий карточки (editorPageCards).
   page.late.api = {
-    twinCards, syncDownloadCta, clipTitleProfile, clipTitle, setClipTitle, syncTileTitle,
-    burnSingleCard, stageCard, applySubtitlePreview, currentTr, t,
-    withCard, clipFileLinks, storeFootage, footageForBurn,
-    restoreFootageState, framingState, versionStrip, sayIn, switchCardVersion,
-    titleStyleMeta: () => titleStyleMeta,
-    reducedMotion: () => REDUCED,
+    twinCards, clipTitleProfile, clipTitle, setClipTitle, burnSingleCard,
+    withCard, clipFileLinks, storeFootage, footageForBurn, restoreFootageState,
+    reducedMotion: () => REDUCED, syncManage, closeMoments,
   };
   // Порты долгих операций, окна, результатов, моментов и версий читают эти
   // функции только после сборки страницы; вход проверяет оба ленивых слота.

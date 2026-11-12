@@ -21,6 +21,7 @@ import { musicLaneStore } from './musicLaneStore'
 import { restoreStore } from './restoreStore'
 import { titleOverlayViewStore } from './titleOverlayViewStore'
 import { titleStyleStore } from './titleStyleStore'
+import { titleStyleMetaStore } from './titleStyleMetaStore'
 import * as versionStore from './versionStore'
 import type { EditorPageContext } from './editorPageContext'
 import type { RunClip } from '../run/editorRunSnapshot'
@@ -189,7 +190,7 @@ function renderClips(clips: RunClip[], partial: boolean, follow: string | null =
   versionStore.retain(liveKeys);
   // A replaced, untouched card is a fresh server snapshot. A retained card
   // keeps its local edit; the ML copy follows the chat card for the same file.
-  const colorBase = colorDefaults(page.late.api?.titleStyleMeta());
+  const colorBase = colorDefaults(titleStyleMetaStore.getSnapshot());
   if (colorBase) fresh.forEach(card => {
     const key = card.dataset.clipKey as string;
     const entry = cardEntries.get(key);

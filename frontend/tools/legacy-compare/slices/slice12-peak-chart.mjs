@@ -38,7 +38,9 @@ const curve = r => r.pick([null, undefined, [], [0.5],
 
 export default {
   id: 12, title: 'вычисления графика пиков (features/clips/peakChart)', base: '26ba72a',
-  modules: ['features/clips/peakChart.ts', 'shared/format/clock.ts'],
+  // С 6.6г-г1 момент по графику ищет editorPageView, а не legacy.js.
+  modules: ['shared/format/clock.ts'],
+  directModules: ['features/clips/peakChart.ts'],
   functions: ['toSeconds', 'momentSeconds', 'momentLevels', 'chartY', 'chartPaths', 'chartMedian', 'chartGrid',
     'momentWindow', 'clipWindows', 'clock'],
   oldConsts: ['CHART_TOP', 'CHART_BASE', 'CLIP_MIN'],

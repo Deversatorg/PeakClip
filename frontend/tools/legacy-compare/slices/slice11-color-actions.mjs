@@ -73,11 +73,12 @@ function state(env, target) {
 
 export default {
   id: 11, title: 'правка цвета, пара карточек и сводка вкладки', base: 'a934aa0',
-  modules: ['colorGrade.js'],
+  // С 6.6г-г1 legacy.js не импортирует colorGrade.js.
+  modules: [],
   // С 6.5б-2 legacy.js не импортирует colorGradeActions: NEUTRAL_GRADE и
   // ядра правки цвета берутся из него напрямую.
   // С 6.6г-а3 цвет карточки собирает editorPageCards, legacy.js его не импортирует.
-  directModules: ['features/clip-editor/colorGradeActions.ts', 'features/clip-editor/colorPageActions.ts'],
+  directModules: ['colorGrade.js', 'features/clip-editor/colorGradeActions.ts', 'features/clip-editor/colorPageActions.ts'],
   oldModules: ['colorGrade.js'],
   functions: ['changeColorGrade', 'resetColorGrade', 'syncTwinColor'],
   oldConsts: ['NEUTRAL_GRADE'],
