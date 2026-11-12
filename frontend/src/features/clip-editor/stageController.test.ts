@@ -79,6 +79,13 @@ it('closing goes through the dialog; release clears media, menus and flashes the
   expect(visible()).toEqual([])
 })
 
+it('leaving the page releases its video without changing the next page deck', () => {
+  stage.open('a')
+  log = []
+  stage.dispose()
+  expect(log).toEqual([['media.close']])
+})
+
 it('steps around the order and stays put with one card or none open', () => {
   stage.step(1)
   expect(session.getSnapshot().selectedKey, 'nothing open').toBeNull()
