@@ -4,6 +4,7 @@ import { applyBurnResultToCard } from './features/clip-editor/burnResultActions'
 import { createEditorPageHistory } from './features/clip-editor/editorPageHistory';
 import { bindEditorPageCommands } from './features/clip-editor/editorPageCommands';
 import { createRenderResults } from './features/clip-editor/renderResults';
+import { createEditorPageManage } from './features/clip-editor/editorPageManage';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { replaceChoicesPage, momentListViewPage } from './features/clips/momentsPage';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
@@ -19,10 +20,10 @@ import {
 import { showClipToastPage } from './features/clips/clipToastPage.jsx';
 import {
   runRulesPage, clipHiddenPage, manageAllowedPage, extendAllowedPage,
-  replaceAllowedPage, syncManagePage, settleRunPage,
+  replaceAllowedPage,
 } from './features/clips/clipManagePage';
 import {
-  announceOpsPage, pendingTilesPage, syncOpsMarksPage, clipOpsRefusalPage,
+  announceOpsPage, pendingTilesPage, clipOpsRefusalPage,
   requestClipOpsPage, requestClipAddPage, requestClipReplacePage, applyRunUpdatePage,
 } from './features/clips/clipExtensionPage';
 import { applyFrameResult } from './features/clip-editor/framePageActions';
@@ -162,6 +163,8 @@ let LOG_AT = 0;
    вещи, как только появляются заголовки групп. */
 // Порядок карточек и открытая на сцене — у editorSession (6.2): одна правда для
 // React и страницы.
+// Срезы 14/15 читают старую обёртку до удаления legacy.js.
+// eslint-disable-next-line no-unused-vars
 function stageKeys() { return editorSession.getSnapshot().clipKeys; }
 function stageKey() { return editorSession.getSnapshot().selectedKey; }
 /* Открытая вкладка инспектора одна на всё окно: настроили цвет у одного клипа
@@ -489,7 +492,13 @@ const cardPageActions = page.cards.cardPage;
    они внутри <dialog> и на экране не появляются — кадр им грузит openStage. */
 
 
-const renderResults = createRenderResults(page, { renderVerdict, pendingTiles, syncManage });
+const managePage = createEditorPageManage(page, {
+  serviceMode: () => SERVICE_MODE,
+  element: $, currentTr, t, tk, stageCard, renderClips, openStage,
+});
+const renderResults = createRenderResults(page, {
+  renderVerdict, pendingTiles: managePage.pendingTiles, syncManage: managePage.syncManage,
+});
 function renderClips(clips, partial, follow = null) {
   return renderResults(clips, partial, follow);
 }
@@ -556,33 +565,6 @@ function manageAllowed() {
   return manageAllowedPage(runRules());
 }
 
-function syncManage() {
-  syncManagePage({
-    manageAllowed,
-    replaceAllowed,
-    extendAllowed,
-    sequential: () => runFlags.sequential,
-    setManage: (on, replace) => deckStore.setManage(on, replace),
-    setStageVisibility: (remove, replace) => editorProvider.stageManage.setVisibility(remove, replace),
-    element: $,
-    translate: tk,
-    closeMoments,
-    syncOpsMarks,
-  });
-}
-
-/* Прогон закончился любым исходом: набор больше не пополняется. */
-function settleRun(data) {
-  settleRunPage(data, {
-    settle: value => runFlags.settle(value),
-    adopt: adoptExtension,
-    syncManage,
-    manageAllowed,
-    extensionBusy,
-    watchExtension,
-  });
-}
-
 /* Пришёл другой прогон: карточки и состояние ручек прошлого держались бы за
    его ключи и копились бы от раза к разу (runResults.clearJob). */
 
@@ -605,6 +587,8 @@ function deleteRefusalText(code) {
 }
 
 
+// Срезы 14 и legacy.clips читают прежнюю обёртку до удаления legacy.js.
+// eslint-disable-next-line no-unused-vars
 function requestClipDelete(serverKey, fromTile) {
   requestClipDeletePage(serverKey, fromTile, {
     allowed: manageAllowed,
@@ -617,6 +601,8 @@ function requestClipDelete(serverKey, fromTile) {
 }
 
 /* Сменился человек — его отложенные удаления сняты, клипы вернулись. */
+// Срез 14 читает прежнюю обёртку до удаления legacy.js.
+// eslint-disable-next-line no-unused-vars
 function setDeleteOwner(owner) {
   setDeleteOwnerPage(owner, {
     setOwner: value => clipDeletes.setOwner(value),
@@ -672,6 +658,8 @@ function openOps() {
   return clipExtension.openOps();
 }
 
+// Срезы 3/15 и legacy.clips читают прежнюю обёртку до удаления legacy.js.
+// eslint-disable-next-line no-unused-vars
 function extensionBusy() {
   return clipExtension.busy();
 }
@@ -682,6 +670,8 @@ function replacingTargets() {
 
 /* Принять дорезку из ответа сервера; announce=false — первое знакомство с
    прогоном. Возвращает операции, которые с прошлого раза закончились. */
+// Срез 15 и legacy.clips читают прежнюю обёртку до удаления legacy.js.
+// eslint-disable-next-line no-unused-vars
 function adoptExtension(ext, announce) {
   return clipExtension.adopt(ext, announce);
 }
@@ -695,26 +685,13 @@ function announceOps({ done, failed }) {
   });
 }
 
+// Срезы 3/15 и legacy.clips читают прежнюю обёртку до удаления legacy.js.
+// eslint-disable-next-line no-unused-vars
 function pendingTiles(tr, clips) {
   return pendingTilesPage(clips, runRules(), {
     openOps,
     isNativeVertical,
     say: (key, fallback) => t(tr, key, fallback),
-  });
-}
-
-/* Пометка «Заменяю…» и выключенные кнопки у клипа, который заменяется. Не в
-   разметке плитки: тронутые плитки не пересобираются, а пометка обязана
-   появиться и сняться у любой. */
-function syncOpsMarks() {
-  const tr = currentTr();
-  syncOpsMarksPage({
-    allowed: manageAllowed,
-    replacingTargets,
-    say: (key, fallback) => t(tr, key, fallback),
-    setReplacing: (keys, label) => deckStore.setReplacing(keys, label),
-    currentServerKey: () => stageCard(stageKey())?.dataset.serverKey ?? null,
-    disableStageActions: busy => editorProvider.stageManage.setBusy(busy),
   });
 }
 
@@ -736,6 +713,8 @@ async function requestClipOps(path, body) {
   });
 }
 
+// Срез 15 читает прежнюю обёртку до удаления legacy.js.
+// eslint-disable-next-line no-unused-vars
 async function requestClipAdd(button) {
   return requestClipAddPage(button, {
     count: () => { const field = $('clipAddCount'); return field ? field.value : '1'; },
@@ -761,6 +740,8 @@ async function requestClipReplace(serverKey, candidateId = null) {
   });
 }
 
+// Срез 15 и legacy.clips читают прежнюю обёртку до удаления legacy.js.
+// eslint-disable-next-line no-unused-vars
 function watchExtension() {
   clipExtension.watch();
 }
@@ -821,7 +802,6 @@ const momentsActions = {
   },
   pick: (button, kind) => { pickMoment(button, kind); },
 };
-function toggleMoments() { momentsPanel.toggle(); }
 function loadMoments() { return momentsPanel.load(); }
 function renderMomentList(list) { momentsPanel.show(list); }
 function pickMoment(button, kind) { return momentsPanel.pick(button, kind); }
@@ -941,10 +921,10 @@ function burnSingleCard(card, tr) {
 // React-кнопки окна и набора привязаны к странице до её снятия.
 const stopPageCommands = bindEditorPageCommands(page, {
   stageCard,
-  remove: requestClipDelete,
-  replace: serverKey => { requestClipReplace(serverKey); },
-  add: button => { requestClipAdd(button); },
-  toggleMoments,
+  remove: managePage.requestClipDelete,
+  replace: serverKey => { void managePage.requestClipReplace(serverKey); },
+  add: button => { void managePage.requestClipAdd(button); },
+  toggleMoments: managePage.toggleMoments,
 });
 
 // «Вшить во все клипы» в шапке колоды — React (BurnAllButton, порция 5.6.2):
@@ -969,7 +949,7 @@ peakChartStore.setPort({
      главной, а опрос продолжал стучаться за ним. Теперь экран сбрасывается,
      а у вошедшего ищется его собственный идущий прогон. Тот же человек после
      истёкшей сессии — не смена: опрос просто продолжается. */
-  const deleteAccountHandler = event => setDeleteOwner(ownerTag(event && event.detail ? event.detail.account : null));
+  const deleteAccountHandler = event => managePage.setDeleteOwner(ownerTag(event && event.detail ? event.detail.account : null));
   window.addEventListener('peakclip:account', deleteAccountHandler, { signal: pageSignal });
   loadAccount().then(account => clipDeletes.knowOwner(ownerTag(account)));
 
@@ -999,13 +979,17 @@ peakChartStore.setPort({
   // Порты долгих операций, окна, результатов, моментов и версий читают эти
   // функции только после сборки страницы; вход проверяет оба ленивых слота.
   page.late.actions = {
-    resetResultsView, discardRunCards, renderClips, settleRun, renderPlot,
+    resetResultsView, discardRunCards, renderClips, settleRun: managePage.settleRun, renderPlot,
     showBanner, tk, stopMusic, stageCard, stageLabel, applySubtitlePreview,
-    subtitlePreviewClose: () => subtitlePreview.close(), tabOpened, syncOpsMarks,
+    subtitlePreviewClose: () => subtitlePreview.close(), tabOpened, syncOpsMarks: managePage.syncOpsMarks,
     closeDownloadMenu, clipFileLinks, clipTitle, unbakedDecor, unbakedCards,
-    burnSingleCard, t, currentTr, showClipToast, deleteRefusalText, askToSignIn,
-    logAt: () => LOG_AT, applyRunUpdate, clipOpsRefusal, renderMomentList,
-    momentListView, requestClipReplace, requestClipOps, pickMoment,
+    burnSingleCard, t, currentTr, showClipToast: managePage.showClipToast,
+    deleteRefusalText: managePage.deleteRefusalText, askToSignIn,
+    logAt: () => LOG_AT, applyRunUpdate: managePage.applyRunUpdate,
+    clipOpsRefusal: managePage.clipOpsRefusal, renderMomentList: managePage.renderMomentList,
+    momentListView: managePage.momentListView,
+    requestClipReplace: managePage.requestClipReplace,
+    requestClipOps: managePage.requestClipOps, pickMoment: managePage.pickMoment,
     recoverClipUrl, twinCards, waitForRender, titleStyleForBurn,
     clipTitleProfile, musicForBurn, footageForBurn, subtitlesForBurn,
     setDownloadBusy, applyBurnResult, sessionExpired, restoreVersionColorGrade,
@@ -1024,7 +1008,7 @@ peakChartStore.setPort({
   }, effects: {
     reducedMotion: REDUCED,
     serviceMode: enabled => { SERVICE_MODE = enabled; },
-    syncManage,
+    syncManage: managePage.syncManage,
     syncStage,
     syncCta: target => decorActions.syncSoon(target),
     startDownload: link => exportActions.startDownload(link),
