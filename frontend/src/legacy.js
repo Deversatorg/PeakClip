@@ -39,7 +39,7 @@ import { clipSignature, deckEntries, deckOrientation } from './features/clips/de
 import { clipTileModel } from './features/clips/clipTileModel';
 import { clock } from './shared/format/clock';
 import { fetchMoments } from './shared/api/moments';
-import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
+import { verdictStore } from './features/clips/verdictStore';
 import { verdictFacts } from './features/clips/verdict';
 import { clipsCountStore } from './features/clips/clipsCountStore';
 import { placeClipToasts } from './features/clips/toastHost.jsx';
@@ -508,7 +508,7 @@ function currentTr() {
 function setClipsCount(n) { clipsCountStore.set(n); }
 
 function clearVerdict() {
-  if ($('clipsVerdict')) renderVerdictFacts($('clipsVerdict'), []);
+  if ($('clipsVerdict')) verdictStore.set([]);
   setClipsCount(null);
 }
 
@@ -516,12 +516,13 @@ function clearVerdict() {
 const MODEL_TRACK_NAMES = { active: 'действующая', staged_v3: 'graded v3' };
 
 function renderVerdict(clips, tr, wantVertical) {
-  const box = $('clipsVerdict');
-  if (!box) return;
+  // Итог и число — у формы главной (ClipsVerdict, ClipsCount; 6.6в). В
+  // истории формы нет, и итог там не подводится.
+  if (!$('clipsVerdict')) return;
   setClipsCount(clips.length);
   // Клипов не осталось (удалили все): про формат и субтитры сказать нечего,
   // а «9:16 не вышло» над пустой колодой было бы неправдой. Ноль — в числе.
-  renderVerdictFacts(box, verdictFacts(clips, !!wantVertical, {
+  verdictStore.set(verdictFacts(clips, !!wantVertical, {
     say: (key, fallback) => t(tr, key, fallback),
     isNativeVertical,
     cropKey: mode => VERT_KEY[mode] || '',
@@ -1049,7 +1050,7 @@ function renderClips(clips, partial, follow = null) {
   // Сами карточки при этом видны сразу, ради чего всё и делалось.
   // Число готовых — другое дело: оно не итог, а счёт, и растёт на глазах.
   if (partial) {
-    if ($('clipsVerdict')) renderVerdictFacts($('clipsVerdict'), []);
+    if ($('clipsVerdict')) verdictStore.set([]);
     setClipsCount(clips.length);
   } else renderVerdict(clips, tr, wantVertical);
 
