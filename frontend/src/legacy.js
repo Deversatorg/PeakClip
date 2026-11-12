@@ -176,7 +176,9 @@ function stageKey() { return editorSession.getSnapshot().selectedKey; }
    Удаление навсегда, а «передумать» даёт задержка: запрос уходит через
    DELETE_DELAY после нажатия, и «Отменить» в эти секунды его просто не шлёт
    (features/clips/clipDeletes, ниже — clipDeletes). */
-let SERVICE_MODE = false;     // аккаунты и база есть (/api/health → auth): удалять есть где
+// Срезы 3/14/15 читают старую переменную через обёртки до удаления legacy.js;
+// продукт хранит флаг у managePage и получает его из editorPageEffects.
+let SERVICE_MODE = false;
 // Что прогон сказал о наборе, когда закончился: закончен, сравнение, «подряд»,
 // один клип, два топа — features/clips/runFlags (6.3).
 const runFlags = page.run.flags;
@@ -493,7 +495,6 @@ const cardPageActions = page.cards.cardPage;
 
 
 const managePage = createEditorPageManage(page, {
-  serviceMode: () => SERVICE_MODE,
   element: $, currentTr, t, tk, stageCard, renderClips, openStage,
 });
 const renderResults = createRenderResults(page, {
@@ -1007,7 +1008,7 @@ peakChartStore.setPort({
     settle: (jobId, data) => runResults.settle(jobId, data),
   }, effects: {
     reducedMotion: REDUCED,
-    serviceMode: enabled => { SERVICE_MODE = enabled; },
+    serviceMode: enabled => { managePage.setServiceMode(enabled); },
     syncManage: managePage.syncManage,
     syncStage,
     syncCta: target => decorActions.syncSoon(target),

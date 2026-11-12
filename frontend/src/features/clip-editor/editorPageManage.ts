@@ -18,7 +18,6 @@ type RunUpdate = Parameters<typeof applyRunUpdatePage>[0]
 /** Правила набора, удаление, дорезка и моменты одной страницы редактора.
  * Отложенные операции принадлежат провайдеру и переживают закрытие окна. */
 export function createEditorPageManage(page: EditorPageContext, ports: {
-  serviceMode(): boolean
   element(id: string): HTMLElement | null
   currentTr(): Tr
   t(tr: Tr, key: string, fallback: string): string
@@ -32,10 +31,11 @@ export function createEditorPageManage(page: EditorPageContext, ports: {
   const { clipDeletes, clipExtension } = page.actions.editorOperations
   const { stage, momentsPanel } = page.actions
   const element = ports.element
+  let serviceMode = false
 
   function runRules() {
     return runRulesPage({
-      serviceMode: ports.serviceMode(),
+      serviceMode,
       settled: flags.settled,
       comparison: flags.comparison,
       job: snapshot.jobId,
@@ -201,6 +201,7 @@ export function createEditorPageManage(page: EditorPageContext, ports: {
   }
 
   return {
+    setServiceMode(enabled: boolean) { serviceMode = enabled },
     runRules, clipHidden, manageAllowed, extendAllowed, replaceAllowed, syncManage, settleRun,
     showClipToast, deleteRefusalText, requestClipDelete, setDeleteOwner, undoClipDelete,
     openOps, extensionBusy, replacingTargets, adoptExtension, announceOps, pendingTiles,

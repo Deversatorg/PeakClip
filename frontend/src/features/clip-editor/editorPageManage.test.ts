@@ -35,7 +35,6 @@ test('page management uses the current run for delete, undo and account rerender
     view: { session: { getSnapshot: () => ({ selectedKey: null }) } },
   } as unknown as EditorPageContext
   const manage = createEditorPageManage(page, {
-    serviceMode: () => true,
     element: id => document.getElementById(id),
     currentTr: () => ({}),
     t: (_tr, _key, fallback) => fallback,
@@ -44,6 +43,7 @@ test('page management uses the current run for delete, undo and account rerender
     renderClips,
     openStage: vi.fn(),
   })
+  manage.setServiceMode(true)
 
   manage.requestClipDelete('u1', true)
   manage.undoClipDelete('job-1:u1')
