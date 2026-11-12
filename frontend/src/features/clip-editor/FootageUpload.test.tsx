@@ -131,6 +131,27 @@ describe('FootageUpload', () => {
     expect(props.onAdded).toHaveBeenCalledWith({ id: 'late' })
   })
 
+  it('keeps the server request but ignores its answer after the editor page leaves', async () => {
+    const page = new AbortController()
+    let finishFetch!: (value: { ok: boolean; json: () => Promise<{ id: string }> }) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { finishFetch = resolve })))
+    const { container } = render(<FootageUpload {...props} pageSignal={page.signal} />)
+    fireEvent.change(container.querySelector<HTMLInputElement>('input[type="file"]')!,
+      { target: { files: [new File(['x'], 'clip.mp4')] } })
+    const xhr = MockXHR.instances[0]!
+    fireEvent.change(screen.getByLabelText('Ссылка на YouTube'), { target: { value: 'https://youtu.be/x' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить по ссылке' }))
+    page.abort()
+    props.onStatus.mockClear()
+    xhr.status = 201
+    xhr.responseText = '{"id":"uploaded"}'
+    await act(async () => xhr.onload?.())
+    await act(async () => finishFetch({ ok: true, json: async () => ({ id: 'linked' }) }))
+    expect(xhr.abort).not.toHaveBeenCalled()
+    expect(props.onAdded).not.toHaveBeenCalled()
+    expect(props.onStatus).not.toHaveBeenCalled()
+  })
+
   it('ignores a completed request after the account changes', async () => {
     const { container } = render(<FootageUpload {...props} />)
     const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
