@@ -8,8 +8,8 @@ import type { JobRequestBody } from './jobTypes'
 // (test/fakeApi.ts) и отдаёт ответы из эталонов frontend/test/fixtures/api/m/jobs/
 // (снято с M 2026-10-20): каждый сценарий проходит через модуль. Сверяется и то, что
 // ушло на сервер (адрес, метод, заголовки, тело), и то, во что модуль перевёл ответ.
-// Что страница делает с результатом — экран прогона, опрос, окно входа, — проверяет
-// стенд compare:legacy (срез 6) и, в части дорезки, legacy.clips.test.ts.
+// Что страница делает с результатом — экран прогона, опрос, окно входа, — проверяют
+// тесты страницы и, в части дорезки, editorPageManage.scenarios.test.ts.
 
 const START = 'POST /api/jobs'
 const STATE = 'GET /api/jobs/{job_id}'

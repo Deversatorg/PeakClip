@@ -582,7 +582,7 @@ test('история: ход идущего прогона — этап, «кл�
 test('идущий прогон: тексты главной, истории и шапки есть на ru и en', () => {
   const fs = require('node:fs');
   const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
-  const code = ['legacy.js', 'features/run/StatusPanel.tsx', 'pages/profile/HistoryRun.jsx',
+  const code = ['features/run/StatusPanel.tsx', 'pages/profile/HistoryRun.jsx',
                 'pages/profile/historyView.js', 'components/header/TopNav.jsx', 'components/auth/AccountChip.jsx']
     .map(read).join('\n');
   const dict = fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8');

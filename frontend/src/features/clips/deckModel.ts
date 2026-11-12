@@ -3,10 +3,11 @@ import { clipDomKey } from './clipRules'
 /* Колода клипов: из чего она складывается (этап 5, порция 5.5а).
 
    Вынесено из legacy.js без изменений поведения. clipSignature, stablePart,
-   fileIdOf и groupHead сверяет со старым кодом срез 13 compare:legacy;
-   deckEntries и deckOrientation были частью renderClips — их держат
+   fileIdOf и groupHead до 6.6г-г2 сверял со старым кодом срез 13 стенда
+   compare:legacy, теперь — deckModel.test.ts; deckEntries и deckOrientation
+   были частью renderClips — их держат
    deckModel.test.ts и браузерные сценарии двух топов. Связывание оформления
-   пары карточек (хранилища) осталось в legacy.js: модуль только говорит, с
+   пары карточек (хранилища) — в renderResults (раньше legacy.js): модуль только говорит, с
    какой карточкой связывать (link). */
 
 type Translate = (key: string, fallback: string) => string

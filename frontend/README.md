@@ -10,7 +10,6 @@ npm run build   # сборка в dist/ — её раздаёт app.py на http
 npm run lint
 npm run typecheck   # tsc --noEmit: строго для .ts/.tsx, старый JS типами не проверяется
 npm test            # Vitest: src/**/*.test.ts и .tsx
-npm run compare:legacy -- --slice all   # сверка старого legacy.js с новым (нужна история git), см. tools/legacy-compare/README.md
 npx playwright install chromium
 npm run test:browser  # настоящий Chromium, API из эталонов; без GPU и внешних площадок
 npm run measure:home -- --label working-tree --out home-load.json  # после npm run build
@@ -23,16 +22,15 @@ npm run measure:home -- --label working-tree --out home-load.json  # после 
 | `src/App.jsx` | маршруты: `/` (главная), `/training`, `/compare` |
 | `src/components/` | разметка главной: hero, «как работает», шортсы; окно клипа (`ClipStage.jsx`) |
 | `src/features/run/` | форма запуска и сопровождение прогона (`RunForm.tsx`) |
-| `src/legacy.js` | карточки клипов и окно редактора (переносится на React, этапы 5–6); вход — `features/clip-editor/editorHost.ts` |
+| `src/features/clip-editor/` | карточки клипов и окно редактора; вход страницы — `editorPage.ts` (`startEditorPage`), его грузит `editorHost.ts` |
 | `src/training.js` | страница разметки датасета; `trainingPreview.js` и `trainingRating.js` — её части с тестами |
 | `src/comparison.js` | слепое A/B-сравнение моделей |
 | `public/i18n.js` | переводы интерфейса (7 языков), `window.setLanguage` |
 | `public/demo/` | ролики первого экрана, см. README там |
-| `tools/legacy-compare/` | стенд сверки: старые функции `legacy.js` из git против новых на случайных входах (этап 2 миграции) |
 | `tsconfig.json`, `vitest.config.ts` | типы и тесты нового кода на TypeScript, см. `../docs/superpowers/plans/legacy-migration/50-tooling.md` |
 
 Логика страниц пока не переписана на идиоматический React: компоненты рисуют
-разметку, а `initLegacy()` / `initTraining()` / `initCompare()` после
+разметку, а `initTraining()` / `initCompare()` после
 монтирования вешают обработчики на элементы по `id`. Поэтому `id` в JSX —
 контракт со скриптами: переименовывать их можно только вместе с ними.
 

@@ -3,7 +3,8 @@ import { expect, it } from 'vitest'
 import { CHART_BASE, CHART_TOP, CLIP_MIN, chartMedian, chartPaths, chartY, clipWindows, momentLevels,
   momentSeconds, momentWindow, toSeconds } from './peakChart'
 
-// Равенство со старым кодом держит срез 12 compare:legacy; здесь — замысел.
+// Равенство со старым кодом до 6.6г-г2 держал срез 12 стенда compare:legacy;
+// его ловушки закрыты здесь же, а остальное — замысел.
 
 it('timecodes and numbers share one unit', () => {
   expect(toSeconds('1:50:00')).toBe(6600)
