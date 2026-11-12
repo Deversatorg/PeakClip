@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { createEditorPageActions, type LateActionPage, type LegacyActionPageApi } from './editorPageActions'
+import { createEditorPageActions, type LateActionPage, type LateActionApi } from './editorPageActions'
 import { createEditorPageCards, type LatePage } from './editorPageCards'
 import { createEditorProvider } from './editorProvider'
 import { createPageText } from './editorPageText'
@@ -13,7 +13,7 @@ it('builds controllers before the legacy page API and requires it when results a
   expect(() => actions.runResults.reset({ platform: 'twitch' })).toThrow('порты действий недоступны')
 
   const resetResultsView = vi.fn()
-  late.actions = { resetResultsView } as unknown as LegacyActionPageApi
+  late.actions = { resetResultsView } as unknown as LateActionApi
   actions.runResults.reset({ platform: 'twitch' })
   expect(resetResultsView).toHaveBeenCalledOnce()
   expect(resetResultsView).toHaveBeenCalledWith('twitch')

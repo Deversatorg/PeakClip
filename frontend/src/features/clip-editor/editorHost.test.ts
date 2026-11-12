@@ -1,13 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createEditorHost, type LegacyEditor, type LegacyModule } from './editorHost'
+import { createEditorHost } from './editorHost'
+import type { EditorModule, EditorRuntime } from './editorRuntime'
 
 afterEach(() => vi.restoreAllMocks())
 
 function legacy() {
-  const editor = { openRunForEditing: vi.fn(async () => {}), dispose: vi.fn() } satisfies LegacyEditor
-  const module = { startEditorPage: vi.fn(() => editor) } satisfies LegacyModule
-  let release!: (value: LegacyModule) => void
-  const pending = new Promise<LegacyModule>(resolve => { release = resolve })
+  const editor = { openRunForEditing: vi.fn(async () => {}), dispose: vi.fn() } satisfies EditorRuntime
+  const module = { startEditorPage: vi.fn(() => editor) } satisfies EditorModule
+  let release!: (value: EditorModule) => void
+  const pending = new Promise<EditorModule>(resolve => { release = resolve })
   const load = vi.fn(() => pending)
   return { editor, module, load, release: () => release(module) }
 }
@@ -65,7 +66,7 @@ it('leaving the page hands the pending open back to the editor to drop', async (
 it('a failed load is retried by the next action', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   const l = legacy()
-  const load = vi.fn<() => Promise<LegacyModule>>()
+  const load = vi.fn<() => Promise<EditorModule>>()
     .mockRejectedValueOnce(new Error('chunk'))
     .mockResolvedValue(l.module)
   const host = createEditorHost(load)

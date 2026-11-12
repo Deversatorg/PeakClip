@@ -36,9 +36,10 @@ type Card = HTMLElement
 type Tr = Record<string, string>
 type Data = Record<string, unknown>
 
-/** Функции страницы, которые ещё живут в legacy.js. Порты обращаются к ним
- * только после сборки страницы и до привязки накопленных результатов. */
-export interface LegacyActionPageApi {
+/** Функции, собранные позже действий страницы (вид результатов, управление
+ * набором, раскладка): их кладёт проводка страницы (editorPageWiring). Порты
+ * обращаются к ним только после сборки и до привязки накопленных результатов. */
+export interface LateActionApi {
   resetResultsView(platform: string): void
   discardRunCards(): void
   renderClips(clips: Parameters<RunResultsPorts['renderClips']>[0], partial: boolean): void
@@ -87,11 +88,10 @@ export interface LegacyActionPageApi {
   applyFramingResult(card: Card, data: Data, title: string, tr: Tr): void
 }
 
-/** Отдельный от page.late.api слот: область cards и область actions могут
- * переезжать из legacy.js независимо друг от друга. */
-export interface LateActionPage { actions: LegacyActionPageApi | null }
+/** Отдельный от page.late.api слот для портов области actions. */
+export interface LateActionPage { actions: LateActionApi | null }
 
-const ready = (late: LateActionPage): LegacyActionPageApi => {
+const ready = (late: LateActionPage): LateActionApi => {
   if (!late.actions) throw new Error('Страница редактора ещё собирается: порты действий недоступны')
   return late.actions
 }

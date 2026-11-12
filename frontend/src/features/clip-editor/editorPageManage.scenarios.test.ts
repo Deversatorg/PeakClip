@@ -5,7 +5,7 @@ import { createRunFlags, type RunFlagsStore } from '../clips/runFlags'
 import type { ClipDeletes } from '../clips/clipDeletes'
 import type { ClipExtension } from '../clips/clipExtension'
 import type { EditorRunSnapshotStore } from '../run/editorRunSnapshot'
-import { createEditorPageActions, type LegacyActionPageApi } from './editorPageActions'
+import { createEditorPageActions, type LateActionApi } from './editorPageActions'
 import { createEditorPageCards } from './editorPageCards'
 import { createEditorPageManage } from './editorPageManage'
 import { createEditorProvider } from './editorProvider'
@@ -196,7 +196,7 @@ beforeEach(() => {
   const flags = createRunFlags()
   flags.settle({})
   const text = createPageText({})
-  const late = { api: null, actions: null as LegacyActionPageApi | null }
+  const late = { api: null, actions: null as LateActionApi | null }
   const cards = createEditorPageCards(provider, late, text)
   const actions = createEditorPageActions(provider, late, cards)
   const t = (_tr: Translations, _key: string, fallback: string) => fallback
@@ -231,7 +231,7 @@ beforeEach(() => {
     stageCard: (key: string) => stageCard(key), stageLabel: () => '',
     applySubtitlePreview: () => undefined, subtitlePreviewClose: () => undefined, tabOpened: () => undefined,
     syncOpsMarks: manage.syncOpsMarks, closeDownloadMenu: () => undefined, stopMusic: () => undefined,
-  } as unknown as LegacyActionPageApi
+  } as unknown as LateActionApi
   syncStageDialog(false)
   scope = {
     runFlags: flags,

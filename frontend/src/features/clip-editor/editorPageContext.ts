@@ -10,10 +10,9 @@ import { createEditorPageView, type EditorPageView } from './editorPageView'
 import { createEditorCardResults, type EditorCardResults } from './editorPageCardResults'
 
 /* Контекст страницы редактора (порция 6.6г-а; план — 86-stage6.md, «План
-   6.6г»). То, что сборка страницы создаёт до всего остального и отдаёт
-   остальным частям: legacy.js (пока он есть), а затем renderResults и
-   эффектам страницы. Сгруппировано по областям; новые области (cards,
-   actions) добавляются по мере переноса сборки из legacy.js. */
+   6.6г»). Экземпляры страницы, сгруппированные по областям: прогон, вид,
+   действия карточки, действия страницы, словарь и вид результатов. Связывает
+   их проводка страницы (editorPageWiring), раскладку ответа — renderResults. */
 
 export type CardShellHost = ReturnType<typeof createClipCardShellHost>
 
@@ -39,8 +38,8 @@ export interface EditorPageContext {
   readonly text: PageText
   /** Вид результатов: плашка, итог, график, сброс экрана (6.6г-г1). */
   readonly resultsView: EditorPageView
-  /** Функции страницы из legacy.js для портов действий; страница кладёт их
-      сама до привязки канала результатов (6.6г-а2, уйдёт в 6.6г-б). */
+  /** Поздние слоты для портов, собранных раньше своих адресатов; их заполняет
+      проводка страницы до привязки канала результатов. */
   readonly late: LatePage & LateActionPage
 }
 

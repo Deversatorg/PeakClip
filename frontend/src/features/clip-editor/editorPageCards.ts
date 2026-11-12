@@ -49,26 +49,21 @@ import * as versionStore from './versionStore'
 import { subPositionLabel, subStyleLabel } from './tabSummary'
 import { colorPreviewStore } from './colorPreviewStore'
 
-/* Действия карточки, которые собирает страница (порции 6.6г-а2 и 6.6г-а3).
-   Раньше их создавал initLegacy; теперь — вход страницы, до legacy.js, а
-   legacy.js берёт готовые из контекста (page.cards).
+/* Действия карточки, которые собирает страница (порции 6.6г-а2…6.6г-г2;
+   раньше их создавал initLegacy в legacy.js, удалённом в 6.6г-г2).
 
-   Часть портов ещё зовёт функции страницы, которые живут в legacy.js
-   (пара карточек, прожиг, вкладки…). Их страница отдаёт объектом
-   LegacyPageApi до привязки канала результатов; раньше обращение — ошибка,
-   а не молчание: smoke-тест старта (editorPage.test) это и проверяет.
-   Ссылки исчезнут, когда функции уедут из legacy.js (6.6г-б).
-
-   Где прежняя функция legacy.js была однострочной обёрткой над экземпляром
-   отсюда (syncDownloadCta → decor.syncCta, applyColorPreview →
-   color.applyPreview…), порт зовёт экземпляр прямо. */
+   Часть портов зовёт то, что собирается позже: модель карточки (пара
+   карточек, действие по ключу), прожиг одной карточки, правила набора.
+   Проводка страницы (editorPageWiring) кладёт эти функции объектом LateCardApi
+   до привязки канала результатов; раньше обращение — ошибка, а не молчание:
+   smoke-тест старта (editorPage.test) это и проверяет. */
 
 type Card = HTMLElement
 type Tr = Record<string, string>
 type Loose = any // eslint-disable-line @typescript-eslint/no-explicit-any
 
-/** Функции страницы из legacy.js, которые пока нужны портам действий карточки. */
-export interface LegacyPageApi {
+/** Функции, собранные позже действий карточки: их кладёт проводка страницы. */
+export interface LateCardApi {
   twinCards(card: Card): Card[]
   burnSingleCard(card: Card, tr: Tr): void
   // 6.6г-а3: музыка, вставка, оформление против файла, модель карточки.
@@ -81,11 +76,11 @@ export interface LegacyPageApi {
 
 /** Где порты находят функции страницы: страница кладёт их сюда сама. */
 export interface LatePage {
-  api: LegacyPageApi | null
+  api: LateCardApi | null
 }
 
-function pageApi(late: LatePage): LegacyPageApi {
-  if (!late.api) throw new Error('Страница редактора ещё собирается: функции legacy.js недоступны')
+function pageApi(late: LatePage): LateCardApi {
+  if (!late.api) throw new Error('Страница редактора ещё собирается: функции проводки недоступны')
   return late.api
 }
 
