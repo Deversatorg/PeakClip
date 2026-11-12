@@ -39,6 +39,7 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
   const pending = new Map<string, PendingDelete>()  // «прогон:ключ» → таймер и «Отменить»
   const gone = new Set<string>()                     // «прогон:ключ» удалённых на сервере
   let owner: string | undefined                      // отпечаток вошедшего (ownerTag); undefined — ещё не известен
+  let disposed = false
 
   async function commit(pkey: string, jobId: string, serverKey: string) {
     const waiting = pending.get(pkey)
@@ -47,6 +48,10 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
     const reply = await deps.deleteClip(jobId, serverKey)
     pending.delete(pkey)
     waiting.toast.remove()
+    if (disposed) {
+      if (reply.kind === 'gone') gone.add(pkey)
+      return
+    }
     // Пока шёл запрос, вошёл другой человек: отказ про чужой клип и окно входа
     // ему ни к чему.
     if (by !== owner) {
@@ -69,7 +74,8 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
     // Не удалён — клип возвращается на место, а причина — в сообщении.
     if (here) deps.rerender()
     if (reply.kind === 'signin') { deps.signIn(); return }
-    deps.toast(deps.refusal(await reply.readCode()), { error: true })
+    const code = await reply.readCode()
+    if (!disposed) deps.toast(deps.refusal(code), { error: true })
   }
 
   return {
@@ -84,6 +90,7 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
     },
     /** Клип скрыт сразу, «Отменить» на delay, затем запрос. */
     start(serverKey: string) {
+      if (disposed) return
       const jobId = deps.job()
       const pkey = jobId + ':' + serverKey
       const toast = deps.toast(deps.text('js_clip_deleted', 'Клип удалён'), { undoKey: pkey })
@@ -120,6 +127,16 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
       }
       pending.clear()
       return true
+    },
+    /** Leaving the page cancels the undo window; a request already sent may finish silently. */
+    dispose(): void {
+      if (disposed) return
+      disposed = true
+      for (const waiting of pending.values()) {
+        deps.clearTimer(waiting.timer)
+        waiting.toast.remove()
+      }
+      pending.clear()
     },
   }
 }

@@ -147,12 +147,13 @@ it('leaving the page cancels unsent deletion and keeps an in-flight reply silent
     drop: () => calls.push('late drop'), signIn: () => calls.push('late signin'),
   })
   next.start('sent')
+  const beforeReply = calls.length
   const sent = timers.at(-1)!.fn() as Promise<void>
   next.dispose()
   answer({ kind: 'signin' })
   await sent
   expect(calls).not.toContain('late signin')
-  expect(calls).not.toContain('late rerender')
+  expect(calls).toHaveLength(beforeReply)
 })
 
 it('a reply that lands after another person signed in stays silent', async () => {

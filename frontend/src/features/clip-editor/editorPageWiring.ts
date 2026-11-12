@@ -180,6 +180,7 @@ export function wireEditorPage(page: EditorPageContext): EditorPageWiring {
     },
     dispose() {
       cards.music.dispose()
+      clipDeletes.dispose()
       // Опрос дорезки принадлежит странице, а не окну; при переходе новая
       // страница может начать свой опрос до позднего снятия старой.
       clipExtension.stop()
