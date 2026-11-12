@@ -180,6 +180,7 @@ export function wireEditorPage(page: EditorPageContext): EditorPageWiring {
     },
     dispose() {
       cards.music.dispose()
+      stage.dispose()
       clipDeletes.dispose()
       managePage.disposeToasts()
       // Опрос дорезки принадлежит странице, а не окну; при переходе новая

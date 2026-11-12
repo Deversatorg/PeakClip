@@ -110,6 +110,11 @@ export function createStageController(ports: StagePorts) {
     ports.deck.flash(closed)
   }
 
+  /** Page teardown releases only its media; deck and dialog may already belong to a newer page. */
+  function dispose(): void {
+    ports.media.close()
+  }
+
   function step(delta: number): void {
     const keys = session.getSnapshot().clipKeys
     if (keys.length < 2) return
@@ -142,7 +147,7 @@ export function createStageController(ports: StagePorts) {
     else close()
   }
 
-  return { open, close, release, step, sync, current, leave }
+  return { open, close, release, dispose, step, sync, current, leave }
 }
 
 export type StageController = ReturnType<typeof createStageController>
