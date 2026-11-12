@@ -17,6 +17,12 @@ import ProfilePage from './ProfilePage'
 
 vi.mock('../features/clip-editor/editorPage', () => ({ startEditorPage: () => ({ openRunForEditing: () => undefined }) }))
 
+// Первый случай файла ещё и поднимает страницу с ленивыми вкладками, а поиск
+// кнопки сам ждёт до 5 с — столько же, сколько тест по умолчанию. Под нагрузкой
+// полного прогона этого не хватало (2026-11-12: 4 отказа из 6 прогонов, отдельно
+// случай идёт за 1,9 с). Запас — у всего файла.
+vi.setConfig({ testTimeout: 15_000 })
+
 const CANCEL = 'POST /api/jobs/{job_id}/cancel'
 const JOB = 'job-1'
 const STOPPING = 'Останавливаю...'
