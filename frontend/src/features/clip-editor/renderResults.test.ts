@@ -96,6 +96,8 @@ it('lays out a server snapshot before deck and stage effects, then keeps a touch
         markBaked: () => trace.push('baked'),
       },
       footageMedia: { applyPreview: () => trace.push('footage-preview') },
+      // Данные клипа для починки ссылок (clipStore) — editorPageCardResults.test.
+      cardResults: { storeClipData: () => undefined },
       footagePicks: { sync: () => trace.push('footage-pick') },
       music: { fillMusicList: () => trace.push('music') },
     },
