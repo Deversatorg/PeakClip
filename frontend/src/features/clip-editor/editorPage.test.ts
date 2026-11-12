@@ -3,6 +3,7 @@ import { createEditorProvider } from './editorProvider'
 import { startEditorPage } from './editorPage'
 import { batchBurnStore, type BatchBurnPort } from './batchBurnStore'
 import { peakChartStore, type PeakClipPort } from '../clips/peakChartStore'
+import { healthStore } from '../run/healthStore'
 
 /* Старт и снятие страницы редактора (6.6г-а). Канал результатов отдаёт
    накопленные ответы сразу при привязке — в конце сборки страницы. Поэтому
@@ -84,4 +85,43 @@ it('снятая страница отпускает кнопки графика
   peakChartStore.reset()
   burnPorts.mockRestore()
   chartPorts.mockRestore()
+})
+
+it('поздно снятая страница прекращает свой опрос дорезки, оставляя один опрос новой', async () => {
+  document.body.insertAdjacentHTML('beforeend', '<div id="clipDeck"></div>')
+  const health = vi.spyOn(healthStore, 'load').mockResolvedValue({ data: { auth: true } } as never)
+  const intervals: { ms: number; stopped: boolean }[] = []
+  const start = vi.spyOn(globalThis, 'setInterval').mockImplementation((_fn, ms) => {
+    intervals.push({ ms: Number(ms), stopped: false })
+    return intervals.length as unknown as ReturnType<typeof setInterval>
+  })
+  const stop = vi.spyOn(globalThis, 'clearInterval').mockImplementation(id => {
+    const interval = intervals[Number(id) - 1]
+    if (interval) interval.stopped = true
+  })
+  const liveExtensions = () => intervals.filter(({ ms, stopped }) => ms === 2000 && !stopped).length
+  const open = async () => {
+    const provider = createEditorProvider()
+    provider.mount({ startEditorPage })
+    await Promise.resolve()
+    provider.results.settle('job-1', {
+      status: 'done', clips: [clip(1)], extension: {
+        id: 'extension-1', status: 'running', ops: [{ id: 'add-1', op: 'add', state: 'working' }],
+      },
+    })
+    return provider
+  }
+  try {
+    const first = await open()
+    const second = await open()
+    expect(liveExtensions()).toBe(2)
+    first.dispose()
+    expect(liveExtensions(), 'старая страница больше не опрашивает тот же прогон').toBe(1)
+    second.dispose()
+    expect(liveExtensions(), 'после ухода со страницы нет опроса дорезки').toBe(0)
+  } finally {
+    health.mockRestore()
+    start.mockRestore()
+    stop.mockRestore()
+  }
 })
