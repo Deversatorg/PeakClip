@@ -1,16 +1,13 @@
 import { colorDefaults, parseColorGrade } from '../../colorGrade.js'
-import { mediaUrl } from '../../shared/api/clipUrls'
 import { clipHiddenPage } from '../clips/clipManagePage'
 import { clipSignature, deckEntries, deckOrientation } from '../clips/deckModel'
 import { clipTileModel } from '../clips/clipTileModel'
 import { deckStore } from '../clips/deckStore'
 import { reconcileClips } from '../clips/reconcileClips'
 import { peakChartStore } from '../clips/peakChartStore'
-import { clipStore as CLIP_STORE, storeClipData as storeClipDataOf } from '../clips/clipStore'
 import { clipsCountStore } from '../clips/clipsCountStore'
 import { verdictStore } from '../clips/verdictStore'
 import { isNativeVertical } from './clipCardModel'
-import { storeClipDataPage } from './clipLinksPage'
 import { clipFileLinksStore } from './clipFileLinksStore'
 import { clipTitleStore } from './clipTitleStore'
 import { clipTitleProfileStore } from './clipTitleProfileStore'
@@ -72,8 +69,8 @@ export function createRenderResults(page: EditorPageContext, ports: ResultPagePo
   const show = (id: string) => $(id)!.classList.remove('hidden')
   const clipHidden = (clip: RunClip) =>
     clipHiddenPage(clip, runSnapshot.jobId, clipDeletes.pending, clipDeletes.gone)
-  const storeClipData = (clip: Clip, index: number, runId = '') =>
-    storeClipDataPage(clip, index, runId, CLIP_STORE, runResults.runId || '', mediaUrl, storeClipDataOf)
+  // Данные клипа для починки ссылок (clipStore) — editorPageCardResults.
+  const storeClipData = (clip: Clip, index: number, runId = '') => page.cards.cardResults.storeClipData(clip, index, runId)
   const colorGradeState = page.cards.color.state
   const prepareClipEditorState = page.cards.cardPage.prepareClipEditorState
   const clipCardModel = page.cards.cardPage.clipCardModel

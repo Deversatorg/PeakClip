@@ -7,6 +7,7 @@ import {
 import { createEditorPageActions, type EditorPageActions, type LateActionPage } from './editorPageActions'
 import { createPageText, type PageText } from './editorPageText'
 import { createEditorPageView, type EditorPageView } from './editorPageView'
+import { createEditorCardResults, type EditorCardResults } from './editorPageCardResults'
 
 /* Контекст страницы редактора (порция 6.6г-а; план — 86-stage6.md, «План
    6.6г»). То, что сборка страницы создаёт до всего остального и отдаёт
@@ -31,7 +32,7 @@ export interface EditorPageContext {
   }
   /** Действия карточки: оформление и текст названия, субтитры (6.6г-а2),
       цвет, музыка, вставка, оформление против файла и модель карточки (6.6г-а3). */
-  readonly cards: EditorPageCards & { readonly cardPage: EditorCardPage }
+  readonly cards: EditorPageCards & { readonly cardPage: EditorCardPage; readonly cardResults: EditorCardResults }
   /** Долгие операции, окно, результаты, экспорт, оценки, моменты и версии. */
   readonly actions: EditorPageActions
   /** Словарь страницы (6.6г-г1). */
@@ -59,8 +60,9 @@ export function createEditorPageContext(provider: EditorProvider): {
   const flags = createRunFlags()
   const cardActions = createEditorPageCards(provider, late, text)
   const actions = createEditorPageActions(provider, late, cardActions)
-  const cardPage = createEditorCardPage(provider, late, text, cardActions, actions)
-  const cards = { ...cardActions, cardPage }
+  const cardPage = createEditorCardPage(provider, text, cardActions, actions)
+  const cardResults = createEditorCardResults({ text, cardShells, cards: cardActions, cardPage, actions })
+  const cards = { ...cardActions, cardPage, cardResults }
   const resultsView = createEditorPageView({ provider, late, text, flags, cardShells, cards: cardActions, cardPage, actions })
   const page: EditorPageContext = {
     provider,

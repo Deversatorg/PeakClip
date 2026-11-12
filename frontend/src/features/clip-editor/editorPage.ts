@@ -1,6 +1,6 @@
-import { initLegacy } from '../../legacy'
 import { createEditorPageContext } from './editorPageContext'
 import { startEditorPageEffects } from './editorPageEffects'
+import { wireEditorPage } from './editorPageWiring'
 import type { EditorProvider } from './editorProvider'
 import type { EditorRuntime } from './editorRuntime'
 
@@ -17,10 +17,10 @@ import type { EditorRuntime } from './editorRuntime'
    Всё синхронно: между шагами событий нет. */
 export function startEditorPage(provider: EditorProvider): EditorRuntime {
   const { page, release } = createEditorPageContext(provider)
-  const legacy = initLegacy(provider, page)
+  const legacy = wireEditorPage(page)
   // Канал отдаёт накопленные ответы прогона сразу при привязке: раскладывать
   // их можно только по собранной странице, с функциями для портов карточки.
-  if (!page.late.api || !page.late.actions) throw new Error('initLegacy не отдал функции страницы для действий редактора')
+  if (!page.late.api || !page.late.actions) throw new Error('Проводка страницы не отдала функции для действий редактора')
   const stopResults = provider.resultChannel.bind(legacy.results)
   startEditorPageEffects(page, legacy.effects)
   return {

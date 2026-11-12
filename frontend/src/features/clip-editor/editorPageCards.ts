@@ -39,6 +39,12 @@ import { normalizeSubState } from './subtitleModel'
 import { SubtitlePreviewController } from './subtitlePreview'
 import { seedVersions, setCardVersions, switchVersionOnCard } from './versionPageActions'
 import type { PageText } from './editorPageText'
+import { clipFileLinksStore } from './clipFileLinksStore'
+import { clipTitleStore } from './clipTitleStore'
+import { clipTitleProfileStore } from './clipTitleProfileStore'
+import { clipFileLinksPage, clipTitlePage, clipTitleProfilePage, setClipTitlePage, updateClipFileLinksPage } from './clipLinksPage'
+import { footageForBurn as footageForBurnOf } from './footageLayout'
+import { footageStoreKey, readFootageState } from '../../shared/storage/footageStore'
 import * as versionStore from './versionStore'
 import { subPositionLabel, subStyleLabel } from './tabSummary'
 import { colorPreviewStore } from './colorPreviewStore'
@@ -64,16 +70,9 @@ type Loose = any // eslint-disable-line @typescript-eslint/no-explicit-any
 /** Функции страницы из legacy.js, которые пока нужны портам действий карточки. */
 export interface LegacyPageApi {
   twinCards(card: Card): Card[]
-  clipTitleProfile(card: Card): string | null | undefined
-  clipTitle(card: Card): string
-  setClipTitle(card: Card, text: string): void
   burnSingleCard(card: Card, tr: Tr): void
   // 6.6г-а3: музыка, вставка, оформление против файла, модель карточки.
   withCard(key: string, act: (card: Card) => void): void
-  clipFileLinks(card: Card): { wideUrl?: string; verticalUrl?: string } | null
-  storeFootage(card: Card): void
-  footageForBurn(card: Card): unknown
-  restoreFootageState(domKey: string, runId: string, candidate: unknown): void
   reducedMotion(): boolean
   // 6.6г-г1: правила набора и панель моментов ещё в legacy.js (область Codex).
   syncManage(): void
@@ -107,6 +106,44 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
   const { t, currentTr, sayIn } = text
   const stageKey = () => session.getSnapshot().selectedKey
 
+  /* Название клипа — то, что уйдёт в файл: держит его clipTitleStore по ключу
+     карточки, поле в ClipHeader только рисует. Ссылки на файлы карточки —
+     clipFileLinksStore. Чтение поля — запас для карточки без записи. */
+  const clipTitle = (card: Card): string => clipTitlePage(card, clipTitleStore)
+  const setClipTitle = (card: Card, text: string): void => setClipTitlePage(card, text, clipTitleStore)
+  const clipTitleProfile = (card: Card): string => clipTitleProfilePage(card, clipTitleProfileStore)
+  const clipFileLinks = (card: Card) =>
+    clipFileLinksPage(card, clipFileLinksStore) as { wideUrl?: string; verticalUrl?: string; subtitleUrl?: string } | null
+  const updateClipFileLinks = (card: Card, change: unknown) =>
+    updateClipFileLinksPage(card, change, clipFileLinksStore, clipFileLinks)
+
+  /* Выбор вставки переживает перезагрузку и открытие клипа из истории, как
+     трек во «Музыке»; вместе с ним хранится, что уже вшито в файл. Запись
+     читает и разбирает shared/storage/footageStore. */
+  function restoreFootageState(domKey: string, runId: string, candidate: unknown): void {
+    if (footageSelectionStore.has(domKey)) return
+    try {
+      const saved = readFootageState(localStorage, runId, candidate as Loose, domKey)
+      if (saved) footageSelectionStore.setState(domKey, saved)
+    } catch { /* приватный режим — просто без памяти */ }
+  }
+  function storeFootage(card: Card): void {
+    const key = card.dataset.clipKey as string
+    const state = footageSelectionStore.ensure(key)
+    const store = footageStoreKey(card.dataset.runId as Loose, card.dataset.candidate as Loose, key)
+    try {
+      if (state.pick || state.burned) localStorage.setItem(store,
+        JSON.stringify({ pick: state.pick, burned: state.burned }))
+      else localStorage.removeItem(store)
+    } catch { /* приватный режим */ }
+  }
+  /* Что уходит в прожиг: выбранный ролик и раскладка (null — кадр как есть).
+     Вставка ложится только на вертикальную версию. */
+  function footageForBurn(card: Card): unknown {
+    return footageForBurnOf(footageSelectionStore.ensure(card.dataset.clipKey as string).pick,
+      () => card.classList.contains('clip--v'))
+  }
+
   /* Карточка окна по ключу (стопка в #clipsList) и имя окна для читалки:
      номер в шапке говорит «второй из десяти», а место в топе и название
      клипа — что именно открыли. */
@@ -118,7 +155,7 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
   function stageLabel(card: Card): string {
     const tr = currentTr()
     const src = card.dataset.srcName ? card.dataset.srcName + ', ' : ''
-    const name = page().clipTitle(card).trim()
+    const name = clipTitle(card).trim()
     return `${src}${t(tr, 'js_rank', 'Место')} ${card.dataset.rank || ''}${name ? '. ' + name : ''}`
   }
 
@@ -127,7 +164,7 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
   function syncTileTitle(card: Card | null): void {
     const input = card && card.querySelector('.clip__title-input')
     if (!input || !card) return
-    deckStore.setTitle(card.dataset.clipKey as string, page().clipTitle(card).trim())
+    deckStore.setTitle(card.dataset.clipKey as string, clipTitle(card).trim())
   }
   function markTileBurned(card: Card | null, tr: Tr): void {
     if (card) deckStore.setBurned(card.dataset.clipKey as string, t(tr, 'js_tile_burned', 'заголовок вшит'))
@@ -154,7 +191,7 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
   const titleStyle = createTitleStyleActions<Card>({
     styles: titleStyleStore,
     defaults: styleId => defaultsFor(titleStyleMetaStore.getSnapshot(), styleId),
-    profile: card => page().clipTitleProfile(card),
+    profile: card => clipTitleProfile(card),
     recall: () => recallStyle(),
     remember: values => rememberStyle(values),
     // pickStyle отдаёт null на пустом входе; разворот null в снимке — пустое, как раньше.
@@ -168,8 +205,8 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
   // Ввод и Enter в поле названия — titleTextActions (6.4б).
   const titleText = createTitleTextActions({
     twins: card => page().twinCards(card),
-    title: card => page().clipTitle(card),
-    setTitle: (card, text) => page().setClipTitle(card, text),
+    title: card => clipTitle(card),
+    setTitle: (card, text) => setClipTitle(card, text),
     syncCta: card => decor.syncCta(card),
     showOverlay: key => titleOverlayViewStore.setHidden(key, false),
     syncTile: card => syncTileTitle(card),
@@ -231,7 +268,7 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
     state: key => footageState(key),
     loadCatalog: fresh => footageCatalog.loadCatalog(fresh),
     openCard: key => stageCard(key),
-    save: card => page().storeFootage(card),
+    save: card => storeFootage(card),
     syncCta: card => decor.syncCta(card),
     preview: card => footageMedia.applyPreview(card),
     prepare: card => { footageFiles.prepare(card) },
@@ -242,7 +279,7 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
     store: footageSelectionStore,
     state: key => footageState(key),
     loadCatalog: fresh => footageCatalog.loadCatalog(fresh),
-    save: card => page().storeFootage(card),
+    save: card => storeFootage(card),
     commit: card => footagePicks.commit(card),
     sync: card => footagePicks.sync(card),
     preview: card => footageMedia.applyPreview(card),
@@ -253,7 +290,7 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
     cards: () => document.querySelectorAll<Card>('.clip'),
     prepareItem: id => prepareFootageItem(id),
     deleteItem: id => deleteFootageItem(id),
-    fileLinks: card => page().clipFileLinks(card),
+    fileLinks: card => clipFileLinks(card),
     validUrl: url => isValidClipUrl(url),
     activeVersion: key => versionStore.getSnapshot(key)?.activeVersion as string | null | undefined,
     language: () => currentTr(),
@@ -277,13 +314,13 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
     subtitles: key => subtitleSelectionStore.get(key),
     musicPick: key => musicPicks.get(key) as Loose,
     musicBurns: () => music.burnFlag(),
-    title: card => page().clipTitle(card),
+    title: card => clipTitle(card),
     titleOff: key => titleStyleStore.isOff(key),
     titleStyle: key => pickStyle(titleStyleStore.get(key)),
-    profile: card => page().clipTitleProfile(card),
-    footage: card => page().footageForBurn(card),
+    profile: card => clipTitleProfile(card),
+    footage: card => footageForBurn(card),
     versions: key => versionStore.getSnapshot(key) as Loose,
-    fileLinks: card => page().clipFileLinks(card),
+    fileLinks: card => clipFileLinks(card),
     isOpen: key => key === session.getSnapshot().selectedKey,
     previewSubtitles: card => applySubtitlePreview(card),
     cards: () => document.querySelectorAll<Card>('#clipsList .clip'),
@@ -358,7 +395,7 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
     hasBaseline: key => bakedDecor.has(key),
     isCleanFile: key => bakedDecor.has(key) && sameDecor(bakedDecor.get(key) as Loose, NO_DECOR),
     hasUnbaked: card => !!decor.unbaked(card),
-    clipUrl: card => page().clipFileLinks(card)?.wideUrl || '',
+    clipUrl: card => clipFileLinks(card)?.wideUrl || '',
     swapBase: (player, clean) => footageMedia.swapBase(player, clean),
     applyColor: card => color.applyPreview(card),
     setNote: (card, note) => subtitles.note(card, note),
@@ -395,6 +432,8 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
   }
 
   return {
+    clipTitle, setClipTitle, clipTitleProfile, clipFileLinks, updateClipFileLinks,
+    restoreFootageState, storeFootage, footageForBurn,
     stageCard, stageLabel, syncTileTitle, markTileBurned, unmarkTileBurned,
     framingState, versionStrip, setClipVersions, waitForRender,
     subtitlePreview, applySubtitlePreview, clearClipPicks,
@@ -409,9 +448,8 @@ export type EditorPageCards = ReturnType<typeof createEditorPageCards>
 /* Модель карточки для оболочки React — clipCardPageActions. Собирается после
    действий страницы (6.6г-а3): ей нужны оценки, версии и экспорт. */
 export function createEditorCardPage(
-  provider: EditorProvider, late: LatePage, text: PageText, cards: EditorPageCards, actions: EditorPageActions,
+  provider: EditorProvider, text: PageText, cards: EditorPageCards, actions: EditorPageActions,
 ) {
-  const page = () => pageApi(late)
   const { t, currentTr, sayIn } = text
   const { titleBurn } = actions.editorOperations
   const { framingActions } = actions.editorOperations
@@ -422,7 +460,7 @@ export function createEditorCardPage(
     musicEnabled: () => MUSIC_TRENDS_ENABLED,
     restoreMusicPick: cards.music.restoreMusicPick,
     restoreFootageState: (domKey: string, runId: string, candidate: unknown) =>
-      page().restoreFootageState(domKey, runId, candidate),
+      cards.restoreFootageState(domKey, runId, candidate),
     framingState: (domKey: string, c: unknown) => cards.framingState(domKey, c),
     subtitleStates: subtitleSelectionStore,
     versionStrip: (domKey: string, c: unknown) => cards.versionStrip(domKey, c),

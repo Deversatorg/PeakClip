@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest'
-import { createFootageFileActions } from './features/clip-editor/footageFileActions'
+import { createFootageFileActions } from './footageFileActions'
 
 // Отказы подготовки и удаления своего ролика (P e736932, 5e1a19d): код
 // отказа объясняется, прочее — общим текстом вкладки. С 6.5б-2 подготовка и
-// удаление — footageFileActions; раньше сценарий вырезал их из legacy.js.
+// удаление — footageFileActions; раньше сценарий вырезал их из legacy.js (файл назывался legacy.footageErrors.test.ts).
 
 function setup(reply: unknown, removal: unknown) {
   const statuses: [string, string | undefined][] = []
