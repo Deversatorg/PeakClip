@@ -1,7 +1,8 @@
 import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
 import { applyClipMediaResult } from './features/clip-editor/clipMediaResult';
 import { applyBurnResultToCard } from './features/clip-editor/burnResultActions';
-import { createHistoryOpen } from './features/clip-editor/historyOpen';
+import { createEditorPageHistory } from './features/clip-editor/editorPageHistory';
+import { bindEditorPageCommands } from './features/clip-editor/editorPageCommands';
 import { createRenderResults } from './features/clip-editor/renderResults';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { replaceChoicesPage, momentListViewPage } from './features/clips/momentsPage';
@@ -50,7 +51,6 @@ import { errorText } from './components/auth/messages.js';
 // Состояние задания (сверка версии, дорезка, открытие из истории): адрес,
 // заголовки и разбор ответа — в shared/api/jobs; страница решает, что показать.
 import { fetchJob } from './shared/api/jobs';
-import { runStore } from './features/run/runStore';
 import {
   burnedSubtitles,
 } from './features/clip-editor/subtitleModel';
@@ -72,9 +72,6 @@ import {
 // обёртками с прежними именами; чистые ядра импортируются с суффиксом Of. Что
 // известно о прогоне, обёртки берут из runRules(). Занятость дорезки — у
 // features/clips/clipExtension.
-import {
-  clipDomKey,
-} from './features/clips/clipRules';
 // Тексты отказов сервера на удаление и дорезку: таблицы кодов и порядок
 // проверок. deleteRefusalText и clipOpsRefusal здесь — обёртки: словарь
 // страницы и тексты форм берутся тут.
@@ -509,8 +506,6 @@ function renderClips(clips, partial, follow = null) {
 function syncStage() { stage.sync(); }
 function openStage(key) { stage.open(key); }
 function closeStage() { stage.close(); }
-function releaseStage() { stage.release(); }
-function stepStage(delta) { stage.step(delta); }
 
 /* Название правят в карточке, а ищут клип по плитке: разойтись им нельзя. */
 
@@ -943,26 +938,13 @@ function burnSingleCard(card, tr) {
   return titleBurn.burn(card, tr);
 }
 
-// React owns the dialog controls and native close event. The card and media
-// operations stay here until the editor controller is migrated.
-const stopStageCommands = editorProvider.bindStage({
-  open: openStage, close: closeStage, step: stepStage, release: releaseStage,
-});
-// Кнопки управления набором — тоже React (6.3в): плитка, окно, полоса над
-// колодой. Что разрешено и что сказать, решают функции ниже.
-const stopManageCommands = editorProvider.bindManage({
-  remove: (serverKey, fromTile) => requestClipDelete(serverKey, fromTile),
+// React-кнопки окна и набора привязаны к странице до её снятия.
+const stopPageCommands = bindEditorPageCommands(page, {
+  stageCard,
+  remove: requestClipDelete,
   replace: serverKey => { requestClipReplace(serverKey); },
-  removeOpen: () => {
-    const card = stageCard(stageKey());
-    if (card) requestClipDelete(card.dataset.serverKey, false);
-  },
-  replaceOpen: () => {
-    const card = stageCard(stageKey());
-    if (card) requestClipReplace(card.dataset.serverKey);
-  },
   add: button => { requestClipAdd(button); },
-  toggleMoments: () => toggleMoments(),
+  toggleMoments,
 });
 
 // «Вшить во все клипы» в шапке колоды — React (BurnAllButton, порция 5.6.2):
@@ -1000,34 +982,12 @@ peakChartStore.setPort({
      человек остаётся на странице истории. */
   // Асинхронное открытие и билет последнего клика принадлежат странице истории;
   // синхронная укладка ответа в карточки остаётся адаптером до провайдера.
-  const historyOpen = createHistoryOpen({
-    fetchJob,
-    epoch: () => runStore.getSnapshot().epoch,
+  const historyOpen = createEditorPageHistory(page, {
     titleMetaReady: () => titleMetaReady,
     signIn: askToSignIn,
-    unavailable: () => showBanner(tk('err_edit_open',
-      'Не удалось открыть клип для правки. Вернитесь в историю и попробуйте ещё раз.')),
-    empty: () => showBanner(tk('err_edit_empty',
-      'В этом прогоне не осталось клипов: похоже, срок хранения вышел.')),
-    apply: (jobId, candidateId, intent, data) => {
-      // История показывает только законченные прогоны. Колоды здесь нет, и
-      // удаление в этом окне выключено (manageAllowed), но состояние — честное:
-      // другой прогон сбрасывает карточки прошлого, правила набора — по ответу.
-      const clips = runResults.openFinished(jobId, data);
-      renderClips(clips);
-      // Ключ карточки — хэш того же candidate_id (clipDomKey), а в режиме двух
-      // топов перед ним стоит источник: берём первую карточку этого момента.
-      const hash = clipDomKey({ candidate_id: candidateId }, 0);
-      const keys = stageKeys();
-      const key = (candidateId && keys.find(k => k === hash || k.endsWith('-' + hash))) || keys[0];
-      openStage(key);
-      // «Скачать» в истории у клипа без вшитого оформления (этап 6): «Сначала
-      // подредактировать» открывает вкладку правки, «Вшить и скачать» —
-      // прожиг того, что окно показывает, и файл по готовности.
-      const card = stageCard(key);
-      if (card && intent === 'edit') openDecorTab(card, firstUnbakedTab(card));
-      else if (card && intent === 'burn') exportActions.burnAndDownload(card, currentTr());
-    },
+    banner: (key, fallback) => showBanner(tk(key, fallback)),
+    renderClips: clips => renderClips(clips),
+    openStage, stageCard, openDecorTab, firstUnbakedTab, currentTr,
   });
 
   // Функции страницы для портов действий карточки (editorPageCards).
@@ -1070,8 +1030,7 @@ peakChartStore.setPort({
     startDownload: link => exportActions.startDownload(link),
   }, dispose: () => {
     historyOpen.dispose();
-    stopStageCommands();
-    stopManageCommands();
+    stopPageCommands();
     // Слушатели страницы и оболочки карточек снимает editorPage (release).
   } };
 }
