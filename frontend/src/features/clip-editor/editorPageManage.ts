@@ -32,6 +32,8 @@ export function createEditorPageManage(page: EditorPageContext, ports: {
   const { stage, momentsPanel } = page.actions
   const element = ports.element
   let serviceMode = false
+  let disposed = false
+  const toastHandles = new Set<{ remove(): void }>()
 
   function runRules() {
     return runRulesPage({
@@ -75,12 +77,20 @@ export function createEditorPageManage(page: EditorPageContext, ports: {
   }
 
   function showClipToast(text: string, { undoKey = '', error = false }: { undoKey?: string; error?: boolean } = {}) {
-    return showClipToastPage(text, { undoKey, error }, {
+    if (disposed) return { remove() {} }
+    const original = showClipToastPage(text, { undoKey, error }, {
       dialog: () => element('clipStage'),
       undoLabel: () => ports.t(ports.currentTr(), 'js_undo', 'Отменить'),
       undoMs: DELETE_DELAY,
       undo: (pkey: string) => undoClipDelete(pkey),
     })
+    const handle = { remove() { original.remove(); toastHandles.delete(handle) } }
+    toastHandles.add(handle)
+    return handle
+  }
+  function disposeToasts(): void {
+    disposed = true
+    for (const handle of toastHandles) handle.remove()
   }
   function deleteRefusalText(code: unknown) {
     const tr = ports.currentTr()
@@ -203,7 +213,7 @@ export function createEditorPageManage(page: EditorPageContext, ports: {
   return {
     setServiceMode(enabled: boolean) { serviceMode = enabled },
     runRules, clipHidden, manageAllowed, extendAllowed, replaceAllowed, syncManage, settleRun,
-    showClipToast, deleteRefusalText, requestClipDelete, setDeleteOwner, undoClipDelete,
+    showClipToast, disposeToasts, deleteRefusalText, requestClipDelete, setDeleteOwner, undoClipDelete,
     openOps, extensionBusy, replacingTargets, adoptExtension, announceOps, pendingTiles,
     syncOpsMarks, clipOpsRefusal, requestClipOps, requestClipAdd, requestClipReplace,
     watchExtension, stopExtensionWatch, applyRunUpdate,
