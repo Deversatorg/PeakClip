@@ -44,7 +44,7 @@ export function createEditorPageView(deps: EditorPageViewDeps) {
   const { t } = text
   const session = provider.session
   const page = () => {
-    if (!late.api) throw new Error('Страница редактора ещё собирается: функции legacy.js недоступны')
+    if (!late.api) throw new Error('Страница редактора ещё собирается: функции проводки недоступны')
     return late.api
   }
   const $ = (id: string) => document.getElementById(id)
