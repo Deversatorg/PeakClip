@@ -1,7 +1,9 @@
 import { createRunFlags, type RunFlagsStore } from '../clips/runFlags'
 import { createClipCardShellHost } from './clipCardShellHost.jsx'
 import type { EditorProvider } from './editorProvider'
-import { createEditorPageCards, type EditorPageCards, type LatePage } from './editorPageCards'
+import {
+  createEditorCardPage, createEditorPageCards, type EditorCardPage, type EditorPageCards, type LatePage,
+} from './editorPageCards'
 import { createEditorPageActions, type EditorPageActions, type LateActionPage } from './editorPageActions'
 
 /* Контекст страницы редактора (порция 6.6г-а; план — 86-stage6.md, «План
@@ -25,8 +27,9 @@ export interface EditorPageContext {
     readonly cardShells: CardShellHost
     readonly signal: AbortSignal
   }
-  /** Действия карточки (6.6г-а2): оформление и текст названия, субтитры. */
-  readonly cards: EditorPageCards
+  /** Действия карточки: оформление и текст названия, субтитры (6.6г-а2),
+      цвет, музыка, вставка, оформление против файла и модель карточки (6.6г-а3). */
+  readonly cards: EditorPageCards & { readonly cardPage: EditorCardPage }
   /** Долгие операции, окно, результаты, экспорт, оценки, моменты и версии. */
   readonly actions: EditorPageActions
   /** Функции страницы из legacy.js для портов действий; страница кладёт их
@@ -42,8 +45,11 @@ export function createEditorPageContext(provider: EditorProvider): {
   const listeners = new AbortController()
   const cardShells = createClipCardShellHost(provider.session)
   const late: LatePage & LateActionPage = { api: null, actions: null }
-  const cards = createEditorPageCards(late)
-  const actions = createEditorPageActions(provider, late, cards)
+  // Порядок: действия карточки, действия страницы, затем модель карточки —
+  // ей нужны оценки, версии и экспорт. При создании никто порты не зовёт.
+  const cardActions = createEditorPageCards(provider, late)
+  const actions = createEditorPageActions(provider, late, cardActions)
+  const cards = { ...cardActions, cardPage: createEditorCardPage(provider, late, cardActions, actions) }
   const page: EditorPageContext = {
     provider,
     run: { snapshot: provider.runSnapshot, flags: createRunFlags() },

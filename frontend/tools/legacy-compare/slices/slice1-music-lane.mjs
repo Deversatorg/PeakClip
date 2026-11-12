@@ -139,7 +139,9 @@ export default {
   id: 1,
   title: 'музыкальная лента (shared/media/musicLane)',
   base: '4ca9a2a',
-  modules: ['shared/media/musicLane.ts', 'features/clip-editor/musicLanePage.js'],
+  // С 6.6г-а3 ленту импортирует музыка карточки (editorPageCards), не legacy.js.
+  modules: [],
+  directModules: ['shared/media/musicLane.ts', 'features/clip-editor/musicLanePage.js'],
   functions: ['clampTo', 'musicLane', 'clockFine', 'trackDuration', 'clipDuration', 'clipPeak', 'laneAt', 'musicFragment',
     'slipBase', 'slipTo', 'trimTo', 'findDrop', 'seatFragment', 'loudnessAt'],
   oldHelpers: ['dropUnderPeak'],

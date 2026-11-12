@@ -1,26 +1,18 @@
 import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import { titleStyleStore } from './features/clip-editor/titleStyleStore';
-import { createDecorActions } from './features/clip-editor/decorActions';
-import { createFootagePickActions } from './features/clip-editor/footagePickActions';
-import { createFootageFileActions } from './features/clip-editor/footageFileActions';
 import { clearCardStores } from './features/clip-editor/cardStores';
 import * as framingStore from './features/clip-editor/framingStore';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
-import { createColorPageActions } from './features/clip-editor/colorPageActions';
-import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
 import { musicLaneStore } from './features/clip-editor/musicLaneStore';
 import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
-import { FootageCatalogController } from './features/clip-editor/footageCatalogController';
-import { createFootageMediaActions } from './features/clip-editor/footageMediaActions';
 import { applyClipMediaResult } from './features/clip-editor/clipMediaResult';
 import { applyBurnResultToCard } from './features/clip-editor/burnResultActions';
 import { createClipTabClear } from './features/clip-editor/clipTabClear';
 import { createHistoryOpen } from './features/clip-editor/historyOpen';
 import * as versionStore from './features/clip-editor/versionStore';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
-import { createClipCardPageActions } from './features/clip-editor/clipCardPageActions';
 import { replaceChoicesPage, momentListViewPage } from './features/clips/momentsPage';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
 // График пиков рисует React (PeaksIsland, порция 5.4б); здесь — сверка момента с карточкой.
@@ -66,9 +58,9 @@ import {
 } from './features/clip-editor/clipLinksPage';
 import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
 import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
-import { loadTitleStyleMeta, pickStyle } from './titleStyle.js';
+import { loadTitleStyleMeta } from './titleStyle.js';
 import {
-  colorDefaults, parseColorGrade, pickColorGrade,
+  colorDefaults, parseColorGrade,
 } from './colorGrade.js';
 // Шкала беты — своя, с лабораторной (clipGrades.js выше) не путать: у беты 0 — сломанный клип.
 import {
@@ -86,13 +78,10 @@ import {
   normalizeSubState, burnedSubtitles,
 } from './features/clip-editor/subtitleModel';
 import { subtitleSelectionStore } from './features/clip-editor/subtitleSelectionStore';
-import { DecorBaselineStore, NO_DECOR, sameDecor } from './features/clip-editor/decorModel';
+import { NO_DECOR, sameDecor } from './features/clip-editor/decorModel';
 import { musicPicks } from './features/clip-editor/musicPickStore';
 import { ownerTag } from './shared/storage/runMark';
 // Входы ленты из карточки — musicLanePage; расчёты — shared/media/musicLane.
-import { PREVIEW_SECONDS } from './shared/media/musicLane';
-import { laneReady, musicFragment } from './features/clip-editor/musicLanePage.js';
-import { createMusicPageActions } from './features/clip-editor/musicPageActions.js';
 // Вставка под клипом — чистые функции геометрии, часов и ключей; рисование и
 // синхронизация видео живут в shared/media/footagePreview.
 // Те, что читают перевод или карточку клипа (footageSummary, footageForBurn),
@@ -161,7 +150,7 @@ const subtitleStates = subtitleSelectionStore;
 export function initLegacy(editorProvider, page) {
   // Действия карточки собирает вход страницы (editorPageCards, 6.6г-а2).
   const titleStyleActions = page.cards.titleStyle;
-  const titleTextActions = page.cards.titleText;
+  const colorActions = page.cards.color;
   const subtitleActions = page.cards.subtitles;
   // Слушатель смены аккаунта остаётся с проводкой удаления клипов.
   const pageSignal = page.view.signal;
@@ -223,14 +212,6 @@ const runFlags = page.run.flags;
    и пометки «Заменяю…», а набор клипов берёт из того же ответа: место нового
    клипа (замена — на место старого) задаёт сервер. Дорезка, операции и опрос —
    features/clips/clipExtension (ниже — clipExtension). */
-const colorActions = createColorPageActions({
-  grades: colorGrades,
-  previewStore: colorPreviewStore,
-  metadata: () => titleStyleMeta,
-  twins: twinCards,
-  preview: applyColorPreview,
-  syncDownload: syncDownloadCta,
-});
 
 
 function $(id) { return document.getElementById(id); }
@@ -472,19 +453,9 @@ function clipCardModel(c, i, tr, domKey, opts = {}, wantVertical = false) {
    сворачивает её. Раз выбранной вкладки может не быть, это не шаблон tabs из
    WAI-ARIA (там одна вкладка выбрана всегда), а группа кнопок-раскрывашек с
    aria-expanded; стрелки только переводят фокус между ними. */
-/* Чарт, поиск и превью Deezer — только в локальном режиме (P13, из
-   production-v1.0). Публичная сборка должна ставить
-   VITE_MUSIC_TRENDS_ENABLED=false и PEAKCLIP_MUSIC_TRENDS=false: вкладки нет,
-   сохранённый выбор не поднимается, серверные маршруты закрыты. В M оба флага
-   по умолчанию включены; настройки развёртывания придут при слиянии с P. */
-const MUSIC_TRENDS_ENABLED = import.meta.env.VITE_MUSIC_TRENDS_ENABLED !== 'false';
-const musicPage = createMusicPageActions({
-  stageCard, withCard, syncDownloadCta, currentTr, t, fetchJson,
-  MUSIC_TRENDS_ENABLED, musicFragment, laneReady, previewSeconds: PREVIEW_SECONDS,
-  getStorage: () => localStorage,
-  copyName: text => navigator.clipboard.writeText(text),
-});
-const { musicPort, musicPlay, restoreMusicPick,
+// Музыка карточки собрана до legacy.js (editorPageCards, 6.6г-а3).
+const musicPage = page.cards.music;
+const { musicPlay,
   saveMusicPick, fillMusicList, syncMusicPick, stopMusic } = musicPage;
 // titleBurnPorts создаётся раньше musicPage; имя должно подняться как function.
 function musicForBurn(card) { return musicPage.musicForBurn(card); }
@@ -621,9 +592,6 @@ function tabOpened(card, tab) {
    режут для себя (PEAKCLIP_MUSIC_FULL), — из всего трека: сервер находит его
    сам (music_full.py). От какого звука считана секунда начала, помнит
    pick.source, длину этого звука — pick.duration. */
-function fetchJson(url) {
-  return fetch(url).then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))));
-}
 
 /* ---------------- Вставка: залипательное видео под клипом ----------------
    Второе видео (нарезка мыла, GTA, Subway Surfers или своё) встаёт полосой
@@ -642,61 +610,19 @@ function fetchJson(url) {
    клипом. Когда такая вставка уже вшита в файл, предпросмотр выключен: плеер
    и так показывает её. Когда вшита другая, под предпросмотр берётся чистый
    мастер вертикали, иначе готовый сплит делился бы надвое ещё раз. */
-const footageCatalogController = new FootageCatalogController({
-  fetchCatalog: () => fetchJson('/api/footage'),
-  onLoaded: key => {
-    const card = stageCard(key);
-    if (footageCatalogShown(card)) syncFootagePick(card);
-  },
-});
+const footageCatalogController = page.cards.footageCatalog;
 /* Выбор вставки: ролик, раскладка, свой ролик, статус и сетка библиотеки —
-   features/clip-editor/footagePickActions (6.5б). Подготовка, удаление и
-   память выбора остаются здесь портами. */
-const footagePicks = createFootagePickActions({
-  store: footageSelectionStore,
-  catalog: footageCatalogController,
-  state: key => footageState(key),
-  loadCatalog: fresh => loadFootageCatalog(fresh),
-  openCard: key => stageCard(key),
-  save: card => storeFootage(card),
-  syncCta: card => syncDownloadCta(card),
-  preview: card => applyFootagePreview(card),
-  prepare: card => { prepareFootage(card); },
-});
-// Подготовка и удаление ролика, вшитое после прожига, чистый мастер —
-// features/clip-editor/footageFileActions (6.5б-2).
-const footageFiles = createFootageFileActions({
-  store: footageSelectionStore,
-  state: key => footageState(key),
-  loadCatalog: fresh => loadFootageCatalog(fresh),
-  save: card => storeFootage(card),
-  commit: card => commitFootage(card),
-  sync: card => syncFootagePick(card),
-  preview: card => applyFootagePreview(card),
-  colorPreview: card => applyColorPreview(card),
-  setStatus: (card, text, kind) => setFootageStatus(card, text, kind),
-  setAddStatus: (card, text, kind) => setFootageAddStatus(card, text, kind),
-  fillGrid: card => fillFootageGrid(card),
-  cards: () => document.querySelectorAll('.clip'),
-  prepareItem: id => prepareFootageItem(id),
-  deleteItem: id => deleteFootageItem(id),
-  fileLinks: card => clipFileLinks(card),
-  validUrl: url => isValidClipUrl(url),
-  activeVersion: key => versionStore.getSnapshot(key)?.activeVersion,
-  language: () => currentTr(),
-  t,
-});
-function prepareFootage(card) { return footageFiles.prepare(card); }
+   features/clip-editor/footagePickActions (6.5б); подготовка и удаление ролика,
+   вшитое после прожига, чистый мастер — footageFileActions (6.5б-2). Оба
+   собирает вход страницы (editorPageCards, 6.6г-а3). */
+const footagePicks = page.cards.footagePicks;
+const footageFiles = page.cards.footageFiles;
 function deleteFootage(card, id) { return footageFiles.remove(card, id); }
 function settleFootage(card, data) { footageFiles.settle(card, data); }
-function cleanSourceUrl(card, player) { return footageFiles.cleanSourceUrl(card, player); }
 function commitFootage(card) { footagePicks.commit(card); }
 function fillFootageGrid(card) { return footagePicks.fillGrid(card); }
-function footageCatalogShown(card) { return footagePicks.shown(card); }
 function syncFootagePick(card) { footagePicks.sync(card); }
-function setFootageStatus(card, text, kind) { footagePicks.setStatus(card, text, kind); }
 function pickFootage(card, id) { return footagePicks.pick(card, id); }
-function setFootageAddStatus(cardOrKey, text, kind) { footagePicks.setAddStatus(cardOrKey, text, kind); }
 function footageAdded(cardOrKey, item) { return footagePicks.added(cardOrKey, item); }
 function changeFootagePosition(card, position) { footagePicks.position(card, position); }
 function removeFootagePick(card) { footagePicks.clear(card); }
@@ -752,9 +678,6 @@ function footageForBurn(card) {
                           () => card.classList.contains('clip--v'));
 }
 
-function loadFootageCatalog(fresh) {
-  return footageCatalogController.loadCatalog(fresh);
-}
 
 
 /* ---- Предпросмотр вставки: кадр собирается на холсте ----
@@ -775,13 +698,7 @@ function loadFootageCatalog(fresh) {
    одна полоса на весь кадр: пуск, время, перемотка, звук. */
 /* The canvas, controls and adapter live in ClipMedia. These page callbacks
    supply the active job's clean source and subtitle preview. */
-const footageMediaActions = createFootageMediaActions({
-  cleanSourceUrl: (card, player) => cleanSourceUrl(card, player),
-  applyColorPreview: card => applyColorPreview(card),
-  applySubtitlePreview: card => applySubtitlePreview(card),
-  prepareFootage: card => prepareFootage(card),
-});
-function handleFootageVideoError(card, video) { return footageMediaActions.handleVideoError(card, video); }
+const footageMediaActions = page.cards.footageMedia;
 function swapFootageBase(player, clean) { return footageMediaActions.swapBase(player, clean); }
 function applyFootagePreview(card) { return footageMediaActions.applyPreview(card); }
 
@@ -821,38 +738,12 @@ function clearClipPicks(card) {
    помнит, какое оформление вшито в файл (строкой — по ней и сравнивает), и
    при расхождении «Скачать» сначала спрашивает: вшить и скачать, вернуться к
    правке или скачать как есть. */
-const bakedDecor = new DecorBaselineStore();
+const bakedDecor = page.cards.bakedDecor;
 
 /* Оформление против файла, «Скачать» и подпись под ним, занятость кнопки,
    меню — features/clip-editor/decorActions (6.4г). Здесь — откуда страница
    берёт панели карточки, и прежние имена для остального legacy.js. */
-const decorActions = createDecorActions({
-  baselines: bakedDecor,
-  exportUi: exportUiStore,
-  colorGrade: key => pickColorGrade(colorGrades.get(key)),
-  subtitles: key => subtitleStates.get(key),
-  musicPick: key => musicPicks.get(key),
-  musicBurns: () => musicPage.burnFlag(),
-  title: card => clipTitle(card),
-  titleOff: key => titleStyles.isOff(key),
-  titleStyle: key => pickStyle(titleStyles.get(key)),
-  profile: card => clipTitleProfile(card),
-  footage: card => footageForBurn(card),
-  versions: key => versionStore.getSnapshot(key),
-  fileLinks: card => clipFileLinks(card),
-  isOpen: key => key === stageKey(),
-  previewSubtitles: card => applySubtitlePreview(card),
-  cards: () => document.querySelectorAll('#clipsList .clip'),
-  twins: card => twinCards(card),
-  selectTab: tab => editorSession.selectTab(tab),
-  tabOpened: (card, tab) => tabOpened(card, tab),
-  reducedMotion: () => REDUCED,
-  frame: fn => requestAnimationFrame(fn),
-  language: () => currentTr(),
-  t,
-  subStyleName: (tr, style) => subStyleName(tr, style),
-  subPositionName: (tr, position) => subPositionName(tr, position),
-});
+const decorActions = page.cards.decor;
 function markBaked(card) { decorActions.markBaked(card); }
 function unbakedDecor(card) { return decorActions.unbaked(card); }
 function firstUnbakedTab(card) { return decorActions.firstUnbakedTab(card); }
@@ -863,16 +754,8 @@ function setDownloadBusy(card, busy) { decorActions.setBusy(card, busy); }
 function unbakedCards() { return decorActions.unbakedCards(); }
 function closeDownloadMenu(card) { decorActions.closeMenu(card); }
 
-const cardPageActions = createClipCardPageActions({
-  titleStyleActions, colorGradeState, runId: () => runResults.runId,
-  musicEnabled: () => MUSIC_TRENDS_ENABLED, restoreMusicPick, restoreFootageState,
-  framingState, subtitleStates, versionStrip, stageCard, sayIn,
-  ratings: clipRatings, selectClipTab, clipTabClear: () => clipTabClear,
-  versionActions, panelActions: () => panelActions, musicPort: () => musicPort,
-  footagePort: () => footagePort, currentTr, switchCardVersion,
-  handleFootageVideoError, titleTextActions, unbakedCards, exportActions,
-  burnSingleCard, syncDownloadCta, runSnapshot, t,
-});
+// Модель карточки для оболочки React (editorPageCards, 6.6г-а3).
+const cardPageActions = page.cards.cardPage;
 
 /* Ниже сгиба может лежать десяток плееров. Первый кадр каждого стоит запроса
    к серверу, поэтому запрашивается он не раньше, чем плитка появится на
@@ -1648,6 +1531,12 @@ function renderPlot(url) {
   page.late.api = {
     twinCards, syncDownloadCta, clipTitleProfile, clipTitle, setClipTitle, syncTileTitle,
     burnSingleCard, stageCard, applySubtitlePreview, currentTr, t,
+    withCard, tabOpened, clipFileLinks, storeFootage, footageForBurn,
+    subStyleName, subPositionName, restoreFootageState, framingState, versionStrip,
+    sayIn, selectClipTab, switchCardVersion,
+    clipTabClear: () => clipTabClear, panelActions: () => panelActions,
+    footagePort: () => footagePort, titleStyleMeta: () => titleStyleMeta,
+    reducedMotion: () => REDUCED,
   };
   // Порты долгих операций, окна, результатов, моментов и версий читают эти
   // функции только после сборки страницы; вход проверяет оба ленивых слота.
