@@ -166,6 +166,8 @@ let LOG_AT = 0;
 // Срезы 14/15 читают старую обёртку до удаления legacy.js.
 // eslint-disable-next-line no-unused-vars
 function stageKeys() { return editorSession.getSnapshot().clipKeys; }
+// Срезы 14/15 и legacy.clips вырезают её до удаления legacy.js.
+// eslint-disable-next-line no-unused-vars
 function stageKey() { return editorSession.getSnapshot().selectedKey; }
 /* Открытая вкладка инспектора одна на всё окно: настроили цвет у одного клипа
    и перелистнули — у следующего открыт тот же «Цвет». null — все свёрнуты,
@@ -515,7 +517,6 @@ function renderClips(clips, partial, follow = null) {
 
 function syncStage() { stage.sync(); }
 function openStage(key) { stage.open(key); }
-function closeStage() { stage.close(); }
 
 /* Название правят в карточке, а ищут клип по плитке: разойтись им нельзя. */
 
@@ -975,7 +976,8 @@ peakChartStore.setPort({
   page.late.api = {
     twinCards, clipTitleProfile, clipTitle, setClipTitle, burnSingleCard,
     withCard, clipFileLinks, storeFootage, footageForBurn, restoreFootageState,
-    reducedMotion: () => REDUCED, syncManage, closeMoments,
+    reducedMotion: () => REDUCED,
+    syncManage: managePage.syncManage, closeMoments: managePage.closeMoments,
   };
   // Порты долгих операций, окна, результатов, моментов и версий читают эти
   // функции только после сборки страницы; вход проверяет оба ленивых слота.
