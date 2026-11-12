@@ -1,8 +1,8 @@
 /* Тексты отказов сервера на удаление клипа, дорезку и замену.
 
    Только чистые функции — без DOM и глобалов. Словарь страницы, текст отказа по
-   тарифу и тексты форм читает legacy.js: deleteRefusalText и clipOpsRefusal
-   там — тонкие обёртки с прежними именами. Всё, что берётся у страницы, сюда
+   тарифу и тексты форм подставляет управление набором (editorPageManage). Всё,
+   что берётся у страницы, сюда
    приходит функцией: say — перевод со словарём, выбранным обёрткой, quota и
    serverText — тексты, которые строят форма тарифа и форма входа. Таблицы кодов
    и порядок проверок — здесь. */
@@ -41,6 +41,13 @@ export function deleteRefusalText(code: string, say: Say): string {
   return say(key, text)
 }
 
+/** Число лимита из отказа сервера; нет числа — null, и текст идёт без него. */
+export function limitOf(value: unknown): string | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : null
+  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) return value.trim()
+  return null
+}
+
 /** Отказ сервера — словами: коды jobs/extend.request_ops и лимиты тарифа. */
 export function clipOpsRefusal(
   status: number,
@@ -48,13 +55,18 @@ export function clipOpsRefusal(
   texts: RefusalTexts,
 ): string {
   const d: RefusalDetail = detail && typeof detail === 'object' ? detail : {}
+  // Без числа в отказе — тот же смысл без числа, а не «до undefined клипов».
+  const allowed = limitOf(d.allowed)
   if (d.code === 'plan_clips') {
-    return texts.say('js_ops_err_plan_clips', 'По тарифу в прогоне может быть до {n} клипов.')
-      .replace('{n}', `${d.allowed}`)
+    return allowed === null
+      ? texts.say('js_ops_err_plan_clips_any', 'По тарифу в этот прогон больше клипов не добавить.')
+      : texts.say('js_ops_err_plan_clips', 'По тарифу в прогоне может быть до {n} клипов.').replace('{n}', allowed)
   }
   if (d.code === 'plan_clip_ops') {
-    return texts.say('js_ops_err_plan_ops', 'По тарифу в прогоне до {n} замен и добавлений — они закончились.')
-      .replace('{n}', `${d.allowed}`)
+    return allowed === null
+      ? texts.say('js_ops_err_plan_ops_any', 'Замены и добавления по тарифу в этом прогоне закончились.')
+      : texts.say('js_ops_err_plan_ops', 'По тарифу в прогоне до {n} замен и добавлений — они закончились.')
+        .replace('{n}', allowed)
   }
   if (status === 402) return texts.quota(d)
   if (status === 429) return texts.say('js_ops_err_rate', 'Слишком часто — попробуйте через несколько минут.')
