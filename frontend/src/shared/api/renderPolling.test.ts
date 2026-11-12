@@ -30,6 +30,20 @@ it('polls the encoded render id and returns the first completed item', async () 
   expect(h.delay).toHaveBeenCalledWith(1_000)
 })
 
+it('stops polling when the page is released during the wait', async () => {
+  const controller = new AbortController()
+  let resume!: () => void
+  const delay = vi.fn(() => new Promise<void>(resolve => { resume = resolve }))
+  const fetchImpl = vi.fn() as unknown as typeof fetch
+  const pending = waitForRender('render-1', {
+    stuckMessage: 'stuck', signal: controller.signal, delay, fetchImpl,
+  })
+  controller.abort()
+  resume()
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  expect(fetchImpl).not.toHaveBeenCalled()
+})
+
 it('stops a queued render after the queue limit and the overall wait after its limit', async () => {
   const queued = harness([response(200, { status: 'queued' })])
   const queuedClock = vi.fn().mockReturnValueOnce(0).mockReturnValue(15 * 60 * 1_000 + 1)
