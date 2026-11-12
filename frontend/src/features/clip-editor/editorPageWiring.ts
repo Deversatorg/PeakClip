@@ -49,6 +49,7 @@ export function wireEditorPage(page: EditorPageContext): EditorPageWiring {
      не загрузилось — панель заголовка объясняет это сама. */
   titleStyleMetaStore.begin()
   const titleMetaReady = loadTitleStyleMeta().then((meta: object | null) => {
+    if (page.view.signal.aborted) return
     titleStyleMetaStore.set(meta)
     if (meta && runSnapshot.clips.length && $('clipsList')?.querySelector('.clip')) {
       // Карточки могли прийти, пока метаданные грузились: дополняем состояние
