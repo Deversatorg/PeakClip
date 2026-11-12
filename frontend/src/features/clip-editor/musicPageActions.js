@@ -10,6 +10,7 @@ import {
 import { createMusicLanePageActions } from './musicLanePageActions.js'
 
 export function createMusicPageActions(ports) {
+  let disposed = false
   const { stageCard, withCard, syncDownloadCta, currentTr, t, fetchJson,
     MUSIC_TRENDS_ENABLED, musicFragment, laneReady, previewSeconds,
     getStorage, copyName } = ports
@@ -23,6 +24,7 @@ const musicCatalog = new MusicCatalogController({
     if (card && card.querySelector('.clip__music')) syncMusicPick(card);
   },
   onFlags: flags => {
+    if (disposed) return
     musicBurnFlag = flags.burn;
     musicFullFlag = flags.full;
     musicPanelStore.setBurn(flags.burn);
@@ -32,10 +34,10 @@ const musicCatalog = new MusicCatalogController({
 });
 const musicPlay = new MusicPlaybackAdapter({
   onStop: card => {
-    if (card) {
+    if (!disposed && card) {
       musicLaneStore.set(card.dataset.clipKey, { solo: false, clipAt: null, trackAt: null });
     }
-    publishMusicPlay();
+    if (!disposed) publishMusicPlay();
   },
   onFrame: syncLaneHead,
   onPreviewError: retryMusicPreview,
@@ -319,7 +321,16 @@ function changeMusicVolume(card, name, value) {
   if (playing && name === 'clipVolume') musicPlay.setClipVolume(pick.clipVolume);
 }
 
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    for (const timer of musicCatalogTimers.values()) clearTimeout(timer)
+    musicCatalogTimers.clear()
+    musicCatalog.disposeAll()
+    musicPlay.stop()
+  }
+
   return { musicPort, musicPlay, musicForBurn, restoreMusicPick,
     saveMusicPick, fillMusicList, syncMusicPick, stopMusic,
-    burnFlag: () => musicBurnFlag }
+    burnFlag: () => musicBurnFlag, dispose }
 }
