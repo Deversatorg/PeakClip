@@ -1,0 +1,288 @@
+{
+  "label": "e594b51-stage5-active-job",
+  "runForm": "react-active-job",
+  "measuredAt": "2026-11-12T21:30:47.000Z",
+  "node": "v25.6.1",
+  "chromium": "151.0.7922.34",
+  "os": "win32 10.0.26200",
+  "viewport": "1365x900",
+  "method": "Vite preview; cold context; HTTP localhost, server compression (see assets.encoding), no throttling; API fixtures; external network blocked; ready = react-active-job form + initial health/me/quota/active-job requests + first clip card from the finished job; bytes = completed CDP transfers through ready + 1s (including headers), no API; not a production-network benchmark",
+  "runs": [
+    {
+      "readyMs": 461,
+      "domContentLoadedMs": 88.90000009536743,
+      "fcpMs": 236,
+      "scriptBytes": 397136,
+      "cssBytes": 49631,
+      "mediaBytes": 944804,
+      "totalBytes": 1435186,
+      "requests": 13,
+      "assets": [
+        {
+          "path": "/",
+          "type": "Document",
+          "bytes": 1070,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/rolldown-runtime-hePW80VL.js",
+          "type": "Script",
+          "bytes": 1038,
+          "encoding": "identity"
+        },
+        {
+          "path": "/assets/index-DXXWynJJ.css",
+          "type": "Stylesheet",
+          "bytes": 49631,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/i18n.js",
+          "type": "Script",
+          "bytes": 125933,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/index-KaY2r7IA.js",
+          "type": "Script",
+          "bytes": 162869,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/demo/hero-twitch.jpg",
+          "type": "Image",
+          "bytes": 42545,
+          "encoding": "identity"
+        },
+        {
+          "path": "/assets/batchBurnStore-BjYU09hU.js",
+          "type": "Script",
+          "bytes": 2812,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/RunForm-Dw-zFIwa.js",
+          "type": "Script",
+          "bytes": 27307,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 472402,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 472402,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/assets/legacy-Bf7KRW-N.js",
+          "type": "Script",
+          "bytes": 77177,
+          "encoding": "gzip"
+        }
+      ]
+    },
+    {
+      "readyMs": 434,
+      "domContentLoadedMs": 66.40000009536743,
+      "fcpMs": 212,
+      "scriptBytes": 397136,
+      "cssBytes": 49631,
+      "mediaBytes": 944804,
+      "totalBytes": 1435186,
+      "requests": 13,
+      "assets": [
+        {
+          "path": "/",
+          "type": "Document",
+          "bytes": 1070,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/rolldown-runtime-hePW80VL.js",
+          "type": "Script",
+          "bytes": 1038,
+          "encoding": "identity"
+        },
+        {
+          "path": "/assets/index-DXXWynJJ.css",
+          "type": "Stylesheet",
+          "bytes": 49631,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/i18n.js",
+          "type": "Script",
+          "bytes": 125933,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/index-KaY2r7IA.js",
+          "type": "Script",
+          "bytes": 162869,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/demo/hero-twitch.jpg",
+          "type": "Image",
+          "bytes": 42545,
+          "encoding": "identity"
+        },
+        {
+          "path": "/assets/batchBurnStore-BjYU09hU.js",
+          "type": "Script",
+          "bytes": 2812,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/RunForm-Dw-zFIwa.js",
+          "type": "Script",
+          "bytes": 27307,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 472402,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 472402,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/assets/legacy-Bf7KRW-N.js",
+          "type": "Script",
+          "bytes": 77177,
+          "encoding": "gzip"
+        }
+      ]
+    },
+    {
+      "readyMs": 451,
+      "domContentLoadedMs": 66.79999995231628,
+      "fcpMs": 216,
+      "scriptBytes": 397136,
+      "cssBytes": 49631,
+      "mediaBytes": 944804,
+      "totalBytes": 1435186,
+      "requests": 13,
+      "assets": [
+        {
+          "path": "/",
+          "type": "Document",
+          "bytes": 1070,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/rolldown-runtime-hePW80VL.js",
+          "type": "Script",
+          "bytes": 1038,
+          "encoding": "identity"
+        },
+        {
+          "path": "/assets/index-DXXWynJJ.css",
+          "type": "Stylesheet",
+          "bytes": 49631,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/i18n.js",
+          "type": "Script",
+          "bytes": 125933,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/index-KaY2r7IA.js",
+          "type": "Script",
+          "bytes": 162869,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/demo/hero-twitch.jpg",
+          "type": "Image",
+          "bytes": 42545,
+          "encoding": "identity"
+        },
+        {
+          "path": "/assets/batchBurnStore-BjYU09hU.js",
+          "type": "Script",
+          "bytes": 2812,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/RunForm-Dw-zFIwa.js",
+          "type": "Script",
+          "bytes": 27307,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 472402,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 472402,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/assets/legacy-Bf7KRW-N.js",
+          "type": "Script",
+          "bytes": 77177,
+          "encoding": "gzip"
+        }
+      ]
+    }
+  ],
+  "median": {
+    "readyMs": 451,
+    "scriptBytes": 397136,
+    "cssBytes": 49631,
+    "totalBytes": 1435186
+  }
+}
