@@ -95,7 +95,7 @@ function fetchJson(url: string): Promise<Loose> {
   return fetch(url).then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
 }
 
-export function createEditorPageCards(provider: EditorProvider, late: LatePage, text: PageText) {
+export function createEditorPageCards(provider: EditorProvider, late: LatePage, text: PageText, signal?: AbortSignal) {
   const page = () => pageApi(late)
   const session = provider.session
   const { t, currentTr, sayIn } = text
@@ -177,7 +177,7 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
 
   async function waitForRender(renderId: string, onStatus?: (status: string) => void) {
     return pollRender<Record<string, unknown>>(renderId, { stuckMessage: t(currentTr(), 'js_render_stuck',
-      'перерисовка не началась: очередь не движется. Попробуйте позже.'), onStatus })
+      'перерисовка не началась: очередь не движется. Попробуйте позже.'), onStatus, signal })
   }
 
   /* Оформление заголовка карточки: снимок, правка, пресет, сброс, вшитое в

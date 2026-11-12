@@ -11,6 +11,8 @@ export interface RenderPollingOptions {
   fetchImpl?: typeof fetch
   delay?: (ms: number) => Promise<void>
   now?: () => number
+  /** Leaving the editor stops client polling; an accepted server render continues. */
+  signal?: AbortSignal
 }
 
 const POLL_INTERVAL_MS = 1_000
@@ -25,7 +27,26 @@ function failure(message: string, status: number, errorType?: string, renderTerm
 /** Poll a render until its first result item completes or the request fails. */
 export async function waitForRender<T = unknown>(renderId: string, options: RenderPollingOptions): Promise<T> {
   const fetchImpl = options.fetchImpl ?? fetch
-  const delay = options.delay ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const signal = options.signal
+  const aborted = () => new DOMException('Render polling stopped', 'AbortError')
+  const checkAbort = () => { if (signal?.aborted) throw aborted() }
+  const wait = (ms: number): Promise<void> => {
+    if (!signal) return options.delay?.(ms) ?? new Promise(resolve => setTimeout(resolve, ms))
+    return new Promise<void>((resolve, reject) => {
+      if (signal.aborted) { reject(aborted()); return }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const onAbort = () => { if (timer !== undefined) clearTimeout(timer); signal.removeEventListener('abort', onAbort); reject(aborted()) }
+      signal.addEventListener('abort', onAbort, { once: true })
+      const finish = (error?: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        if (signal.aborted) reject(aborted())
+        else if (error !== undefined) reject(error)
+        else resolve()
+      }
+      if (options.delay) options.delay(ms).then(() => finish(), finish)
+      else timer = setTimeout(() => finish(), ms)
+    })
+  }
   const now = options.now ?? Date.now
   const started = now()
   let misses = 0
@@ -37,13 +58,17 @@ export async function waitForRender<T = unknown>(renderId: string, options: Rend
   }
 
   for (;;) {
-    await delay(POLL_INTERVAL_MS)
+    await wait(POLL_INTERVAL_MS)
+    checkAbort()
     if (now() - started > WAIT_MAX_MS) throw failure(options.stuckMessage, 503, 'stuck')
 
     let response: Response
     try {
-      response = await fetchImpl(`/api/renders/${encodeURIComponent(renderId)}`)
+      response = signal
+        ? await fetchImpl(`/api/renders/${encodeURIComponent(renderId)}`, { signal })
+        : await fetchImpl(`/api/renders/${encodeURIComponent(renderId)}`)
     } catch (error) {
+      checkAbort()
       if (++misses >= MAX_MISSES) {
         if (error && typeof error === 'object') {
           Object.assign(error, { status: 0, errorType: 'network', renderTerminal: false })
@@ -60,11 +85,12 @@ export async function waitForRender<T = unknown>(renderId: string, options: Rend
     } catch {
       state = {}
     }
+    checkAbort()
 
     if (response.status === 503 && state.detail === 'render_queue_unavailable') {
       report('unavailable')
       if (++misses >= MAX_MISSES) throw failure('render_queue_unavailable', 503, 'busy')
-      await delay(30_000)
+      await wait(30_000)
       continue
     }
     if (response.status >= 500 && ++misses < MAX_MISSES) continue
