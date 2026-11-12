@@ -15,7 +15,7 @@ import { titleStyleStore } from './titleStyleStore'
 import { exportUiStore } from './exportUiStore'
 
 // Клип сервера и карточка могут содержать старые, неполные поля. Сохраняем
-// прежние границы чтения DOM до удаления legacy.js в 6.6г.
+// прежние границы чтения DOM, которые поддерживает модель карточки.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Loose = any
 

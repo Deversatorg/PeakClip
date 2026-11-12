@@ -8,7 +8,7 @@ type Card = HTMLElement
 type Translations = Record<string, string>
 type BurnResult = { ok: boolean; error?: unknown }
 
-/** Page data and effects still owned by the editor while its burn payload lives in legacy.js. */
+/** Page data and effects supplied by editorPageActions and editorPageWiring. */
 export interface ExportPageEffects {
   clipFileLinks(card: Card): { wideUrl?: string | null; verticalUrl?: string | null } | null
   clipTitle(card: Card): string
@@ -21,7 +21,7 @@ export interface ExportPageEffects {
   currentJob(): unknown
 }
 
-/** One instance per initLegacy call, so a previous page cannot own the next page's batch state. */
+/** One instance per editor page, so a previous page cannot own the next page's batch state. */
 export function createExportActions(effects: ExportPageEffects, batch: BatchBurnStore = batchBurnStore) {
   let isBatchBurning = false
   const { t } = effects

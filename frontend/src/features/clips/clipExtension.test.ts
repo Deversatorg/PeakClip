@@ -6,7 +6,7 @@ import { createClipExtension, openOpsOf, type ClipExtension, type ExtensionOp } 
 
 // Дорезка, какой её видит страница: операции, удержание принятых, что
 // закончилось, опрос и замены в пути. Проводка к странице и сценарии с колодой
-// — legacy.clips.test.ts, срез 15 стенда и test_clip_extension_browser.cjs.
+// — editorPageManage.scenarios.test.ts и test_clip_extension_browser.cjs.
 
 const op = (id: string, kind: string, state: string, extra: Partial<ExtensionOp> = {}): ExtensionOp =>
   ({ id, op: kind, state, target: null, ...extra })

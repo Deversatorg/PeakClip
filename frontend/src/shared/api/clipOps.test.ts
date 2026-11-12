@@ -8,7 +8,7 @@ import { clipOpsRefusal, type RefusalTexts } from './clipRefusals'
 // 2026-10-20): каждый сценарий эталонов проходит через модуль. Сверяется и то,
 // что ушло на сервер (адрес, метод, заголовки, тело), и то, во что модуль
 // перевёл ответ. Что страница делает с результатом — таймер «Отменить», плитки,
-// сообщения, опрос, — проверяет legacy.clips.test.ts.
+// сообщения, опрос, — проверяет editorPageManage.scenarios.test.ts.
 
 interface Fixture {
   meta: { route: string; scenario: string }

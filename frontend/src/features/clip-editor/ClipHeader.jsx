@@ -24,7 +24,7 @@ export default function ClipHeader({
   const subscribe = useCallback(listener => clipFileLinksStore.subscribe(domKey, listener), [domKey])
   const snapshot = useCallback(() => clipFileLinksStore.getSnapshot(domKey), [domKey])
   const links = useSyncExternalStore(subscribe, snapshot, snapshot)
-  // The title is the clip's text for the file; legacy.js reads it from the store.
+  // The title is the clip's text for the file; page actions read it from the store.
   const subscribeTitle = useCallback(listener => clipTitleStore.subscribe(domKey, listener), [domKey])
   const readTitle = useCallback(() => clipTitleStore.getSnapshot(domKey), [domKey])
   const title = useSyncExternalStore(subscribeTitle, readTitle, readTitle)

@@ -218,7 +218,7 @@ export function useAccount() {
     { adopt: false, sessionMutation: true, timeoutMs: 8000 }), [submit]);
 
   // Сам запрос и толкование ответа — в resendMail.js: ими пользуется и форма
-  // запуска в legacy.js, где React нет, а говорить они обязаны одинаково.
+  // запуска в RunForm: все места обязаны говорить одинаково.
   const resendVerification = useCallback(() => requestResend(), []);
 
   const changePassword = useCallback((current, next) => submit(

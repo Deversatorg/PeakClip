@@ -1,9 +1,9 @@
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 
-/* React в узле, который нарисовал кто-то другой (форма, legacy.js). Корень —
+/* React в узле, который нарисовала форма или оболочка карточки. Корень —
    на сам узел: форма при смене пересоздаёт узел, и корень тогда новый.
-   Отрисовка синхронная — legacy.js читает разметку следом. */
+   Отрисовка синхронная — вызывающий код читает разметку следом. */
 const roots = new WeakMap()
 
 export function renderInto(node, element) {

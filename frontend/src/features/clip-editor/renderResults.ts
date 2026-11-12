@@ -40,7 +40,7 @@ interface ResultPagePorts {
 
 /** Layout one server reply into the deck, card stack and card stores.
  * The provider owns the run snapshot; this function preserves the old
- * renderClips order while the last page adapters move out of legacy.js. */
+ * renderClips order from the former page implementation. */
 export function createRenderResults(page: EditorPageContext, ports: ResultPagePorts) {
   const runSnapshot = page.run.snapshot
   const runResults = page.actions.runResults

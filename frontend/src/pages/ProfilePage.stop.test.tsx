@@ -12,7 +12,7 @@ import ProfilePage from './ProfilePage'
 // карточка не должна навсегда застыть на «Останавливаю…», пока прогон идёт дальше.
 // Страница настоящая — ProfilePage, ClipHistoryTab, HistoryRun; подменены fetch
 // (test/fakeApi.ts, ответы отмены — эталоны frontend/test/fixtures/api/m/jobs/) и
-// legacy.js, который ClipHistoryTab зовёт ради окна правки (с остановкой он не связан
+// editorPage, который ClipHistoryTab зовёт ради окна правки (с остановкой он не связан
 // и страницу целиком в тесте не поднять).
 
 vi.mock('../features/clip-editor/editorPage', () => ({ startEditorPage: () => ({ openRunForEditing: () => undefined }) }))

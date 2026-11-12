@@ -920,7 +920,7 @@ select option{background:var(--ink-850); color:var(--text)}
 .bar{height:8px; background:var(--ink-600); overflow:hidden; margin:var(--s3) 0 var(--s5)}
 .bar>div{height:100%; width:0%; background:var(--accent); transition:width .45s var(--ease)}
 /* Полоса прогона — через scaleX, а не width: значение меняется каждую секунду
-   (creepBar в legacy.js), и width пересчитывал бы раскладку на каждом кадре
+   (StatusPanel обновляет её по часам), и width пересчитывал бы раскладку на каждом кадре
    перехода, а transform собирает композитор. Переход линейный и длиной в тик:
    секундные шаги сливаются в непрерывное движение. Значение приходит
    переменной --fill, а не инлайновым transform — так правило сбоя ниже
@@ -1044,7 +1044,7 @@ select option{background:var(--ink-850); color:var(--text)}
 }
 @keyframes step-pop{0%{transform:scale(.6)} 100%{transform:none}}
 
-/* Пока прогон жив (.is-live, ставят часы прогона в legacy.js): по заливке
+/* Пока прогон жив (.is-live ставит StatusPanel): по заливке
    бежит блик, вокруг текущего шага крутится дуга. Это знак «работа идёт»
    там, где число подолгу стоит. Дуга лежит на внешнем крае ореола кружка
    (24px + 5px с каждой стороны), ореол служит ей дорожкой. Обе анимации —
@@ -1853,8 +1853,7 @@ pre#log{
 }
 
 /* Действие раздела — со значком «заголовок в кадре». Значок нарисован
-   маской в ::before: legacy.js меняет текст кнопки целиком (textContent),
-   и значок внутри разметки исчез бы при первом нажатии. */
+   маской в ::before: значок не зависит от подписи BurnAllButton. */
 .clipshead .btn--burn-all{
   display:inline-flex; align-items:center; gap:9px; min-height:40px; padding:0 16px;
   font-size:.86rem; letter-spacing:0;
@@ -2176,7 +2175,7 @@ pre#log{
 .clip__player--v{aspect-ratio:9/16; height:var(--clip-hero-v); width:auto; max-width:100%}
 .clip__player--h{aspect-ratio:16/9}
 
-/* Предпросмотр вставки (legacy.js: «Предпросмотр вставки»). Кадр собирает
+/* Предпросмотр вставки (FootageComposite). Кадр собирает
    холст поверх плеера — той же геометрией, что ffmpeg при прожиге. Плеер
    остаётся на месте и своего размера (по нему меряется рамка и кегль
    заголовка), ролик лежит под холстом: оба видимы для браузера и не
@@ -2292,7 +2291,7 @@ pre#log{
 
 /* Сообщения о наборе клипов: «Клип удалён — Отменить» и отказы. Внизу по
    центру, над всем, включая окно клипа. Полоска убывает за время, которое
-   есть, чтобы передумать (DELETE_DELAY в legacy.js задаёт её длительность). */
+   есть, чтобы передумать (DELETE_DELAY в editorPageActions задаёт её длительность). */
 .cliptoasts{
   position:fixed; left:50%; bottom:var(--s5); z-index:1000;
   transform:translateX(-50%); width:max-content; max-width:calc(100vw - 32px);
@@ -2420,7 +2419,7 @@ pre#log{
      subtitles.py, и требует одинаковых цветов.
 
      Кегль ставит JS в пикселях от измеренной ширины плеера (см.
-     applyTitlePreview в legacy.js): в кадре он тоже задан долей ширины.
+     ClipMedia и frameWidth): в кадре он тоже задан долей ширины.
      Через container-type и cqw это делать нельзя — containment по инлайновому
      размеру считает ширину так, будто содержимого нет, а у вертикального
      клипа коробка как раз width:fit-content, и она схлопывалась в ноль.
@@ -2792,7 +2791,7 @@ pre#log{
 .clip__tab-x-ico{width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.8;
                  stroke-linecap:round; stroke-linejoin:round}
 .clip__title-overlay.is-off{display:none}
-/* Окно совпадает с файлом (legacy.js: syncLiveBase) — заголовок виден в самом
+/* Окно совпадает с файлом (decorActions) — заголовок виден в самом
    файле, и наложение поверх него двоило бы буквы. */
 .clip.is-baked .clip__title-overlay{display:none}
 
@@ -3121,7 +3120,7 @@ pre#log{
 .clip__music-tiktok{text-decoration:none}
 .clip__music-set{margin-top:var(--s3)}
 @media (max-width:640px){.clip__music-pick-header{grid-template-columns:minmax(0,1fr)}}
-/* Лента под рамкой (legacy.js, «Выбор фрагмента»). Дорожка — клип в своём
+/* Лента под рамкой (MusicLane, «Выбор фрагмента»). Дорожка — клип в своём
    масштабе: рамка клипа и красная черта пика стоят, под ними едет лента трека
    (холст со столбиками громкости). Поля по бокам притушены — там трек, который
    в клип не попал. Кислотная область — где музыка звучит, ручки по её краям
@@ -3722,8 +3721,8 @@ pre#log{
    была глухая красная рамка вокруг абзаца: читалась как окно с ошибкой, а не
    как строка в потоке страницы.
 
-   Столбики — фон псевдоэлемента, а не разметка: текст сюда ставит legacy.js
-   через textContent, и вложенный узел он бы стёр. */
+   Столбики — фон псевдоэлемента, а не разметка: они не зависят от того,
+   как страница обновляет текст сообщения. */
 .banner,
 .run-error{
   position:relative; padding:10px 16px 10px 46px; font-weight:600; line-height:1.45;
@@ -4262,7 +4261,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 .seg input:disabled + .seg__box{opacity:.5; cursor:not-allowed}
 
 /* Группа «Как будет выглядеть», в которой ничего не выбрали, а «Запустить»
-   уже нажали (checkLooks в legacy.js). Тот же красный штрих, которым в форме
+   уже нажали. Тот же красный штрих, которым в форме
    помечены ошибки, и подпись группы говорит, чего от неё ждут. Подсветка
    снимается первым же выбором. */
 .segs.is-missing .sketchy,

@@ -2,7 +2,7 @@
 
    Ответ снят эталонами frontend/test/fixtures/api/m/clips/get__jobs.job_id.moments__*
    (2026-10-26), сценарии проверяет moments.test.ts. Что страница делает с
-   результатом (список, окно входа, сообщение об ошибке), остаётся в legacy.js. */
+   результатом (список, окно входа, сообщение об ошибке), делает editorPageManage. */
 
 import { readJson, tryFetch } from './http'
 

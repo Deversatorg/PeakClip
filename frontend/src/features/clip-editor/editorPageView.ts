@@ -19,8 +19,8 @@ import type { PageText, Tr } from './editorPageText'
 
 /* Вид результатов прогона на странице (порция 6.6г-г1): плашка, итог и число
    клипов, график, сброс экрана и карточек прошлого прогона. Раньше —
-   функции legacy.js с теми же именами. Правила набора клипов и панель
-   моментов пока живут в legacy.js: их порты идут через page.late.api. */
+   функции страницы с теми же именами. Правила набора клипов и панель
+   моментов живут в editorPageManage; их порты идут через page.late.api. */
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Loose = any

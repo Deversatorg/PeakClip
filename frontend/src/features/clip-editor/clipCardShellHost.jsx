@@ -6,7 +6,7 @@ import { EditorSession, EditorSessionContext } from './editorSession'
 import { footageCanvasStore } from './footageCanvasStore'
 import { clipMediaStore } from './clipMediaStore'
 
-/* Панели карточки, которые legacy.js ещё рисует по своим поводам. Это
+/* Панели карточки, которые монтирует хост ClipCardShell. Это
    порталы внутри корня карточки, а не отдельные корни: снятие карточки
    снимает их вместе с ней, и порядок «сначала панели, потом карточка»
    больше никому не нужно помнить. */

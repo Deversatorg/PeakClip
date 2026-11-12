@@ -4,7 +4,7 @@ import type { ClipDeleteReply } from '../../shared/api/clipOps'
 import { createClipDeletes, type ClipDeletes } from './clipDeletes'
 
 // Ожидание, запрос и ответ удаления. Проводка к странице и сценарии с колодой —
-// legacy.clips.test.ts (вырезка legacy.js) и браузерные сценарии; здесь то,
+// editorPageManage.scenarios.test.ts и браузерные сценарии; здесь то,
 // что про человека и прогон: кто нажал, где нажали, что видно после.
 
 interface Timer { fn: () => unknown; ms: number; cleared: boolean }

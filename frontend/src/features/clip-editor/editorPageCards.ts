@@ -69,7 +69,7 @@ export interface LateCardApi {
   // 6.6г-а3: музыка, вставка, оформление против файла, модель карточки.
   withCard(key: string, act: (card: Card) => void): void
   reducedMotion(): boolean
-  // 6.6г-г1: правила набора и панель моментов ещё в legacy.js (область Codex).
+  // Правила набора и панель моментов приходят через поздний порт editorPageWiring.
   syncManage(): void
   closeMoments(): void
 }

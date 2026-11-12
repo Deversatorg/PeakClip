@@ -8,7 +8,7 @@ const labels = {
 }
 const row = { candidateId: 'c<4>', when: '20:10', share: 75, strength: 'Сила: 75%', facts: ['30 с'], chat: ['<b>gg</b>'] }
 
-it('рисует строки с теми же классами, что ловит legacy.js, и текстом без разметки', () => {
+it('рисует строки с классами панели моментов и текстом без разметки', () => {
   const { container } = render(<MomentsPanel view={{ kind: 'list', labels, rows: [row],
     choices: [{ key: 'u1', label: '1. Клип' }] }} />)
   const item = container.querySelector('li.clipmoment')!
