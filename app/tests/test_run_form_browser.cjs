@@ -24,7 +24,8 @@ for (const mode of ['react']) {
       const page = await browser.newPage({ serviceWorkers: 'block' });
       const editorLoads = [];
       page.on('request', request => {
-        if (/\/src\/legacy\.js(?:\?|$)/.test(request.url())) editorLoads.push(request.url());
+        // Вход редактора — features/clip-editor/editorPage (legacy.js удалён в 6.6г-г2).
+        if (/\/src\/features\/clip-editor\/editorPage\.ts(?:\?|$)/.test(request.url())) editorLoads.push(request.url());
       });
       const materialize = record => ({ status: record.response.status,
         body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
