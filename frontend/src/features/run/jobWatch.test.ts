@@ -46,6 +46,21 @@ it('держит один запрос в полёте и передаёт сл�
   expect(emit).toHaveBeenCalledTimes(2)
 })
 
+it('один цикл задания даёт ровно один GET за каждый такт после повторного start', async () => {
+  vi.useFakeTimers()
+  const fetch = vi.fn(async () => snapshot('running'))
+  const w = watch(fetch, () => undefined)
+  w.start('job-1', 0)
+  w.start('job-1', 0)
+  const perTick: number[] = []
+  for (let i = 0; i < 3; i++) {
+    const before = fetch.mock.calls.length
+    await vi.advanceTimersByTimeAsync(1200)
+    perTick.push(fetch.mock.calls.length - before)
+  }
+  expect(perTick).toEqual([1, 1, 1])
+})
+
 it('в фоне пропускает три такта, а возврат спрашивает сразу', async () => {
   vi.useFakeTimers()
   let hidden = true
