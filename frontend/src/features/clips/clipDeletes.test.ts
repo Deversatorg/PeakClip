@@ -126,6 +126,35 @@ it('the owner is unknown until the account loads: the first one is not a change'
   expect(deletes.pending.size).toBe(1)
 })
 
+it('leaving the page cancels unsent deletion and keeps an in-flight reply silent', async () => {
+  deletes.start('waiting')
+  deletes.dispose()
+  expect(timers[0]!.cleared).toBe(true)
+  expect(toasts[0]!.removed).toBe(true)
+  await fire()
+  expect(calls).toEqual(['rerender'])
+
+  let answer!: (value: ClipDeleteReply) => void
+  reply = () => new Promise(resolve => { answer = resolve })
+  // A separate page already sent its request before it was released.
+  const next = createClipDeletes({
+    job: () => job, delay: 0,
+    setTimer: (fn, ms) => timers.push({ fn, ms, cleared: false }) - 1,
+    clearTimer: id => { timers[id as number]!.cleared = true },
+    deleteClip: async () => reply(),
+    toast: () => ({ remove() {} }), text: (_key, fallback) => fallback,
+    refusal: () => 'refused', rerender: () => calls.push('late rerender'),
+    drop: () => calls.push('late drop'), signIn: () => calls.push('late signin'),
+  })
+  next.start('sent')
+  const sent = timers.at(-1)!.fn() as Promise<void>
+  next.dispose()
+  answer({ kind: 'signin' })
+  await sent
+  expect(calls).not.toContain('late signin')
+  expect(calls).not.toContain('late rerender')
+})
+
 it('a reply that lands after another person signed in stays silent', async () => {
   let answer!: (value: ClipDeleteReply) => void
   reply = () => new Promise(resolve => { answer = resolve })
