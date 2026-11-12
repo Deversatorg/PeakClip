@@ -147,8 +147,9 @@ export default {
   id: 15,
   title: 'дорезка и замена клипов (features/clips/clipExtension)',
   base: '4491859',
-  modules: ['features/clips/clipRules.ts', 'features/clips/clipManagePage.ts', 'features/clips/clipExtensionPage.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
-  directModules: ['features/clips/clipExtension.ts', 'features/clips/clipOpsPage.ts', 'features/clip-editor/stageController.ts', 'features/clips/momentsPanelState.ts'],
+  modules: ['features/clips/clipRules.ts', 'features/clips/clipManagePage.ts', 'features/clips/clipExtensionPage.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts'],
+  // С 6.6г-б модель колоды импортирует renderResults, а не legacy.js.
+  directModules: ['features/clips/clipExtension.ts', 'features/clips/clipOpsPage.ts', 'features/clip-editor/stageController.ts', 'features/clips/momentsPanelState.ts', 'features/clips/deckModel.ts'],
   runSnapshot: true,
   editorSession: true,
   oldModules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],

@@ -47,7 +47,10 @@ const dictionary = r => r.pick([
 
 export default {
   id: 13, title: 'модель колоды (features/clips/deckModel)', base: '9b76722',
-  modules: ['features/clips/deckModel.ts'],
+  modules: [],
+  // С 6.6г-б раскладка результатов импортирует модель напрямую: legacy.js
+  // оставил только обёртку renderClips для других срезов.
+  directModules: ['features/clips/deckModel.ts'],
   functions: ['stablePart', 'fileIdOf', 'clipSignature', 'groupHead'],
   oldConsts: ['GROUP_TEXT'],
   stubs() {
