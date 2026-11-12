@@ -35,7 +35,7 @@ export function wireEditorPage(page: EditorPageContext): EditorPageWiring {
   const { text, resultsView: view, cards } = page
   const { cardPage, cardResults, decor, color } = cards
   const { runResults, exportActions, stage, editorOperations } = page.actions
-  const { clipDeletes, titleBurn } = editorOperations
+  const { clipDeletes, clipExtension, titleBurn } = editorOperations
   const runSnapshot = page.run.snapshot
   const { currentTr, t, tk } = text
   const $ = (id: string) => document.getElementById(id)
@@ -178,6 +178,9 @@ export function wireEditorPage(page: EditorPageContext): EditorPageWiring {
       startDownload: link => exportActions.startDownload(link),
     },
     dispose() {
+      // Опрос дорезки принадлежит странице, а не окну; при переходе новая
+      // страница может начать свой опрос до позднего снятия старой.
+      clipExtension.stop()
       historyOpen.dispose()
       stopPageCommands()
       // Хранилища общие для всех страниц: снятая не должна отвечать за кнопки
