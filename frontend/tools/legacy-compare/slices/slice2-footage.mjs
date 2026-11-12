@@ -377,11 +377,11 @@ export default {
   base: '7a62234',
   // С 5.6.1 подпись положения — в tabSummary.ts (общая с кнопкой вкладки), а
   // legacy.js отдаёт ей перевод через sayIn.
-  modules: ['shared/storage/footageStore.ts', 'features/clip-editor/footageLayout.ts',
-    'features/clip-editor/tabSummary.ts'],
+  modules: ['shared/storage/footageStore.ts', 'features/clip-editor/footageLayout.ts'],
   // С 6.5б-2 legacy.js не импортирует shared/media/footage (чистый мастер и
-  // подготовка — footageFileActions): его функции сверяются напрямую.
-  directModules: ['shared/media/footage.ts'],
+  // подготовка — footageFileActions), с 6.6г-а4 — tabSummary (подписи
+  // субтитров собирает editorPageCards): их функции сверяются напрямую.
+  directModules: ['shared/media/footage.ts', 'features/clip-editor/tabSummary.ts'],
   functions: ['footageStoreKey', 'footageState', 'restoreFootageState', 'footageLayoutKey', 'footageClock', 'footageCleanUrl',
     'footageSummary', 'footageForBurn', 'footageGeometry', 'footageBand', 'footageCover',
     'footagePlacement', 'footageDrift', 'footageCatchUp'],

@@ -9,7 +9,6 @@ import { musicLaneStore } from './features/clip-editor/musicLaneStore';
 import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
 import { applyClipMediaResult } from './features/clip-editor/clipMediaResult';
 import { applyBurnResultToCard } from './features/clip-editor/burnResultActions';
-import { createClipTabClear } from './features/clip-editor/clipTabClear';
 import { createHistoryOpen } from './features/clip-editor/historyOpen';
 import * as versionStore from './features/clip-editor/versionStore';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
@@ -47,7 +46,6 @@ import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
   VERT_KEY, isNativeVertical,
 } from './features/clip-editor/clipCardModel';
-import { subPositionLabel, subStyleLabel } from './features/clip-editor/tabSummary';
 import { reconcileClips } from './features/clips/reconcileClips';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import { clipTitleStore } from './features/clip-editor/clipTitleStore';
@@ -152,6 +150,8 @@ export function initLegacy(editorProvider, page) {
   const titleStyleActions = page.cards.titleStyle;
   const colorActions = page.cards.color;
   const subtitleActions = page.cards.subtitles;
+  // Вкладки, крестик и панели карточки — тоже вход страницы (6.6г-а4).
+  const { tabOpened } = page.cards;
   // Слушатель смены аккаунта остаётся с проводкой удаления клипов.
   const pageSignal = page.view.signal;
   const editorSession = page.view.session;
@@ -419,23 +419,11 @@ function prepareClipEditorState(c, domKey, tr) {
   cardPageActions.prepareClipEditorState(c, domKey, tr);
 }
 
-/* Правки в панелях заголовка, цвета, кадра и субтитров
-   (features/clip-editor/cardPanels, порции 5.6.5а и 5.6.5б): панель знает ключ карточки, страница — что правка значит для
-   пары карточек момента, вшитого и превью. */
+/* Действие над карточкой по ключу. Панели карточки, крестик вкладки и
+   «Вставку» собирает вход страницы (editorPageCards, 6.6г-а4). */
 function withCard(key, act) {
   cardPageActions.withCard(key, act);
 }
-
-const panelActions = {
-  titleChange: (key, change) => withCard(key, card => titleStyleActions.change(card, change)),
-  titleReturn: key => withCard(key, returnTitle),
-  titleReset: key => withCard(key, card => titleStyleActions.reset(card)),
-  titlePreset: (key, values) => withCard(key, card => titleStyleActions.preset(card, values)),
-  colorChange: (key, name, value) => withCard(key, card => changeColorGrade(card, name, value)),
-  colorReset: key => withCard(key, resetColorGrade),
-  frameRerender: key => withCard(key, card => framingActions.rerender(card, currentTr())),
-  subtitleChange: (key, change) => withCard(key, card => changeSubtitleSelection(card, change)),
-};
 
 /* Модель карточки — features/clip-editor/clipCardModel (порция 5.6.1); здесь
    то, что про страницу: запуск, оценки и что делать по вкладкам. */
@@ -461,53 +449,13 @@ const { musicPlay,
 function musicForBurn(card) { return musicPage.musicForBurn(card); }
 /* Сводки на кнопках вкладок считает ConnectedClipTabs из хранилищ карточки
    (features/clip-editor/tabSummary, порция 5.6.1): правка в панели обновляет
-   кнопку сама. Крестик «убрать» — createClipTabClear ниже. */
-
-/* Крестик на кнопке вкладки: убрать функцию из видео. Те же действия, что у
-   «Убрать заголовок», выключателя субтитров, «Сбросить цветокор», снятия
-   трека и «Убрать вставку» в панелях. Решения, общие у пары карточек одного
-   момента (заголовок, субтитры, цвет), применяются к обеим. */
-const clipTabClear = createClipTabClear({
-  twinCards,
-  titleStyles,
-  subtitleStates,
-  storeSubtitleState,
-  applySubtitlePreview,
-  colorGrades,
-  colorDefaults: () => colorDefaults(titleStyleMeta),
-  syncTwinColor,
-  applyColorPreview,
-  isMusicPlaying: card => musicPlay.card === card,
-  stopMusic,
-  saveMusicPick,
-  syncMusicPick,
-  footageSelectionStore,
-  commitFootage,
-  syncFootagePick,
-  syncDownloadCta,
-});
-
-/* «Вернуть» в панели убранного заголовка — обратное крестику действие. */
-function returnTitle(card) {
-  cardPageActions.returnTitle(card);
-}
+   кнопку сама. Крестик «убрать» — clipTabClear в editorPageCards. */
 
 /* Оформление для запроса прожига: убранный заголовок уходит режимом off. */
 function titleStyleForBurn(domKey) {
   return cardPageActions.titleStyleForBurn(domKey);
 }
 
-/* --- Вкладка «Субтитры» (план 2026-10-07, этап 5) -------------------------
-   Включить или выключить, стиль, положение. Всё видно сразу поверх клипа
-   (applySubtitlePreview), в файл ложится по «Вшить в MP4» вместе с
-   заголовком, цветом, музыкой и вставкой. */
-function subStyleName(tr, style) {
-  return subStyleLabel(sayIn(tr), style);
-}
-
-function subPositionName(tr, position) {
-  return subPositionLabel(sayIn(tr), position);
-}
 
 /* Разметку карточки и её панели рисует ClipCardShell. Legacy.js ещё связывает
    состояние прогона с действиями внутри карточки; этот мост уйдёт в 5.7. */
@@ -524,8 +472,6 @@ function syncClipHeaderState(card, entry, fresh = false, changedFile = false) {
 }
 
 function setSubtitleNote(card, text) { subtitleActions.note(card, text); }
-function storeSubtitleState(card, state) { subtitleActions.store(card, state); }
-function changeSubtitleSelection(card, change) { subtitleActions.change(card, change); }
 function subtitlesForBurn(card) { return subtitleActions.forBurn(card); }
 
 /* Одно правило для окна клипа со словами (2026-10-12).
@@ -557,22 +503,6 @@ function applySubtitlePreview(card) {
   return subtitlePreview.update(card);
 }
 
-/* Щелчок по кнопке вкладки: открыть, повторный — свернуть. Панели прячет и
-   показывает React по editorSession. */
-function selectClipTab(domKey, tab) {
-  editorSession.toggleTab(tab);
-  tabOpened(stageCard(domKey), editorSession.getSnapshot().tab);
-}
-
-/* Вкладка открыта (null — все свёрнуты): списки панели грузятся по открытию. */
-function tabOpened(card, tab) {
-  if (!card) return;
-  // Чарт грузится, только когда «Музыку» открыли: большинство клипов
-  // скачивают без неё, и ходить за списком на каждое окно незачем.
-  if (tab === 'music') fillMusicList(card);
-  // Библиотека вставок — так же, по открытию.
-  if (tab === 'footage') fillFootageGrid(card);
-}
 
 /* ---------------- Музыка: подсказка трендового трека ----------------
    Трек не вшивается. Популярную музыку площадки узнают по отпечатку и глушат
@@ -610,37 +540,15 @@ function tabOpened(card, tab) {
    клипом. Когда такая вставка уже вшита в файл, предпросмотр выключен: плеер
    и так показывает её. Когда вшита другая, под предпросмотр берётся чистый
    мастер вертикали, иначе готовый сплит делился бы надвое ещё раз. */
-const footageCatalogController = page.cards.footageCatalog;
 /* Выбор вставки: ролик, раскладка, свой ролик, статус и сетка библиотеки —
    features/clip-editor/footagePickActions (6.5б); подготовка и удаление ролика,
    вшитое после прожига, чистый мастер — footageFileActions (6.5б-2). Оба
    собирает вход страницы (editorPageCards, 6.6г-а3). */
 const footagePicks = page.cards.footagePicks;
 const footageFiles = page.cards.footageFiles;
-function deleteFootage(card, id) { return footageFiles.remove(card, id); }
 function settleFootage(card, data) { footageFiles.settle(card, data); }
 function commitFootage(card) { footagePicks.commit(card); }
-function fillFootageGrid(card) { return footagePicks.fillGrid(card); }
 function syncFootagePick(card) { footagePicks.sync(card); }
-function pickFootage(card, id) { return footagePicks.pick(card, id); }
-function footageAdded(cardOrKey, item) { return footagePicks.added(cardOrKey, item); }
-function changeFootagePosition(card, position) { footagePicks.position(card, position); }
-function removeFootagePick(card) { footagePicks.clear(card); }
-function changeFootageValue(card, name, value) { footagePicks.value(card, name, value); }
-
-/* Вкладка «Вставка» карточки (features/clip-editor/footagePanels, порция
-   5.6.5г): панель знает ключ карточки, страница — подготовку ролика, память
-   выбора и кадр поверх плеера. */
-const footagePort = {
-  catalog: footageCatalogController,
-  release: key => footageCatalogController.dispose(key),
-  added: (key, item) => footageAdded(key, item),
-  pick: (key, id) => withCard(key, card => pickFootage(card, id)),
-  remove: (key, id) => withCard(key, card => deleteFootage(card, id)),
-  position: (key, position) => withCard(key, card => changeFootagePosition(card, position)),
-  value: (key, name, value) => withCard(key, card => changeFootageValue(card, name, value)),
-  clear: key => withCard(key, removeFootagePick),
-};
 
 function footageState(domKey) {
   return footageSelectionStore.ensure(domKey);
@@ -1397,14 +1305,20 @@ function applyColorPreview(card) {
   colorActions.applyPreview(card);
 }
 
+// Срез 11 ещё вырезает эту обёртку; продукт зовёт page.cards.color.
+// eslint-disable-next-line no-unused-vars
 function syncTwinColor(card, values) {
   colorActions.syncTwins(card, values);
 }
 
+// Срез 11 ещё вырезает эту обёртку; продукт зовёт page.cards.color.
+// eslint-disable-next-line no-unused-vars
 function changeColorGrade(card, name, value) {
   colorActions.change(card, name, value);
 }
 
+// Срез 11 ещё вырезает эту обёртку; продукт зовёт page.cards.color.
+// eslint-disable-next-line no-unused-vars
 function resetColorGrade(card) {
   colorActions.reset(card);
 }
@@ -1531,11 +1445,9 @@ function renderPlot(url) {
   page.late.api = {
     twinCards, syncDownloadCta, clipTitleProfile, clipTitle, setClipTitle, syncTileTitle,
     burnSingleCard, stageCard, applySubtitlePreview, currentTr, t,
-    withCard, tabOpened, clipFileLinks, storeFootage, footageForBurn,
-    subStyleName, subPositionName, restoreFootageState, framingState, versionStrip,
-    sayIn, selectClipTab, switchCardVersion,
-    clipTabClear: () => clipTabClear, panelActions: () => panelActions,
-    footagePort: () => footagePort, titleStyleMeta: () => titleStyleMeta,
+    withCard, clipFileLinks, storeFootage, footageForBurn,
+    restoreFootageState, framingState, versionStrip, sayIn, switchCardVersion,
+    titleStyleMeta: () => titleStyleMeta,
     reducedMotion: () => REDUCED,
   };
   // Порты долгих операций, окна, результатов, моментов и версий читают эти

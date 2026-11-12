@@ -1,9 +1,10 @@
-import { pickColorGrade } from '../../colorGrade'
+import { colorDefaults, pickColorGrade } from '../../colorGrade'
 import { deleteFootageItem, prepareFootageItem } from '../../shared/api/footageRequests'
 import { isValidClipUrl } from '../../shared/api/clipUrls'
 import { PREVIEW_SECONDS } from '../../shared/media/musicLane'
 import { defaultsFor, pickStyle, recallStyle, rememberStyle } from '../../titleStyle.js'
 import { createClipCardPageActions } from './clipCardPageActions'
+import { createClipTabClear } from './clipTabClear'
 import { colorGradeStore } from './colorGradeStore'
 import { createColorPageActions } from './colorPageActions'
 import { createDecorActions } from './decorActions'
@@ -29,6 +30,7 @@ import type { TitleValues } from './titleStyleStore'
 import { titleStyleStore } from './titleStyleStore'
 import { createTitleTextActions } from './titleTextActions'
 import * as versionStore from './versionStore'
+import { subPositionLabel, subStyleLabel } from './tabSummary'
 import { colorPreviewStore } from './colorPreviewStore'
 
 /* Действия карточки, которые собирает страница (порции 6.6г-а2 и 6.6г-а3).
@@ -64,21 +66,14 @@ export interface LegacyPageApi {
   t(tr: Tr, key: string, fallback: string): string
   // 6.6г-а3: музыка, вставка, оформление против файла, модель карточки.
   withCard(key: string, act: (card: Card) => void): void
-  tabOpened(card: Card, tab: string | null): void
   clipFileLinks(card: Card): { wideUrl?: string; verticalUrl?: string } | null
   storeFootage(card: Card): void
   footageForBurn(card: Card): unknown
-  subStyleName(tr: Tr, style: string): string
-  subPositionName(tr: Tr, position: string): string
   restoreFootageState(domKey: string, runId: string, candidate: unknown): void
   framingState(domKey: string, c?: unknown): unknown
   versionStrip(domKey: string, c: unknown, tr?: Tr): void
   sayIn(tr: Tr): (key: string, fallback: string) => string
-  selectClipTab(domKey: string, tab: string): void
   switchCardVersion(card: Card, verId: string, tr: Tr): unknown
-  clipTabClear(): unknown
-  panelActions(): unknown
-  footagePort(): unknown
   titleStyleMeta(): unknown
   reducedMotion(): boolean
 }
@@ -248,18 +243,67 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage) 
     cards: () => document.querySelectorAll<Card>('#clipsList .clip'),
     twins: card => page().twinCards(card),
     selectTab: tab => session.selectTab(tab),
-    tabOpened: (card, tab) => page().tabOpened(card, tab),
+    tabOpened: (card, tab) => tabOpened(card, tab),
     reducedMotion: () => page().reducedMotion(),
     frame: fn => requestAnimationFrame(fn),
     language: () => page().currentTr(),
     t: (tr, key, fallback) => page().t(tr as Tr, key, fallback),
-    subStyleName: (tr, style) => page().subStyleName(tr as Tr, style),
-    subPositionName: (tr, position) => page().subPositionName(tr as Tr, position),
+    subStyleName: (tr, style) => subStyleName(tr as Tr, style),
+    subPositionName: (tr, position) => subPositionName(tr as Tr, position),
   })
+
+  /* Крестик на кнопке вкладки: убрать функцию из видео — clipTabClear. Те же
+     действия, что у «Убрать заголовок», выключателя субтитров, «Сбросить
+     цветокор», снятия трека и «Убрать вставку» в панелях. Решения, общие у
+     пары карточек одного момента (заголовок, субтитры, цвет), — к обеим. */
+  const clipTabClear = createClipTabClear({
+    twinCards: card => page().twinCards(card),
+    titleStyles: titleStyleStore,
+    subtitleStates: subtitleSelectionStore,
+    storeSubtitleState: (card, state) => subtitles.store(card, state),
+    applySubtitlePreview: card => page().applySubtitlePreview(card),
+    colorGrades: colorGradeStore,
+    colorDefaults: () => colorDefaults(page().titleStyleMeta()),
+    syncTwinColor: (card, values) => color.syncTwins(card, values as Loose),
+    applyColorPreview: card => color.applyPreview(card),
+    isMusicPlaying: card => music.musicPlay.card === card,
+    stopMusic: () => music.stopMusic(),
+    saveMusicPick: (card, pick) => music.saveMusicPick(card, pick),
+    syncMusicPick: card => music.syncMusicPick(card),
+    footageSelectionStore,
+    commitFootage: card => footagePicks.commit(card),
+    syncFootagePick: card => footagePicks.sync(card),
+    syncDownloadCta: card => decor.syncCta(card),
+  })
+
+  /* Подписи стиля и положения субтитров — tabSummary; словарь страницы. */
+  function subStyleName(tr: Tr, style: string): string {
+    return subStyleLabel(page().sayIn(tr), style)
+  }
+  function subPositionName(tr: Tr, position: string): string {
+    return subPositionLabel(page().sayIn(tr), position)
+  }
+
+  /* Вкладка открыта (null — все свёрнуты): списки панели грузятся по открытию.
+     Чарт — только когда «Музыку» открыли: большинство клипов скачивают без
+     неё, и ходить за списком на каждое окно незачем. Библиотека вставок — так же. */
+  function tabOpened(card: Card | null, tab: string | null): void {
+    if (!card) return
+    if (tab === 'music') music.fillMusicList(card)
+    if (tab === 'footage') footagePicks.fillGrid(card)
+  }
+
+  /* Щелчок по кнопке вкладки: открыть, повторный — свернуть. Панели прячет и
+     показывает React по editorSession. */
+  function selectClipTab(domKey: string, tab: string): void {
+    session.toggleTab(tab)
+    tabOpened(page().stageCard(domKey), session.getSnapshot().tab)
+  }
 
   return {
     titleStyle, titleText, subtitles, color, music,
     footageCatalog, footagePicks, footageFiles, footageMedia, bakedDecor, decor,
+    clipTabClear, subStyleName, subPositionName, tabOpened, selectClipTab,
   }
 }
 
@@ -271,7 +315,8 @@ export function createEditorCardPage(
   provider: EditorProvider, late: LatePage, cards: EditorPageCards, actions: EditorPageActions,
 ) {
   const page = () => pageApi(late)
-  return createClipCardPageActions({
+  const { framingActions } = actions.editorOperations
+  const cardPage = createClipCardPageActions({
     titleStyleActions: cards.titleStyle,
     colorGradeState: (domKey: string, initial: unknown = null) => cards.color.state(domKey, initial as Loose),
     runId: () => actions.runResults.runId,
@@ -285,12 +330,12 @@ export function createEditorCardPage(
     stageCard: (key: string) => page().stageCard(key),
     sayIn: (tr: Tr) => page().sayIn(tr),
     ratings: actions.clipRatings,
-    selectClipTab: (domKey: string, tab: string) => page().selectClipTab(domKey, tab),
-    clipTabClear: () => page().clipTabClear(),
+    selectClipTab: (domKey: string, tab: string) => cards.selectClipTab(domKey, tab),
+    clipTabClear: () => cards.clipTabClear,
     versionActions: actions.versionActions,
-    panelActions: () => page().panelActions(),
+    panelActions: () => panelActions,
     musicPort: () => cards.music.musicPort,
-    footagePort: () => page().footagePort(),
+    footagePort: () => footagePort,
     currentTr: () => page().currentTr(),
     switchCardVersion: (card: Card, verId: string, tr: Tr) => page().switchCardVersion(card, verId, tr),
     handleFootageVideoError: (card: Card, video: HTMLVideoElement) => cards.footageMedia.handleVideoError(card, video),
@@ -302,6 +347,37 @@ export function createEditorCardPage(
     runSnapshot: provider.runSnapshot,
     t: (tr: Tr, key: string, fallback: string) => page().t(tr, key, fallback),
   })
+  const withCard = (key: string, act: (card: Card) => void) => cardPage.withCard(key, act)
+
+  /* Правки в панелях заголовка, цвета, кадра и субтитров (cardPanels, порции
+     5.6.5а и 5.6.5б): панель знает ключ карточки, страница — что правка
+     значит для пары карточек момента, вшитого и превью. */
+  const panelActions = {
+    titleChange: (key: string, change: Loose) => withCard(key, card => cards.titleStyle.change(card, change)),
+    titleReturn: (key: string) => withCard(key, card => cardPage.returnTitle(card)),
+    titleReset: (key: string) => withCard(key, card => cards.titleStyle.reset(card)),
+    titlePreset: (key: string, values: Loose) => withCard(key, card => cards.titleStyle.preset(card, values)),
+    colorChange: (key: string, name: string, value: Loose) => withCard(key, card => cards.color.change(card, name, value)),
+    colorReset: (key: string) => withCard(key, card => cards.color.reset(card)),
+    frameRerender: (key: string) => withCard(key, card => framingActions.rerender(card, page().currentTr())),
+    subtitleChange: (key: string, change: Loose) => withCard(key, card => cards.subtitles.change(card, change)),
+  }
+
+  /* Вкладка «Вставка» карточки (footagePanels, порция 5.6.5г): панель знает
+     ключ карточки, страница — подготовку ролика, память выбора и кадр. */
+  const { footageCatalog, footagePicks, footageFiles } = cards
+  const footagePort = {
+    catalog: footageCatalog,
+    release: (key: string) => footageCatalog.dispose(key),
+    added: (key: string, item: Loose) => footagePicks.added(key, item),
+    pick: (key: string, id: string) => withCard(key, card => footagePicks.pick(card, id)),
+    remove: (key: string, id: string) => withCard(key, card => footageFiles.remove(card, id)),
+    position: (key: string, position: Loose) => withCard(key, card => footagePicks.position(card, position)),
+    value: (key: string, name: string, value: Loose) => withCard(key, card => footagePicks.value(card, name, value)),
+    clear: (key: string) => withCard(key, card => footagePicks.clear(card)),
+  }
+
+  return cardPage
 }
 
 export type EditorCardPage = ReturnType<typeof createEditorCardPage>
