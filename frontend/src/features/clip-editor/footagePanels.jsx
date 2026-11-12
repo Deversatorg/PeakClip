@@ -46,6 +46,7 @@ function CardFootageCatalog({ domKey, port }) {
   port.catalog.ensure(domKey);
   useEffect(() => () => port.release(domKey), [port, domKey]);
   return <ConnectedFootageCatalog controller={port.catalog} selectionStore={footageSelectionStore} domKey={domKey}
+    pageSignal={port.signal}
     onAdded={item => port.added(domKey, item)}
     onPick={id => port.pick(domKey, id)}
     onDelete={id => port.remove(domKey, id)} />;

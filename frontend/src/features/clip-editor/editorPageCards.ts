@@ -443,7 +443,7 @@ export type EditorPageCards = ReturnType<typeof createEditorPageCards>
 /* Модель карточки для оболочки React — clipCardPageActions. Собирается после
    действий страницы (6.6г-а3): ей нужны оценки, версии и экспорт. */
 export function createEditorCardPage(
-  provider: EditorProvider, text: PageText, cards: EditorPageCards, actions: EditorPageActions,
+  provider: EditorProvider, text: PageText, cards: EditorPageCards, actions: EditorPageActions, signal?: AbortSignal,
 ) {
   const { t, currentTr, sayIn } = text
   const { titleBurn } = actions.editorOperations
@@ -500,6 +500,7 @@ export function createEditorCardPage(
   const { footageCatalog, footagePicks, footageFiles } = cards
   const footagePort = {
     catalog: footageCatalog,
+    signal,
     release: (key: string) => footageCatalog.dispose(key),
     added: (key: string, item: Loose) => footagePicks.added(key, item),
     pick: (key: string, id: string) => withCard(key, card => footagePicks.pick(card, id)),

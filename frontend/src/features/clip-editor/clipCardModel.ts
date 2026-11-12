@@ -116,6 +116,8 @@ export interface MusicPort {
  * кадр поверх плеера). */
 export interface FootagePort {
   catalog: FootageCatalogController
+  /** Card replacement keeps a request alive; page release makes its reply inert. */
+  signal?: AbortSignal
   /** Карточку сняли: её раздел библиотеки больше не нужен. */
   release(domKey: string): void
   added(domKey: string, item: object): void
