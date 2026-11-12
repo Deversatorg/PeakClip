@@ -278,4 +278,3 @@ function renderClips(clips: RunClip[], partial: boolean, follow: string | null =
 }
   return renderClips
 }
-
