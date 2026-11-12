@@ -362,8 +362,8 @@ export default {
     {
       id: 'legacy-replace-calls-extend',
       file: 'legacy.js',
-      from: 'return replaceAllowedOf(runRules())',
-      to: 'return extendAllowedOf(runRules())',
+      from: 'return replaceAllowedPage(runRules());',
+      to: 'return extendAllowedPage(runRules());',
     },
     { id: 'legacy-run-rules-single', file: 'legacy.js', from: 'single: runFlags.single', to: 'single: runFlags.union' },
     { id: 'legacy-refusal-loses-quota', file: 'legacy.js', from: 'quota: quotaRefusal', to: "quota: () => ''" },

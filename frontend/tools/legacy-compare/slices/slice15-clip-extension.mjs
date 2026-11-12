@@ -389,13 +389,13 @@ export default {
     { id: 'moments-replace-without-target', file: 'features/clips/momentsPanelState.ts',
       from: '      if (!target) { if (field && field.focus) field.focus(); return }\n', to: '' },
     // --- legacy.js
-    { id: 'ext-follow-lost', file: 'legacy.js',
-      from: '    if (follow) openStage(follow);', to: '' },
+    { id: 'ext-follow-lost', file: 'features/clips/clipExtensionPage.ts',
+      from: '    if (follow) ports.openStage(follow)', to: '' },
     // С 6.2 выбор карточки идёт в сессию вместе с перерисовкой: без follow окно
     // осталось бы на заменённом клипе.
-    { id: 'legacy-replace-follow-lost', file: 'legacy.js',
-      from: '    renderClips(clips, false, follow);', to: '    renderClips(clips, false);' },
-    { id: 'ext-not-stopped-when-idle', file: 'legacy.js',
-      from: '  if (!extensionBusy()) stopExtensionWatch();', to: '' },
+    { id: 'legacy-replace-follow-lost', file: 'features/clips/clipExtensionPage.ts',
+      from: '    ports.renderClips(clips, false, follow)', to: '    ports.renderClips(clips, false, null)' },
+    { id: 'ext-not-stopped-when-idle', file: 'features/clips/clipExtensionPage.ts',
+      from: '  if (!ports.extension.busy()) ports.stopWatch()', to: '' },
   ],
 }
