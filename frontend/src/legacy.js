@@ -104,11 +104,9 @@ import { subtitleNoteStore } from './features/clip-editor/subtitleNoteStore';
 import { DecorBaselineStore, NO_DECOR, sameDecor } from './features/clip-editor/decorModel';
 import { StageMedia } from './features/clip-editor/stageMedia';
 import { createStageController } from './features/clip-editor/stageController';
-import { refreshExpiredMedia } from './shared/media/refreshExpiredMedia';
 import { musicPicks } from './features/clip-editor/musicPickStore';
 import { createRunResults } from './features/run/runResults';
 import { ownerTag } from './shared/storage/runMark';
-import { healthStore } from './features/run/healthStore';
 // Входы ленты из карточки — musicLanePage; расчёты — shared/media/musicLane.
 import { PREVIEW_SECONDS } from './shared/media/musicLane';
 import { laneReady, musicFragment } from './features/clip-editor/musicLanePage.js';
@@ -218,7 +216,7 @@ export function initLegacy(editorProvider, page) {
     syncCta: card => syncDownloadCta(card),
     preview: card => applySubtitlePreview(card),
   });
-  // Слушатели страницы снимаются по этому сигналу (контекст страницы).
+  // Слушатель смены аккаунта остаётся с проводкой удаления клипов.
   const pageSignal = page.view.signal;
   const editorSession = page.view.session;
   // Задание и последний список клипов с сервера — у провайдера страницы
@@ -352,46 +350,11 @@ function showBanner(text) {
 }
 
 
-// Landing sections fade in once as they scroll into view. A plain scroll
-// check (not IntersectionObserver) is deliberate: the fade must never be the
-// reason a block stays invisible, and this reveals on every scroll/resize
-// tick regardless of observer quirks in embedded or backgrounded views.
-(function reveals() {
-  const items = [...document.querySelectorAll('.reveal')];
-  if (REDUCED) { items.forEach(el => el.classList.add('in')); return; }
-
-  let queued = false;
-  function check() {
-    queued = false;
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i].getBoundingClientRect().top < window.innerHeight * 0.92) {
-        items[i].classList.add('in');
-        items.splice(i, 1);
-      }
-    }
-    if (!items.length) {
-      window.removeEventListener('scroll', onTick);
-      window.removeEventListener('resize', onTick);
-    }
-  }
-  function onTick() { if (!queued) { queued = true; requestAnimationFrame(check); } }
-
-  window.addEventListener('scroll', onTick, { passive: true, signal: pageSignal });
-  window.addEventListener('resize', onTick, { signal: pageSignal });
-  check();
-})();
-
-
 // Удалять клипы есть где только у сервиса: локальный инструмент держит
 // прогон в памяти и кнопок удаления не показывает. На любой странице, а не
 // только в старой форме: без этого колода формы по умолчанию не показывала
 // удаления, дорезки и замены (этап 5, порция 5.1). В истории колоды нет, и
 // manageAllowed там всё равно ложно.
-void healthStore.load().then(({ data }) => {
-  SERVICE_MODE = !!data && data.auth === true;
-  syncManage();
-}).catch(() => {});
-
 
 function askToSignIn() {
   window.dispatchEvent(new CustomEvent('peakclip:need-account'));
@@ -466,15 +429,6 @@ function momentCard(moment) {
   return card && best <= 3 ? card : null;
 }
 
-
-window.addEventListener('peakclip:lang', () => {
-  // Та же причина, что и выше: списка моментов и окна клипа нет на других
-  // страницах, а смену языка они получают вместе со всеми.
-  if (!document.getElementById('clipsList')) return;
-  // Счётчик сцены собран из словаря («2 из 10»), а не из разметки: обход по
-  // data-i18n до него не доходит.
-  syncStage();
-}, { signal: pageSignal });
 
 
 /* ---------------- Готовые клипы ----------------
@@ -1009,7 +963,6 @@ function syncDownloadCta(card) { decorActions.syncCta(card); }
 function setDownloadBusy(card, busy) { decorActions.setBusy(card, busy); }
 function unbakedCards() { return decorActions.unbakedCards(); }
 function closeDownloadMenu(card) { decorActions.closeMenu(card); }
-function handleCtaSync(e) { decorActions.syncSoon(e.target); }
 
 const cardPageActions = createClipCardPageActions({
   titleStyleActions, colorGradeState, runId: () => runResults.runId,
@@ -1762,10 +1715,6 @@ function burnSingleCard(card, tr) {
   return titleBurn.burn(card, tr);
 }
 
-for (const handler of [handleCtaSync]) {
-  document.addEventListener('click', handler, { signal: pageSignal });
-}
-
 // React owns the dialog controls and native close event. The card and media
 // operations stay here until the editor controller is migrated.
 const stopStageCommands = editorProvider.bindStage({
@@ -1804,8 +1753,6 @@ peakChartStore.setPort({
     if (card) openStage(card.dataset.clipKey);
   },
 });
-
-document.addEventListener('input', handleCtaSync, { signal: pageSignal });
 
 function renderPlot(url) {
   if (!url) return;
@@ -1866,23 +1813,17 @@ function renderPlot(url) {
     settle: (jobId, data) => runResults.settle(jobId, data),
   });
 
-  const downloadClickHandler = (event) => {
-    const btn = event.target.closest('.clip__download, a[download]');
-    if (!btn || !btn.href) return;
-    if (btn.href.startsWith('blob:') || btn.href.startsWith('data:')) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-    exportActions.startDownload(btn);
-  };
-  document.addEventListener('click', downloadClickHandler, { signal: pageSignal });
-  // Media errors do not bubble, so this page listens during capture only.
-  document.addEventListener('error', refreshExpiredMedia, { capture: true, signal: pageSignal });
-
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
   // Страница ушла (editorHost.dispose): летящее открытие больше не её — ни
   // окна на чужой странице, ни вшивания с «Вшить и скачать» (M03, порция 5.2).
-  return { openRunForEditing: historyOpen.open, dispose: () => {
+  return { openRunForEditing: historyOpen.open, effects: {
+    reducedMotion: REDUCED,
+    serviceMode: enabled => { SERVICE_MODE = enabled; },
+    syncManage,
+    syncStage,
+    syncCta: target => decorActions.syncSoon(target),
+    startDownload: link => exportActions.startDownload(link),
+  }, dispose: () => {
     historyOpen.dispose();
     stopResults();
     stopStageCommands();

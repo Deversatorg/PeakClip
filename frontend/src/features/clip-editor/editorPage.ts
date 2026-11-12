@@ -1,5 +1,6 @@
 import { initLegacy } from '../../legacy'
 import { createEditorPageContext } from './editorPageContext'
+import { startEditorPageEffects } from './editorPageEffects'
 import type { EditorProvider } from './editorProvider'
 import type { EditorRuntime } from './editorRuntime'
 
@@ -14,6 +15,7 @@ import type { EditorRuntime } from './editorRuntime'
 export function startEditorPage(provider: EditorProvider): EditorRuntime {
   const { page, release } = createEditorPageContext(provider)
   const legacy = initLegacy(provider, page)
+  startEditorPageEffects(page, legacy.effects)
   return {
     openRunForEditing: legacy.openRunForEditing,
     dispose() {
