@@ -1,8 +1,38 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createMusicPageActions } from './musicPageActions.js'
 import { musicPicks } from './musicPickStore'
+import { musicPanelStore } from './musicPanelStore'
 
 afterEach(() => musicPicks.clear())
+
+it('releases page audio and ignores late catalog flags after leaving', async () => {
+  const { card, actions } = setup(true)
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  let resolveTrends!: (value: { burn: boolean; full: boolean; tracks: never[] }) => void
+  const oldFetch = vi.fn(() => new Promise(resolve => { resolveTrends = resolve }))
+  const old = createMusicPageActions({
+    stageCard: () => card, withCard: (_key: string, action: (node: HTMLElement) => void) => action(card),
+    syncDownloadCta: vi.fn(), currentTr: () => ({}), t: (_tr: object, _key: string, text: string) => text,
+    fetchJson: oldFetch, MUSIC_TRENDS_ENABLED: true, musicFragment: () => ({ start: 0, length: 5, offset: 0 }),
+    laneReady: () => false, previewSeconds: 30, getStorage: () => localStorage, copyName: vi.fn(),
+  })
+  try {
+    old.musicPlay.listen({ card, trackId: 'old', url: '/old.mp3' })
+    const loading = old.musicPort.catalog.loadTrends()
+    musicPanelStore.setBurn(true)
+    old.dispose()
+    expect(pause).toHaveBeenCalled()
+    resolveTrends({ burn: false, full: false, tracks: [] })
+    await loading
+    expect(musicPanelStore.getSnapshot().burn).toBe(true)
+  } finally {
+    actions.musicPlay.stop()
+    pause.mockRestore()
+    play.mockRestore()
+    musicPanelStore.setBurn(null)
+  }
+})
 
 function setup(enabled: boolean) {
   const card = document.createElement('article')
