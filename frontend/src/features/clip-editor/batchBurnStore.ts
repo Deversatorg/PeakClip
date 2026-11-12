@@ -59,6 +59,8 @@ export function createBatchBurnStore(timers: BatchBurnTimers = realTimers) {
       return () => { listeners.delete(listener) }
     },
     setPort(next: BatchBurnPort | null) { port = next },
+    /** Снятая страница отпускает свой порт. Порт следующей страницы остаётся. */
+    releasePort(owner: BatchBurnPort) { if (port === owner) port = null },
     /** Первый щелчок: спросить «точно?». Висящий итог уступает вопросу. */
     arm() {
       if (state.running || state.armed) return

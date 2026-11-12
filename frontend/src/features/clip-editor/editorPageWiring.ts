@@ -1,7 +1,7 @@
 import { loadAccount } from '../../useAccount.js'
 import { loadTitleStyleMeta } from '../../titleStyle.js'
 import { ownerTag } from '../../shared/storage/runMark'
-import { peakChartStore } from '../clips/peakChartStore'
+import { peakChartStore, type PeakClipPort } from '../clips/peakChartStore'
 import { batchBurnStore } from './batchBurnStore'
 import { bindEditorPageCommands } from './editorPageCommands'
 import { createEditorPageHistory } from './editorPageHistory'
@@ -85,16 +85,18 @@ export function wireEditorPage(page: EditorPageContext): EditorPageWiring {
 
   // «Вшить во все клипы» в шапке колоды — React (BurnAllButton): подтверждённый
   // щелчок запускает тот же пакет, что и меню карточки.
-  batchBurnStore.setPort({ burnAll: () => exportActions.burnAllCards(currentTr(), null) })
+  const batchBurnPort = { burnAll: () => exportActions.burnAllCards(currentTr(), null) }
+  batchBurnStore.setPort(batchBurnPort)
 
   // Номер момента на графике (React, PeaksIsland) открывает клип через этот порт.
-  peakChartStore.setPort({
+  const peakClipPort: PeakClipPort = {
     hasClip: moment => !!view.momentCard(moment),
     openClip: moment => {
       const card = view.momentCard(moment)
       if (card) openStage(card.dataset.clipKey)
     },
-  })
+  }
+  peakChartStore.setPort(peakClipPort)
 
   /* Человек вышел или вошёл другой: отложенные удаления прежнего владельца
      не доходят от имени нового. Тот же человек после истёкшей сессии — не
@@ -178,6 +180,10 @@ export function wireEditorPage(page: EditorPageContext): EditorPageWiring {
     dispose() {
       historyOpen.dispose()
       stopPageCommands()
+      // Хранилища общие для всех страниц: снятая не должна отвечать за кнопки
+      // следующей. Порт снимается, только если он всё ещё этой страницы.
+      batchBurnStore.releasePort(batchBurnPort)
+      peakChartStore.releasePort(peakClipPort)
       // Слушатели страницы и оболочки карточек снимает editorPage (release).
     },
   }

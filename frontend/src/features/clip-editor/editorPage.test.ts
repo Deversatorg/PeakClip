@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createEditorProvider } from './editorProvider'
 import { startEditorPage } from './editorPage'
+import { batchBurnStore, type BatchBurnPort } from './batchBurnStore'
+import { peakChartStore, type PeakClipPort } from '../clips/peakChartStore'
 
 /* Старт и снятие страницы редактора (6.6г-а). Канал результатов отдаёт
    накопленные ответы сразу при привязке — в конце сборки страницы. Поэтому
@@ -50,4 +52,36 @@ it('прогон, пришедший до старта, раскладывает
   // Снятая страница больше не принимает результаты: они ждут следующую.
   provider.results.snapshot('job-2', { run_id: 'run-2', status: 'done', clips: [clip(3)] })
   expect(provider.runSnapshot.jobId).toBe('job-1')
+})
+
+it('снятая страница отпускает кнопки графика и «Вшить во все»; поздно снятая не трогает следующую', () => {
+  const burnPorts = vi.spyOn(batchBurnStore, 'setPort')
+  const chartPorts = vi.spyOn(peakChartStore, 'setPort')
+  const first = startEditorPage(createEditorProvider())
+  const second = startEditorPage(createEditorProvider())
+  const burn = burnPorts.mock.calls.at(-1)![0] as BatchBurnPort
+  const chart = chartPorts.mock.calls.at(-1)![0] as PeakClipPort
+  const burnAll = vi.spyOn(burn, 'burnAll').mockImplementation(() => {})
+  const openClip = vi.spyOn(chart, 'openClip').mockImplementation(() => {})
+  peakChartStore.setMoments([{ index: 1, at: 300 }])
+
+  // Первая страница снята после старта второй: кнопки отвечают второй.
+  first.dispose?.()
+  batchBurnStore.arm()
+  batchBurnStore.confirm()
+  peakChartStore.openClip(0)
+  expect(burnAll).toHaveBeenCalledOnce()
+  expect(openClip).toHaveBeenCalledOnce()
+
+  // Вторая снята: до следующего старта кнопки не зовут ушедшую страницу.
+  second.dispose?.()
+  batchBurnStore.arm()
+  batchBurnStore.confirm()
+  peakChartStore.openClip(0)
+  expect(burnAll).toHaveBeenCalledOnce()
+  expect(openClip).toHaveBeenCalledOnce()
+  batchBurnStore.disarm()
+  peakChartStore.reset()
+  burnPorts.mockRestore()
+  chartPorts.mockRestore()
 })

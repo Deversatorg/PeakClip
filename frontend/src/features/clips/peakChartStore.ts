@@ -81,6 +81,12 @@ export function createPeakChartStore() {
       port = next
       set({ clips: state.clips + 1 })
     },
+    /** Снятая страница отпускает свой порт. Порт следующей страницы остаётся. */
+    releasePort(owner: PeakClipPort) {
+      if (port !== owner) return
+      port = null
+      set({ clips: state.clips + 1 })
+    },
     hasClip(index: number) {
       const moment = state.moments?.[index]
       return !!moment && !!port && port.hasClip(moment)

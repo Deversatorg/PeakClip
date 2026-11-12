@@ -74,3 +74,17 @@ it('a new run drops whatever the batch showed', () => {
   store.confirm()
   expect(burns).toBe(0)
 })
+
+it('a page lets go only of its own port: a late release keeps the next page answering', () => {
+  const next = { burnAll: () => { burns += 10 } }
+  const gone = { burnAll: () => { burns += 100 } }
+  store.setPort(next)
+  store.releasePort(gone)
+  store.arm()
+  store.confirm()
+  expect(burns).toBe(10)
+  store.releasePort(next)
+  store.arm()
+  store.confirm()
+  expect(burns, 'released — nobody burns').toBe(10)
+})
