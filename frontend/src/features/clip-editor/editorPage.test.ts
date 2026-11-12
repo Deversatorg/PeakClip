@@ -90,9 +90,9 @@ it('снятая страница отпускает кнопки графика
 it('поздно снятая страница прекращает свой опрос дорезки, оставляя один опрос новой', async () => {
   document.body.insertAdjacentHTML('beforeend', '<div id="clipDeck"></div>')
   const health = vi.spyOn(healthStore, 'load').mockResolvedValue({ data: { auth: true } } as never)
-  const intervals: { ms: number; stopped: boolean }[] = []
-  const start = vi.spyOn(globalThis, 'setInterval').mockImplementation((_fn, ms) => {
-    intervals.push({ ms: Number(ms), stopped: false })
+  const intervals: { fn: () => unknown; ms: number; stopped: boolean }[] = []
+  const start = vi.spyOn(globalThis, 'setInterval').mockImplementation((fn, ms) => {
+    intervals.push({ fn: fn as () => unknown, ms: Number(ms), stopped: false })
     return intervals.length as unknown as ReturnType<typeof setInterval>
   })
   const stop = vi.spyOn(globalThis, 'clearInterval').mockImplementation(id => {
@@ -117,6 +117,12 @@ it('поздно снятая страница прекращает свой о�
     expect(liveExtensions()).toBe(2)
     first.dispose()
     expect(liveExtensions(), 'старая страница больше не опрашивает тот же прогон').toBe(1)
+    const before = vi.mocked(globalThis.fetch).mock.calls.length
+    const live = intervals.find(({ ms, stopped }) => ms === 2000 && !stopped)
+    await live?.fn()
+    const jobGets = vi.mocked(globalThis.fetch).mock.calls.slice(before)
+      .filter(([url]) => String(url).startsWith('/api/jobs/job-1'))
+    expect(jobGets, 'один такт новой страницы даёт один GET дорезки').toHaveLength(1)
     second.dispose()
     expect(liveExtensions(), 'после ухода со страницы нет опроса дорезки').toBe(0)
   } finally {
