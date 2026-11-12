@@ -4,6 +4,13 @@ import { startEditorPage } from './editorPage'
 import { batchBurnStore, type BatchBurnPort } from './batchBurnStore'
 import { peakChartStore, type PeakClipPort } from '../clips/peakChartStore'
 import { healthStore } from '../run/healthStore'
+import { loadTitleStyleMeta } from '../../titleStyle.js'
+import { titleStyleMetaStore } from './titleStyleMetaStore'
+
+vi.mock('../../titleStyle.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../titleStyle.js')>()),
+  loadTitleStyleMeta: vi.fn(() => Promise.resolve(null)),
+}))
 
 /* Старт и снятие страницы редактора (6.6г-а). Канал результатов отдаёт
    накопленные ответы сразу при привязке — в конце сборки страницы. Поэтому
@@ -85,6 +92,25 @@ it('снятая страница отпускает кнопки графика
   peakChartStore.reset()
   burnPorts.mockRestore()
   chartPorts.mockRestore()
+})
+
+it('поздние метаданные ушедшей страницы не перезаписывают метаданные следующей', async () => {
+  let resolveOld!: (value: object | null) => void
+  let resolveNew!: (value: object | null) => void
+  vi.mocked(loadTitleStyleMeta)
+    .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+    .mockImplementationOnce(() => new Promise(resolve => { resolveNew = resolve }))
+  const oldPage = startEditorPage(createEditorProvider())
+  const newPage = startEditorPage(createEditorProvider())
+  oldPage.dispose?.()
+  const fresh = { profiles: { fresh: {} } }
+  resolveNew(fresh)
+  await Promise.resolve()
+  expect(titleStyleMetaStore.getSnapshot()).toBe(fresh)
+  resolveOld({ profiles: { old: {} } })
+  await Promise.resolve()
+  expect(titleStyleMetaStore.getSnapshot()).toBe(fresh)
+  newPage.dispose?.()
 })
 
 it('поздно снятая страница прекращает свой опрос дорезки, оставляя один опрос новой', async () => {
