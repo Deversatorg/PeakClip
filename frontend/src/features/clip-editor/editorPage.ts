@@ -9,17 +9,25 @@ import type { EditorRuntime } from './editorRuntime'
    переезжает сюда частями, legacy.js получает готовый контекст и в конце
    этапа исчезает (план 6.6г в 86-stage6.md).
 
-   Снятие в прежнем порядке: сначала то, что сняла бы страница (открытие из
-   истории, результаты, команды окна и набора), затем слушатели страницы и
-   оболочки карточек. */
+   Канал результатов привязывается здесь, после сборки (6.6г-а2): накопленные
+   ответы прогона он отдаёт сразу, и раскладка идёт по собранной странице.
+
+   Снятие: то, что снимает страница (открытие из истории, команды окна и
+   набора), затем канал результатов, слушатели страницы и оболочки карточек.
+   Всё синхронно: между шагами событий нет. */
 export function startEditorPage(provider: EditorProvider): EditorRuntime {
   const { page, release } = createEditorPageContext(provider)
   const legacy = initLegacy(provider, page)
+  // Канал отдаёт накопленные ответы прогона сразу при привязке: раскладывать
+  // их можно только по собранной странице, с функциями для портов карточки.
+  if (!page.late.api) throw new Error('initLegacy не отдал функции страницы для действий карточки')
+  const stopResults = provider.resultChannel.bind(legacy.results)
   startEditorPageEffects(page, legacy.effects)
   return {
     openRunForEditing: legacy.openRunForEditing,
     dispose() {
       legacy.dispose()
+      stopResults()
       release()
     },
   }

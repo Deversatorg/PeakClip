@@ -1,10 +1,7 @@
 import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import { titleStyleStore } from './features/clip-editor/titleStyleStore';
-import { createTitleStyleActions } from './features/clip-editor/titleStyleActions';
-import { createTitleTextActions } from './features/clip-editor/titleTextActions';
 import { createDecorActions } from './features/clip-editor/decorActions';
-import { createSubtitleCardActions } from './features/clip-editor/subtitleCardActions';
 import { createFootagePickActions } from './features/clip-editor/footagePickActions';
 import { createFootageFileActions } from './features/clip-editor/footageFileActions';
 import { clearCardStores } from './features/clip-editor/cardStores';
@@ -77,10 +74,7 @@ import {
 } from './features/clip-editor/clipLinksPage';
 import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
 import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
-import {
-  loadTitleStyleMeta, defaultsFor,
-  rememberStyle, recallStyle, pickStyle,
-} from './titleStyle.js';
+import { loadTitleStyleMeta, pickStyle } from './titleStyle.js';
 import {
   colorDefaults, parseColorGrade, pickColorGrade,
 } from './colorGrade.js';
@@ -100,7 +94,6 @@ import {
   normalizeSubState, burnedSubtitles,
 } from './features/clip-editor/subtitleModel';
 import { subtitleSelectionStore } from './features/clip-editor/subtitleSelectionStore';
-import { subtitleNoteStore } from './features/clip-editor/subtitleNoteStore';
 import { DecorBaselineStore, NO_DECOR, sameDecor } from './features/clip-editor/decorModel';
 import { StageMedia } from './features/clip-editor/stageMedia';
 import { createStageController } from './features/clip-editor/stageController';
@@ -178,44 +171,10 @@ const subtitleStates = subtitleSelectionStore;
    (startEditorPage, 6.6г-а): он создаёт контекст страницы (page) и снимает
    его после dispose ниже. */
 export function initLegacy(editorProvider, page) {
-  /* Оформление заголовка карточки: снимок, правка, пресет, сброс, вшитое в
-     версию — features/clip-editor/titleStyleActions (6.4а). Здесь — метаданные
-     стилей, память правок и карточки страницы. */
-  const titleStyleActions = createTitleStyleActions({
-    styles: titleStyles,
-    defaults: styleId => defaultsFor(titleStyleMeta, styleId),
-    profile: card => clipTitleProfile(card),
-    recall: () => recallStyle(),
-    remember: values => rememberStyle(values),
-    pick: style => pickStyle(style),
-    cards: () => document.querySelectorAll('.clip'),
-    twins: card => twinCards(card),
-    showOverlay: key => titleOverlayViewStore.setHidden(key, false),
-    syncCta: card => syncDownloadCta(card),
-  });
-  // Ввод и Enter в поле названия — features/clip-editor/titleTextActions (6.4б).
-  const titleTextActions = createTitleTextActions({
-    twins: card => twinCards(card),
-    title: card => clipTitle(card),
-    setTitle: (card, text) => setClipTitle(card, text),
-    syncCta: card => syncDownloadCta(card),
-    showOverlay: key => titleOverlayViewStore.setHidden(key, false),
-    syncTile: card => syncTileTitle(card),
-    reveal: card => titleStyleActions.reveal(card),
-    burn: card => burnSingleCard(card, currentTr()),
-    appliedText: () => t(currentTr(), 'js_title_applied',
-      'Название обновлено в превью. «Вшить и скачать» запишет его в файл, Ctrl+Enter — только вшить.'),
-  });
-  // Субтитры карточки: подпись окна, выбор пары, блок прожига —
-  // features/clip-editor/subtitleCardActions (6.4д).
-  const subtitleActions = createSubtitleCardActions({
-    states: subtitleStates,
-    notes: subtitleNoteStore,
-    openCard: key => stageCard(key),
-    twins: card => twinCards(card),
-    syncCta: card => syncDownloadCta(card),
-    preview: card => applySubtitlePreview(card),
-  });
+  // Действия карточки собирает вход страницы (editorPageCards, 6.6г-а2).
+  const titleStyleActions = page.cards.titleStyle;
+  const titleTextActions = page.cards.titleText;
+  const subtitleActions = page.cards.subtitles;
   // Слушатель смены аккаунта остаётся с проводкой удаления клипов.
   const pageSignal = page.view.signal;
   const editorSession = page.view.session;
@@ -1807,16 +1766,22 @@ function renderPlot(url) {
     },
   });
 
-  const stopResults = editorProvider.resultChannel.bind({
-    reset: expect => runResults.reset(expect),
-    snapshot: (jobId, data) => runResults.snapshot(jobId, data),
-    settle: (jobId, data) => runResults.settle(jobId, data),
-  });
+  // Функции страницы для портов действий карточки (editorPageCards).
+  page.late.api = {
+    twinCards, syncDownloadCta, clipTitleProfile, clipTitle, setClipTitle, syncTileTitle,
+    burnSingleCard, stageCard, applySubtitlePreview, currentTr, t,
+  };
 
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
   // Страница ушла (editorHost.dispose): летящее открытие больше не её — ни
   // окна на чужой странице, ни вшивания с «Вшить и скачать» (M03, порция 5.2).
-  return { openRunForEditing: historyOpen.open, effects: {
+  // Канал результатов привязывает вход страницы (editorPage), когда сборка
+  // закончена: накопленные ответы прогона раскладываются прямо при привязке.
+  return { openRunForEditing: historyOpen.open, results: {
+    reset: expect => runResults.reset(expect),
+    snapshot: (jobId, data) => runResults.snapshot(jobId, data),
+    settle: (jobId, data) => runResults.settle(jobId, data),
+  }, effects: {
     reducedMotion: REDUCED,
     serviceMode: enabled => { SERVICE_MODE = enabled; },
     syncManage,
@@ -1825,7 +1790,6 @@ function renderPlot(url) {
     startDownload: link => exportActions.startDownload(link),
   }, dispose: () => {
     historyOpen.dispose();
-    stopResults();
     stopStageCommands();
     stopManageCommands();
     // Слушатели страницы и оболочки карточек снимает editorPage (release).
