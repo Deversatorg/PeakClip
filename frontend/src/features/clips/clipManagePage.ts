@@ -24,7 +24,7 @@ interface ElementLike {
   hidden?: boolean
   disabled?: boolean
   textContent?: string | null
-  setAttribute?(name: string, value: string): void
+  setAttribute(name: string, value: string): void
 }
 
 export function syncManagePage(ports: {
@@ -33,6 +33,7 @@ export function syncManagePage(ports: {
   extendAllowed(): boolean
   sequential(): boolean
   setManage(allowed: boolean, replaceAllowed: boolean): void
+  setStageVisibility(removeVisible: boolean, replaceVisible: boolean): void
   element(id: string): ElementLike | null
   translate(key: string, fallback: string): string
   closeMoments(): void
@@ -40,10 +41,7 @@ export function syncManagePage(ports: {
 }): void {
   const on = ports.manageAllowed()
   ports.setManage(on, ports.replaceAllowed())
-  const del = ports.element('clipStageDelete')
-  if (del) del.hidden = !on
-  const swap = ports.element('clipStageReplace')
-  if (swap) swap.hidden = !ports.replaceAllowed()
+  ports.setStageVisibility(on, ports.replaceAllowed())
 
   const bar = ports.element('clipManageBar')
   if (bar) bar.hidden = !ports.extendAllowed()
@@ -51,7 +49,7 @@ export function syncManagePage(ports: {
   if (add) {
     // В «подряд» добавляются следующие части записи.
     const key = ports.sequential() ? 'js_clip_add_seq' : 'js_clip_add'
-    add.setAttribute?.('data-i18n', key)
+    add.setAttribute('data-i18n', key)
     add.textContent = ports.translate(key, ports.sequential() ? '+ Следующие части' : '+ Ещё клип')
   }
   const pick = ports.element('clipPickBtn')

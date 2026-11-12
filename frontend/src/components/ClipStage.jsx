@@ -1,6 +1,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useI18n } from '../useI18n';
+import { EMPTY_STAGE_MANAGE } from '../features/clip-editor/stageManageStore';
 
 /** @type {import('../features/clip-editor/editorProvider').StageCommands} */
 const NOOP_COMMANDS = { open(_key) {}, close() {}, step(_delta) {}, release() {} };
@@ -16,7 +17,8 @@ const NOOP_MANAGE = { removeOpen() {}, replaceOpen() {} };
    то, откуда открыли, — всё это браузер делает сам. В окне входа тот же
    минимум пришлось писать руками (components/auth/AuthModal.jsx), и
    повторять это второй раз незачем. */
-export default function ClipStage({ session, commands = NOOP_COMMANDS, manage = NOOP_MANAGE }) {
+export default function ClipStage({ session, commands = NOOP_COMMANDS, manage = NOOP_MANAGE,
+                                    controls = EMPTY_STAGE_MANAGE }) {
   const { t } = useI18n();
   const dialogRef = useRef(null);
   useEffect(() => {
@@ -28,6 +30,8 @@ export default function ClipStage({ session, commands = NOOP_COMMANDS, manage = 
   }, [commands, session]);
   const { clipKeys, selectedKey } = useSyncExternalStore(
     session.subscribe, session.getSnapshot, session.getSnapshot);
+  const { removeVisible, replaceVisible, busy } = useSyncExternalStore(
+    controls.subscribe, controls.getSnapshot, controls.getSnapshot);
   const index = selectedKey === null ? -1 : clipKeys.indexOf(selectedKey);
   const count = index < 0 ? '' : t('js_stage_count', '{i} из {n}')
     .replace('{i}', String(index + 1)).replace('{n}', String(clipKeys.length));
@@ -64,11 +68,12 @@ export default function ClipStage({ session, commands = NOOP_COMMANDS, manage = 
         <div className="clipstage__nav">
           {/* Удалить открытый клип. Скрыта, пока удалять нельзя: идёт нарезка,
                слепое сравнение, локальный инструмент или окно открыто из
-               истории (legacy.js: syncManage). Стоит через зазор от стрелок —
+               истории (stageManageStore). Стоит через зазор от стрелок —
                промахнуться мимо «дальше» и удалить клип нельзя. */}
           {/* Заменить открытый клип другим моментом. Скрыта там же, где
                «Удалить», и ещё в «подряд» и в режиме двух топов. */}
-          <button type="button" className="clipstage__replace" id="clipStageReplace" hidden
+          <button type="button" className="clipstage__replace" id="clipStageReplace"
+                  hidden={!replaceVisible} disabled={busy}
                   onClick={() => manage.replaceOpen()}
                   data-i18n-aria="js_clip_replace" aria-label="Заменить клип">
             <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
@@ -77,7 +82,8 @@ export default function ClipStage({ session, commands = NOOP_COMMANDS, manage = 
                     strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
           </button>
-          <button type="button" className="clipstage__delete" id="clipStageDelete" hidden
+          <button type="button" className="clipstage__delete" id="clipStageDelete"
+                  hidden={!removeVisible} disabled={busy}
                   onClick={() => manage.removeOpen()}
                   data-i18n-aria="js_clip_delete" aria-label="Удалить клип">
             <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" focusable="false">

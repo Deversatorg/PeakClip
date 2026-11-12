@@ -141,7 +141,7 @@ export default function RunForm() {
         </div>
         <div className="clipmoments" id="clipMoments" hidden />
         <ClipDeck commands={editor.commands} manage={editor.manage} />
-        <ClipStage session={editor.session} commands={editor.commands} manage={editor.manage} />
+        <ClipStage session={editor.session} commands={editor.commands} manage={editor.manage} controls={editor.stageManage} />
       </div>
       <div id="plot-section" className="panel hidden dev-only">
         <div className="panel__head"><span className="panel__title">{t('panel_plot', 'График вовлечённости')}</span></div>

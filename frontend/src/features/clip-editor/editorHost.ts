@@ -19,6 +19,7 @@ export interface EditorHost {
   dispose(): void
   readonly results: EditorProvider['results']
   readonly session: EditorProvider['session']
+  readonly stageManage: EditorProvider['stageManage']
   readonly commands: EditorProvider['commands']
   readonly manage: EditorProvider['manage']
 }
@@ -54,6 +55,7 @@ export function createEditorHost(
   return {
     results: provider.results,
     session: provider.session,
+    stageManage: provider.stageManage,
     commands: provider.commands,
     manage: provider.manage,
     start,
@@ -74,7 +76,7 @@ export function createEditorHost(
 }
 
 /** Хост на время жизни страницы: снятие страницы — dispose. */
-export function useEditorHost(): Pick<EditorHost, 'start' | 'open' | 'results' | 'session' | 'commands' | 'manage'> {
+export function useEditorHost(): Pick<EditorHost, 'start' | 'open' | 'results' | 'session' | 'stageManage' | 'commands' | 'manage'> {
   const host = useRef<EditorHost | null>(null)
   const [provider] = useState(createEditorProvider)
   useEffect(() => {
@@ -88,6 +90,7 @@ export function useEditorHost(): Pick<EditorHost, 'start' | 'open' | 'results' |
   return useMemo(() => ({
     results: provider.results,
     session: provider.session,
+    stageManage: provider.stageManage,
     commands: provider.commands,
     manage: provider.manage,
     start: () => host.current?.start() ?? Promise.resolve(false),

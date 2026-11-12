@@ -1307,6 +1307,7 @@ function syncManage() {
     extendAllowed,
     sequential: () => runFlags.sequential,
     setManage: (on, replace) => deckStore.setManage(on, replace),
+    setStageVisibility: (remove, replace) => editorProvider.stageManage.setVisibility(remove, replace),
     element: $,
     translate: tk,
     closeMoments,
@@ -1462,10 +1463,7 @@ function syncOpsMarks() {
     say: (key, fallback) => t(tr, key, fallback),
     setReplacing: (keys, label) => deckStore.setReplacing(keys, label),
     currentServerKey: () => stageCard(stageKey())?.dataset.serverKey ?? null,
-    disableStageActions: busy => ['clipStageDelete', 'clipStageReplace'].forEach(id => {
-      const btn = $(id);
-      if (btn) btn.disabled = busy;
-    }),
+    disableStageActions: busy => editorProvider.stageManage.setBusy(busy),
   });
 }
 
