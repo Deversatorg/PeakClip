@@ -122,6 +122,16 @@ it('deleting the open clip moves on around the order, skipping cards of the same
   expect(dialog.open).toBe(true)
 })
 
+it('deleting the open clip opens the next one forward, not the one before it', () => {
+  // До 6.6г-г2 направление держал только срез 14 стенда (ловушка stage-leave-backwards).
+  cards.a!.dataset.serverKey = 'u1'
+  cards.b!.dataset.serverKey = 'u2'
+  cards.c!.dataset.serverKey = 'u3'
+  stage.open('b')
+  stage.leave('u2')
+  expect(session.getSnapshot().selectedKey).toBe('c')
+})
+
 it('deleting the last open clip closes the dialog; another or with the dialog closed — nothing', () => {
   for (const card of Object.values(cards)) card.dataset.serverKey = 'u1'
   stage.leave('u1')
