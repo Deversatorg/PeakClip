@@ -15,7 +15,7 @@ import ProfilePage from './ProfilePage'
 // legacy.js, который ClipHistoryTab зовёт ради окна правки (с остановкой он не связан
 // и страницу целиком в тесте не поднять).
 
-vi.mock('../legacy', () => ({ initLegacy: () => ({ openRunForEditing: () => undefined }) }))
+vi.mock('../features/clip-editor/editorPage', () => ({ startEditorPage: () => ({ openRunForEditing: () => undefined }) }))
 
 const CANCEL = 'POST /api/jobs/{job_id}/cancel'
 const JOB = 'job-1'

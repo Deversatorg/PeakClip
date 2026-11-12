@@ -4,7 +4,7 @@ import type { EditorIntent, EditorModule, EditorRuntime } from './editorRuntime'
 
 /* Один вход в редактор клипа для главной и истории (этап 5, порция 5.2).
    Провайдер владеет редактором страницы; хост только загружает его лениво.
-   Страницы не импортируют legacy.js сами. Последний клик побеждает; после
+   Страницы не импортируют вход редактора (editorPage) сами. Последний клик побеждает; после
    dispose (уход со страницы) ни загрузка модуля, ни летящий ответ не
    открывают окно и ничего не отправляют от имени ушедшей страницы (M03). */
 
@@ -24,7 +24,7 @@ export interface EditorHost {
   readonly manage: EditorProvider['manage']
 }
 
-const loadLegacy = () => import('../../legacy') as Promise<EditorModule>
+const loadLegacy = () => import('./editorPage') as Promise<EditorModule>
 
 export function createEditorHost(
   load: () => Promise<EditorModule> = loadLegacy,

@@ -66,7 +66,7 @@ export function createEditorProvider() {
     get ready() { return runtime !== null },
     mount(module: EditorModule): void {
       if (runtime) throw new Error('Editor is already mounted on this page')
-      runtime = module.initLegacy(provider)
+      runtime = module.startEditorPage(provider)
     },
     open(jobId: string, candidateId: string | null, intent: EditorIntent = null): Promise<void> | void {
       return runtime?.openRunForEditing(jobId, candidateId, intent)

@@ -27,7 +27,6 @@ import { createHistoryOpen } from './features/clip-editor/historyOpen';
 import * as versionStore from './features/clip-editor/versionStore';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { createExportActions } from './features/clip-editor/exportActions';
-import { createClipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
 import { createClipCardPageActions } from './features/clip-editor/clipCardPageActions';
 import { replaceChoicesPage, momentListViewPage } from './features/clips/momentsPage';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
@@ -108,7 +107,6 @@ import { createStageController } from './features/clip-editor/stageController';
 import { refreshExpiredMedia } from './shared/media/refreshExpiredMedia';
 import { musicPicks } from './features/clip-editor/musicPickStore';
 import { createRunResults } from './features/run/runResults';
-import { createRunFlags } from './features/clips/runFlags';
 import { ownerTag } from './shared/storage/runMark';
 import { healthStore } from './features/run/healthStore';
 // Входы ленты из карточки — musicLanePage; расчёты — shared/media/musicLane.
@@ -178,7 +176,10 @@ const colorGrades = colorGradeStore;
 const subtitleStates = subtitleSelectionStore;
 
 
-export function initLegacy(editorProvider) {
+/* Сборка страницы редактора. Вход — features/clip-editor/editorPage
+   (startEditorPage, 6.6г-а): он создаёт контекст страницы (page) и снимает
+   его после dispose ниже. */
+export function initLegacy(editorProvider, page) {
   /* Оформление заголовка карточки: снимок, правка, пресет, сброс, вшитое в
      версию — features/clip-editor/titleStyleActions (6.4а). Здесь — метаданные
      стилей, память правок и карточки страницы. */
@@ -217,12 +218,12 @@ export function initLegacy(editorProvider) {
     syncCta: card => syncDownloadCta(card),
     preview: card => applySubtitlePreview(card),
   });
-  const pageListeners = new AbortController();
-  const pageSignal = pageListeners.signal;
-  const editorSession = editorProvider.session;
+  // Слушатели страницы снимаются по этому сигналу (контекст страницы).
+  const pageSignal = page.view.signal;
+  const editorSession = page.view.session;
   // Задание и последний список клипов с сервера — у провайдера страницы
   // (features/run/editorRunSnapshot): закрытие окна их не стирает.
-  const runSnapshot = editorProvider.runSnapshot;
+  const runSnapshot = page.run.snapshot;
   // Что следует из ответов прогона для окна — features/run/runResults (6.1б);
   // здесь — карточки, хранилища по ключу карточки и сообщения страницы.
   const runResults = createRunResults({
@@ -238,7 +239,7 @@ export function initLegacy(editorProvider) {
       if ($('clipsList')) $('clipsList').innerHTML = '<p class="muted">' + tk('msg_no_moments') + '</p>';
     },
   });
-  const clipCardShellHost = createClipCardShellHost(editorSession);
+  const clipCardShellHost = page.view.cardShells;
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
   const exportActions = createExportActions({
     clipFileLinks, clipTitle, isValidClipUrl, t, unbakedDecor, unbakedCards,
@@ -301,7 +302,7 @@ const DELETE_DELAY = 5000;
 let SERVICE_MODE = false;     // аккаунты и база есть (/api/health → auth): удалять есть где
 // Что прогон сказал о наборе, когда закончился: закончен, сравнение, «подряд»,
 // один клип, два топа — features/clips/runFlags (6.3).
-const runFlags = createRunFlags();
+const runFlags = page.run.flags;
 
 /* Дорезка и замена (план управления клипами, этап 6). Правду о том, что
    режется, держит сервер — поле extension прогона: операции с состоянием
@@ -1886,8 +1887,7 @@ function renderPlot(url) {
     stopResults();
     stopStageCommands();
     stopManageCommands();
-    pageListeners.abort();
-    clipCardShellHost.disposeOwned();
+    // Слушатели страницы и оболочки карточек снимает editorPage (release).
   } };
 }
 

@@ -25,10 +25,10 @@ it('owns one lazy editor runtime per page and releases it on page disposal', asy
   const second = createEditorProvider()
   const openRunForEditing = vi.fn(async () => {})
   const dispose = vi.fn()
-  const module: EditorModule = { initLegacy: vi.fn(() => ({ openRunForEditing, dispose })) }
+  const module: EditorModule = { startEditorPage: vi.fn(() => ({ openRunForEditing, dispose })) }
 
   first.mount(module)
-  expect(module.initLegacy).toHaveBeenCalledWith(first)
+  expect(module.startEditorPage).toHaveBeenCalledWith(first)
   expect(first.ready).toBe(true)
   expect(second.ready).toBe(false)
   expect(() => first.mount(module)).toThrow('Editor is already mounted on this page')

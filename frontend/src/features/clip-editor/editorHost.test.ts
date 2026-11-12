@@ -5,14 +5,14 @@ afterEach(() => vi.restoreAllMocks())
 
 function legacy() {
   const editor = { openRunForEditing: vi.fn(async () => {}), dispose: vi.fn() } satisfies LegacyEditor
-  const module = { initLegacy: vi.fn(() => editor) } satisfies LegacyModule
+  const module = { startEditorPage: vi.fn(() => editor) } satisfies LegacyModule
   let release!: (value: LegacyModule) => void
   const pending = new Promise<LegacyModule>(resolve => { release = resolve })
   const load = vi.fn(() => pending)
   return { editor, module, load, release: () => release(module) }
 }
 
-it('one editor per page: start and open share one initLegacy', async () => {
+it('one editor per page: start and open share one startEditorPage', async () => {
   const l = legacy()
   const host = createEditorHost(l.load)
   const started = host.start()
@@ -21,8 +21,8 @@ it('one editor per page: start and open share one initLegacy', async () => {
   expect(await started).toBe(true)
   await opened
   expect(l.load).toHaveBeenCalledOnce()
-  expect(l.module.initLegacy).toHaveBeenCalledOnce()
-  expect(l.module.initLegacy).toHaveBeenCalledWith(expect.objectContaining({
+  expect(l.module.startEditorPage).toHaveBeenCalledOnce()
+  expect(l.module.startEditorPage).toHaveBeenCalledWith(expect.objectContaining({
     resultChannel: expect.objectContaining({ bind: expect.any(Function) }),
     session: expect.objectContaining({ open: expect.any(Function) }),
   }))
@@ -47,7 +47,7 @@ it('leaving the page before the module arrives starts nothing', async () => {
   host.dispose()
   l.release()
   await opened
-  expect(l.module.initLegacy).not.toHaveBeenCalled()
+  expect(l.module.startEditorPage).not.toHaveBeenCalled()
   expect(await host.start()).toBe(false)
 })
 
