@@ -20,7 +20,7 @@ export function startEditorPage(provider: EditorProvider): EditorRuntime {
   const legacy = initLegacy(provider, page)
   // Канал отдаёт накопленные ответы прогона сразу при привязке: раскладывать
   // их можно только по собранной странице, с функциями для портов карточки.
-  if (!page.late.api) throw new Error('initLegacy не отдал функции страницы для действий карточки')
+  if (!page.late.api || !page.late.actions) throw new Error('initLegacy не отдал функции страницы для действий редактора')
   const stopResults = provider.resultChannel.bind(legacy.results)
   startEditorPageEffects(page, legacy.effects)
   return {

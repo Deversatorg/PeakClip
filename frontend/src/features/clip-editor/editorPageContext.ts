@@ -2,6 +2,7 @@ import { createRunFlags, type RunFlagsStore } from '../clips/runFlags'
 import { createClipCardShellHost } from './clipCardShellHost.jsx'
 import type { EditorProvider } from './editorProvider'
 import { createEditorPageCards, type EditorPageCards, type LatePage } from './editorPageCards'
+import { createEditorPageActions, type EditorPageActions, type LateActionPage } from './editorPageActions'
 
 /* Контекст страницы редактора (порция 6.6г-а; план — 86-stage6.md, «План
    6.6г»). То, что сборка страницы создаёт до всего остального и отдаёт
@@ -26,9 +27,11 @@ export interface EditorPageContext {
   }
   /** Действия карточки (6.6г-а2): оформление и текст названия, субтитры. */
   readonly cards: EditorPageCards
+  /** Долгие операции, окно, результаты, экспорт, оценки, моменты и версии. */
+  readonly actions: EditorPageActions
   /** Функции страницы из legacy.js для портов действий; страница кладёт их
       сама до привязки канала результатов (6.6г-а2, уйдёт в 6.6г-б). */
-  readonly late: LatePage
+  readonly late: LatePage & LateActionPage
 }
 
 /** Контекст и его снятие: слушатели страницы, затем оболочки карточек. */
@@ -38,12 +41,15 @@ export function createEditorPageContext(provider: EditorProvider): {
 } {
   const listeners = new AbortController()
   const cardShells = createClipCardShellHost(provider.session)
-  const late: LatePage = { api: null }
+  const late: LatePage & LateActionPage = { api: null, actions: null }
+  const cards = createEditorPageCards(late)
+  const actions = createEditorPageActions(provider, late, cards)
   const page: EditorPageContext = {
     provider,
     run: { snapshot: provider.runSnapshot, flags: createRunFlags() },
     view: { session: provider.session, cardShells, signal: listeners.signal },
-    cards: createEditorPageCards(late),
+    cards,
+    actions,
     late,
   }
   return {

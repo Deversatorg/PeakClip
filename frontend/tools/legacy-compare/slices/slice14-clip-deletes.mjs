@@ -98,8 +98,8 @@ export default {
   id: 14,
   title: 'удаление клипа с «Отменить» (features/clips/clipDeletes)',
   base: '9448f68',
-  modules: ['features/clips/clipRules.ts', 'features/clips/clipManagePage.ts', 'features/clips/clipDeletePage.ts', 'shared/api/clipOps.ts', 'features/clip-editor/stageController.ts'],
-  directModules: ['features/clips/clipDeletes.ts'],
+  modules: ['features/clips/clipRules.ts', 'features/clips/clipManagePage.ts', 'features/clips/clipDeletePage.ts', 'shared/api/clipOps.ts'],
+  directModules: ['features/clips/clipDeletes.ts', 'features/clip-editor/stageController.ts'],
   runSnapshot: true,
   editorSession: true,
   oldModules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts'],
@@ -124,6 +124,8 @@ export default {
     /** @type {Record<string, any>} */
     const box = {
       createClipDeletes: (...args) => tools.exported('createClipDeletes')(...args),
+      createStageController: (...args) => tools.exported('createStageController')(...args),
+      clipServerKey: (...args) => tools.exported('clipServerKey')(...args),
       DELETE_DELAY: 5000,
       console: { error: (/** @type {unknown} */ what) => note('console.error', String(what)) },
       manageAllowed: () => { note('manageAllowed'); return cur.allowed },

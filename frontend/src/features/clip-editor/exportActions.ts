@@ -10,7 +10,7 @@ type BurnResult = { ok: boolean; error?: unknown }
 
 /** Page data and effects still owned by the editor while its burn payload lives in legacy.js. */
 export interface ExportPageEffects {
-  clipFileLinks(card: Card): { wideUrl?: string; verticalUrl?: string } | null
+  clipFileLinks(card: Card): { wideUrl?: string | null; verticalUrl?: string | null } | null
   clipTitle(card: Card): string
   isValidClipUrl(url: unknown): boolean
   t(tr: Translations, key: string, fallback: string): string

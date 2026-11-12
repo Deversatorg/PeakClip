@@ -147,9 +147,8 @@ export default {
   id: 15,
   title: 'дорезка и замена клипов (features/clips/clipExtension)',
   base: '4491859',
-  modules: ['features/clips/clipRules.ts', 'features/clips/clipManagePage.ts', 'features/clips/clipExtensionPage.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts',
-    'features/clips/momentsPanelState.ts', 'features/clip-editor/stageController.ts'],
-  directModules: ['features/clips/clipExtension.ts', 'features/clips/clipOpsPage.ts'],
+  modules: ['features/clips/clipRules.ts', 'features/clips/clipManagePage.ts', 'features/clips/clipExtensionPage.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
+  directModules: ['features/clips/clipExtension.ts', 'features/clips/clipOpsPage.ts', 'features/clip-editor/stageController.ts', 'features/clips/momentsPanelState.ts'],
   runSnapshot: true,
   editorSession: true,
   oldModules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts', 'shared/api/jobs.ts', 'features/clips/deckModel.ts'],
@@ -174,6 +173,9 @@ export default {
     /** @type {Record<string, any>} */
     const box = {
       createClipExtension: (...args) => tools.exported('createClipExtension')(...args),
+      createStageController: (...args) => tools.exported('createStageController')(...args),
+      createMomentsPanel: (...args) => tools.exported('createMomentsPanel')(...args),
+      clipServerKey: (...args) => tools.exported('clipServerKey')(...args),
       LOCAL_OP_HOLD: 15000,
       EXT_POLL_MS: 2000,
       LOG_AT: 0,

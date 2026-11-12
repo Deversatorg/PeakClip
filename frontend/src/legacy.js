@@ -10,20 +10,16 @@ import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
 import { createColorPageActions } from './features/clip-editor/colorPageActions';
 import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
-import { switchClipVersion } from './shared/api/versionSwitch';
-import { restoreClipTitle } from './shared/api/restoreTitle';
 import { musicLaneStore } from './features/clip-editor/musicLaneStore';
 import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
 import { FootageCatalogController } from './features/clip-editor/footageCatalogController';
 import { createFootageMediaActions } from './features/clip-editor/footageMediaActions';
 import { applyClipMediaResult } from './features/clip-editor/clipMediaResult';
 import { applyBurnResultToCard } from './features/clip-editor/burnResultActions';
-import { createTitleBurnPayload } from './features/clip-editor/titleBurnPayload';
 import { createClipTabClear } from './features/clip-editor/clipTabClear';
 import { createHistoryOpen } from './features/clip-editor/historyOpen';
 import * as versionStore from './features/clip-editor/versionStore';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
-import { createExportActions } from './features/clip-editor/exportActions';
 import { createClipCardPageActions } from './features/clip-editor/clipCardPageActions';
 import { replaceChoicesPage, momentListViewPage } from './features/clips/momentsPage';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
@@ -38,8 +34,6 @@ import { fetchMoments } from './shared/api/moments';
 import { verdictStore } from './features/clips/verdictStore';
 import { verdictFacts } from './features/clips/verdict';
 import { clipsCountStore } from './features/clips/clipsCountStore';
-import { placeClipToasts } from './features/clips/toastHost.jsx';
-import { createPageClipRatings } from './features/clips/clipRatingsPage';
 import {
   deleteRefusalTextPage,
   requestClipDeletePage, setDeleteOwnerPage, undoClipDeletePage,
@@ -53,17 +47,15 @@ import {
   announceOpsPage, pendingTilesPage, syncOpsMarksPage, clipOpsRefusalPage,
   requestClipOpsPage, requestClipAddPage, requestClipReplacePage, applyRunUpdatePage,
 } from './features/clips/clipExtensionPage';
-import { createMomentsPanel } from './features/clips/momentsPanelState';
-import { createFramePagePorts, ensureFrameState, applyFrameResult } from './features/clip-editor/framePageActions';
-import { createVersionPageActions, seedVersions, setCardVersions, switchVersionOnCard, syncCardRestore } from './features/clip-editor/versionPageActions';
-import { createEditorOperations } from './features/clip-editor/editorOperations';
+import { ensureFrameState, applyFrameResult } from './features/clip-editor/framePageActions';
+import { seedVersions, setCardVersions, switchVersionOnCard, syncCardRestore } from './features/clip-editor/versionPageActions';
+import { DELETE_DELAY, LOCAL_OP_HOLD, EXT_POLL_MS } from './features/clip-editor/editorPageActions';
 import { restoreStore } from './features/clip-editor/restoreStore';
 import { batchBurnStore } from './features/clip-editor/batchBurnStore';
 import {
   VERT_KEY, isNativeVertical,
 } from './features/clip-editor/clipCardModel';
 import { subPositionLabel, subStyleLabel } from './features/clip-editor/tabSummary';
-import { saveRating } from './shared/api/clipRatings';
 import { reconcileClips } from './features/clips/reconcileClips';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import { clipTitleStore } from './features/clip-editor/clipTitleStore';
@@ -95,10 +87,7 @@ import {
 } from './features/clip-editor/subtitleModel';
 import { subtitleSelectionStore } from './features/clip-editor/subtitleSelectionStore';
 import { DecorBaselineStore, NO_DECOR, sameDecor } from './features/clip-editor/decorModel';
-import { StageMedia } from './features/clip-editor/stageMedia';
-import { createStageController } from './features/clip-editor/stageController';
 import { musicPicks } from './features/clip-editor/musicPickStore';
-import { createRunResults } from './features/run/runResults';
 import { ownerTag } from './shared/storage/runMark';
 // Входы ленты из карточки — musicLanePage; расчёты — shared/media/musicLane.
 import { PREVIEW_SECONDS } from './shared/media/musicLane';
@@ -120,7 +109,7 @@ import {
 // известно о прогоне, обёртки берут из runRules(). Занятость дорезки — у
 // features/clips/clipExtension.
 import {
-  clipDomKey, clipServerKey,
+  clipDomKey,
 } from './features/clips/clipRules';
 // Тексты отказов сервера на удаление и дорезку: таблицы кодов и порядок
 // проверок. deleteRefusalText и clipOpsRefusal здесь — обёртки: словарь
@@ -135,7 +124,6 @@ import {
 // Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
 // window.isNonEmptyString и window.isValidClipUrl.
 import { isNonEmptyString, isValidClipUrl, mediaUrl } from './shared/api/clipUrls';
-import { submitRenderRequest } from './shared/api/renderRequest';
 import { waitForRender as pollRender } from './shared/api/renderPolling';
 // Хранилище клипов страницы и его чистые функции. storeClipData и recoverClipUrl
 // здесь остаются обёртками: первая берёт прогон, вторая разбирает карточку.
@@ -181,27 +169,13 @@ export function initLegacy(editorProvider, page) {
   // Задание и последний список клипов с сервера — у провайдера страницы
   // (features/run/editorRunSnapshot): закрытие окна их не стирает.
   const runSnapshot = page.run.snapshot;
-  // Что следует из ответов прогона для окна — features/run/runResults (6.1б);
-  // здесь — карточки, хранилища по ключу карточки и сообщения страницы.
-  const runResults = createRunResults({
-    snapshot: runSnapshot,
-    resetView: platform => resetResultsView(platform),
-    clearJob: () => discardRunCards(),
-    peaks: peakChartStore,
-    renderClips: (clips, partial) => renderClips(clips, partial),
-    settleRun: data => settleRun(data),
-    plot: url => renderPlot(url),
-    banner: kind => showBanner(tk(kind === 'partial' ? 'msg_partial' : 'msg_no_subs')),
-    noMoments: () => {
-      if ($('clipsList')) $('clipsList').innerHTML = '<p class="muted">' + tk('msg_no_moments') + '</p>';
-    },
-  });
+  // Результаты и действия страницы собраны до legacy.js (6.6г-а3); функции
+  // страницы они читают лениво через page.late.actions.
+  const { runResults, exportActions, stageMedia, stage, editorOperations,
+    clipRatings, momentsPanel, versionActions } = page.actions;
+  const { clipDeletes, clipExtension, titleBurn, framingActions } = editorOperations;
   const clipCardShellHost = page.view.cardShells;
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
-  const exportActions = createExportActions({
-    clipFileLinks, clipTitle, isValidClipUrl, t, unbakedDecor, unbakedCards,
-    burnSingleCard, stageCard, currentJob: () => runSnapshot.jobId,
-  });
   // Провайдер страницы подключает результаты и окно клипа на главной и в
   // истории профиля; форма запуска уже принадлежит React.
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
@@ -229,23 +203,6 @@ let LOG_AT = 0;
 // React и страницы.
 function stageKeys() { return editorSession.getSnapshot().clipKeys; }
 function stageKey() { return editorSession.getSnapshot().selectedKey; }
-const stageMedia = new StageMedia(() => stopMusic());
-// Окно с одной карточкой: открыть, закрыть, листать — features/clip-editor/stageController (6.2).
-const stage = createStageController({
-  session: editorSession,
-  dialog: () => $('clipStage'),
-  card: key => stageCard(key),
-  cards: () => document.querySelectorAll('#clipsList .clip'),
-  label: card => stageLabel(card),
-  deck: { setOpen: key => deckStore.setOpen(key), flash: key => deckStore.flash(key) },
-  media: { activate: player => stageMedia.activate(player), close: () => stageMedia.close() },
-  subtitles: { apply: card => applySubtitlePreview(card), close: () => subtitlePreview.close() },
-  tabOpened: (card, tab) => tabOpened(card, tab),
-  placeToasts: () => placeClipToasts($('clipStage')),
-  syncOpsMarks: () => syncOpsMarks(),
-  closeDownloadMenus: () => document.querySelectorAll('#clipsList .clip__dl-menu')
-    .forEach(menu => closeDownloadMenu(menu.closest('.clip'))),
-});
 /* Открытая вкладка инспектора одна на всё окно: настроили цвет у одного клипа
    и перелистнули — у следующего открыт тот же «Цвет». null — все свёрнуты,
    так окно и открывается. Живёт вне DOM, потому что карточка может
@@ -255,7 +212,6 @@ const stage = createStageController({
    Удаление навсегда, а «передумать» даёт задержка: запрос уходит через
    DELETE_DELAY после нажатия, и «Отменить» в эти секунды его просто не шлёт
    (features/clips/clipDeletes, ниже — clipDeletes). */
-const DELETE_DELAY = 5000;
 let SERVICE_MODE = false;     // аккаунты и база есть (/api/health → auth): удалять есть где
 // Что прогон сказал о наборе, когда закончился: закончен, сравнение, «подряд»,
 // один клип, два топа — features/clips/runFlags (6.3).
@@ -267,22 +223,6 @@ const runFlags = page.run.flags;
    и пометки «Заменяю…», а набор клипов берёт из того же ответа: место нового
    клипа (замена — на место старого) задаёт сервер. Дорезка, операции и опрос —
    features/clips/clipExtension (ниже — clipExtension). */
-const LOCAL_OP_HOLD = 15000;  // сколько держать принятую операцию, которой нет в опросе
-const EXT_POLL_MS = 2000;
-const editorOperations = editorProvider.operations.provide(() => createEditorOperations({
-  deletes: clipDeletePorts(),
-  extension: clipExtensionPorts(),
-  titleBurn: titleBurnPorts(),
-  framing: framingPorts(),
-}));
-const { clipDeletes, clipExtension, titleBurn, framingActions } = editorOperations;
-const clipRatings = createPageClipRatings({
-  runId: () => runResults.runId || '',
-  save: saveRating,
-  root: document,
-});
-const momentsPanel = createMomentsPanel(momentsPanelPorts());
-const versionActions = versionActionsOfPage();
 const colorActions = createColorPageActions({
   grades: colorGrades,
   previewStore: colorPreviewStore,
@@ -1175,6 +1115,8 @@ function unmarkTileBurned(card) {
    features/clips/clipDeletes (порция 5.5в); здесь — то, что про страницу:
    последний ответ сервера, окно клипа и фокус. */
 
+// Срез 14 ещё вырезает эту старую проводку; продукт использует editorPageActions.
+// eslint-disable-next-line no-unused-vars
 function clipDeletePorts() {
   return {
     job: () => runSnapshot.jobId,
@@ -1305,6 +1247,8 @@ function undoClipDelete(pkey) {
    операции и опрос — features/clips/clipExtension (порция 5.5г); решения по
    сообщениям и кнопкам — clipOpsPage, здесь остаются порты страницы. */
 
+// Срез 15 ещё вырезает эту старую проводку; продукт использует editorPageActions.
+// eslint-disable-next-line no-unused-vars
 function clipExtensionPorts() {
   return {
     job: () => runSnapshot.jobId,
@@ -1453,6 +1397,8 @@ function applyRunUpdate(data) {
    ставится вместо выбранного клипа. Открыта ли панель, с каким списком, какой
    ответ ещё ждут и что делает нажатие — features/clips/momentsPanelState
    (6.3б); здесь — узел, тексты и операции страницы. */
+// Срез 15 ещё вырезает эту старую проводку; продукт использует editorPageActions.
+// eslint-disable-next-line no-unused-vars
 function momentsPanelPorts() {
   return {
     box: () => $('clipMoments'),
@@ -1527,24 +1473,6 @@ function framingState(domKey, c = null) {
 /* Перерендер кадра и как новая версия кадра ложится на карточку —
    features/clip-editor/framingActions (порция 5.6.4). Здесь то, что про
    страницу: ссылки карточки, цветокор панели и раскладка ответа. */
-function framingPorts() {
-  return createFramePagePorts({
-    job: () => runSnapshot.jobId,
-    store: framingStore,
-    grades: colorGrades,
-    links: clipFileLinks,
-    recover: recoverClipUrl,
-    validUrl: isValidClipUrl,
-    waitForRender,
-    cardForKey: stageCard,
-    twins: twinCards,
-    title: clipTitle,
-    applyBurn: applyBurnResult,
-    sessionExpired,
-    t,
-  });
-}
-
 /* Что применено в версии — подписи с цветной меткой под номером: музыка,
    вставка, кадр, заголовок (цвета вкладок внизу окна). Сервер помнит, что
    сделал каждый шаг (jobs/clip_versions.public): прожиг — музыку, вставку и
@@ -1562,29 +1490,6 @@ function setClipVersions(card, versions, active) {
 /* Переключение версии, «Вернуть исходное видео» и сверка потерянного ответа —
    features/clip-editor/versionActions (порция 5.6.3). Здесь то, что про
    страницу: как новая версия ложится на карточку и откуда брать прогон. */
-function versionActionsOfPage() {
-  return createVersionPageActions({
-    job: () => runSnapshot.jobId,
-    versions: versionStore,
-    restores: restoreStore,
-    links: clipFileLinks,
-    recover: recoverClipUrl,
-    validUrl: isValidClipUrl,
-    switchVersion: switchClipVersion,
-    restoreTitle: restoreClipTitle,
-    fetchJob: jobId => fetchJob(jobId, null, { timeoutMs: 8000 }),
-    serverKey: clipServerKey,
-    twins: twinCards,
-    title: clipTitle,
-    restoreStyle: (target, style) => titleStyleActions.restore(target, style),
-    restoreColor: restoreVersionColorGrade,
-    applyFrame: applyFramingResult,
-    applyRestored: applyBurnResult,
-    sessionExpired,
-    t,
-  });
-}
-
 function switchCardVersion(card, verId, tr) {
   return switchVersionOnCard(versionActions, card, verId, tr);
 }
@@ -1643,33 +1548,6 @@ async function waitForRender(renderId, onStatus) {
 /* Вшить название в видео одной карточки — features/clip-editor/titleBurn
    (порция 5.6.2). Здесь то, что про страницу: что уходит в запрос из панелей,
    куда ложится ответ и как ждать очередь сервиса. */
-function titleBurnPorts() {
-  return {
-    job: () => runSnapshot.jobId,
-    card: stageCard,
-    twins: twinCards,
-    title: clipTitle,
-    links: clipFileLinks,
-    recover: recoverClipUrl,
-    validUrl: isValidClipUrl,
-    payload: createTitleBurnPayload({
-      validUrl: isValidClipUrl,
-      profile: clipTitleProfile,
-      style: titleStyleForBurn,
-      grade: key => pickColorGrade(colorGrades.get(key)),
-      music: musicForBurn,
-      footage: footageForBurn,
-      subtitles: subtitlesForBurn,
-    }),
-    submit: (payload, { onAccepted, onStatus }) => submitRenderRequest('title', '/api/clips/rerender-title', payload,
-      { onAccepted, waitForRender: id => waitForRender(id, onStatus) }),
-    busy: setDownloadBusy,
-    apply: applyBurnResult,
-    sessionExpired,
-    t,
-  };
-}
-
 function burnSingleCard(card, tr) {
   return titleBurn.burn(card, tr);
 }
@@ -1770,6 +1648,21 @@ function renderPlot(url) {
   page.late.api = {
     twinCards, syncDownloadCta, clipTitleProfile, clipTitle, setClipTitle, syncTileTitle,
     burnSingleCard, stageCard, applySubtitlePreview, currentTr, t,
+  };
+  // Порты долгих операций, окна, результатов, моментов и версий читают эти
+  // функции только после сборки страницы; вход проверяет оба ленивых слота.
+  page.late.actions = {
+    resetResultsView, discardRunCards, renderClips, settleRun, renderPlot,
+    showBanner, tk, stopMusic, stageCard, stageLabel, applySubtitlePreview,
+    subtitlePreviewClose: () => subtitlePreview.close(), tabOpened, syncOpsMarks,
+    closeDownloadMenu, clipFileLinks, clipTitle, unbakedDecor, unbakedCards,
+    burnSingleCard, t, currentTr, showClipToast, deleteRefusalText, askToSignIn,
+    logAt: () => LOG_AT, applyRunUpdate, clipOpsRefusal, renderMomentList,
+    momentListView, requestClipReplace, requestClipOps, pickMoment,
+    recoverClipUrl, twinCards, waitForRender, titleStyleForBurn,
+    clipTitleProfile, musicForBurn, footageForBurn, subtitlesForBurn,
+    setDownloadBusy, applyBurnResult, sessionExpired, restoreVersionColorGrade,
+    applyFramingResult,
   };
 
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
