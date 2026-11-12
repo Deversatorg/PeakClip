@@ -6,6 +6,9 @@ import { peakChartStore, type PeakClipPort } from '../clips/peakChartStore'
 import { healthStore } from '../run/healthStore'
 import { loadTitleStyleMeta } from '../../titleStyle.js'
 import { titleStyleMetaStore } from './titleStyleMetaStore'
+import { createEditorPageContext } from './editorPageContext'
+import { wireEditorPage } from './editorPageWiring'
+import { clipToasts } from '../clips/toastHost'
 
 vi.mock('../../titleStyle.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../../titleStyle.js')>()),
@@ -111,6 +114,23 @@ it('поздние метаданные ушедшей страницы не п�
   await Promise.resolve()
   expect(titleStyleMetaStore.getSnapshot()).toBe(fresh)
   newPage.dispose?.()
+})
+
+it('сообщения ушедшей страницы снимаются, а сообщения новой остаются', () => {
+  const first = createEditorPageContext(createEditorProvider())
+  const oldWire = wireEditorPage(first.page)
+  first.page.late.actions!.showClipToast('old-page', {})
+  const second = createEditorPageContext(createEditorProvider())
+  const newWire = wireEditorPage(second.page)
+  second.page.late.actions!.showClipToast('new-page', {})
+  expect(clipToasts.getSnapshot().map(item => item.text)).toEqual(expect.arrayContaining(['old-page', 'new-page']))
+  oldWire.dispose()
+  first.release()
+  expect(clipToasts.getSnapshot().map(item => item.text)).not.toContain('old-page')
+  expect(clipToasts.getSnapshot().map(item => item.text)).toContain('new-page')
+  newWire.dispose()
+  second.release()
+  expect(clipToasts.getSnapshot().map(item => item.text)).not.toContain('new-page')
 })
 
 it('поздно снятая страница прекращает свой опрос дорезки, оставляя один опрос новой', async () => {
