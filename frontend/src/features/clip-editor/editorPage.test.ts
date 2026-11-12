@@ -131,3 +131,47 @@ it('поздно снятая страница прекращает свой о�
     stop.mockRestore()
   }
 })
+
+it('история открывает прогон одним GET и запускает один опрос его дорезки', async () => {
+  document.body.insertAdjacentHTML('beforeend', '<div id="clipDeck"></div>')
+  const health = vi.spyOn(healthStore, 'load').mockResolvedValue({ data: { auth: true } } as never)
+  const jobGets: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (String(url).startsWith('/api/jobs/history-1')) {
+      jobGets.push(String(url))
+      return new Response(JSON.stringify({
+        status: 'done', run_id: 'run-1', clips: [clip(1)],
+        extension: { id: 'extension-1', status: 'running', ops: [{ id: 'add-1', op: 'add', state: 'working' }] },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    return new Response('{}', { status: 404 })
+  }))
+  const intervals: { fn: () => unknown; ms: number; stopped: boolean }[] = []
+  const start = vi.spyOn(globalThis, 'setInterval').mockImplementation((fn, ms) => {
+    intervals.push({ fn: fn as () => unknown, ms: Number(ms), stopped: false })
+    return intervals.length as unknown as ReturnType<typeof setInterval>
+  })
+  const stop = vi.spyOn(globalThis, 'clearInterval').mockImplementation(id => {
+    const interval = intervals[Number(id) - 1]
+    if (interval) interval.stopped = true
+  })
+  const provider = createEditorProvider()
+  try {
+    provider.mount({ startEditorPage })
+    await Promise.resolve()
+    await provider.open('history-1', null)
+    expect(jobGets, 'открытие истории читает снимок один раз').toHaveLength(1)
+    expect(intervals.filter(({ ms, stopped }) => ms === 1200 && !stopped), 'история не запускает опрос задания').toHaveLength(0)
+    const extension = intervals.filter(({ ms, stopped }) => ms === 2000 && !stopped)
+    expect(extension, 'история запускает один цикл дорезки').toHaveLength(1)
+    await extension[0]!.fn()
+    expect(jobGets, 'один такт дорезки читает прогон один раз').toHaveLength(2)
+    provider.dispose()
+    expect(intervals.filter(({ ms, stopped }) => ms === 2000 && !stopped)).toHaveLength(0)
+  } finally {
+    provider.dispose()
+    health.mockRestore()
+    start.mockRestore()
+    stop.mockRestore()
+  }
+})
