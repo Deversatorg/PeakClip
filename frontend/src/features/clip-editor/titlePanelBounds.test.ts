@@ -15,6 +15,8 @@ it('no length, a length below the floor or broken settings — the old 8 s withi
   expect(titleDurationBounds(null, '')).toEqual({ min: 0.5, max: 8 })
   expect(titleDurationBounds(null, 'x')).toEqual({ min: 0.5, max: 8 })
   expect(titleDurationBounds(null, 0.5)).toEqual({ min: 0.5, max: 8 })
+  // Настройки разрешают больше 8 с, а длины клипа нет — всё равно 8 (до 6.6г-г2 — только срез 17).
+  expect(titleDurationBounds({ bounds: { duration: { max: 12 } } }, '')).toEqual({ min: 0.5, max: 8 })
   expect(titleDurationBounds({ bounds: { duration: { min: 2, max: 6 } } }, 1)).toEqual({ min: 2, max: 6 })
   expect(titleDurationBounds({ bounds: null }, 3)).toEqual({ min: 0.5, max: 3 })
   expect(titleDurationBounds({ bounds: { duration: 0 } }, 3)).toEqual({ min: 0.5, max: 3 })

@@ -37,6 +37,9 @@ it('the typical level is the median, not the mean', () => {
 it('a clip window keeps a visible width and stays inside the chart', () => {
   const tiny = momentWindow({ at: 3600, span: 40 }, 4 * 3600)
   expect(tiny.w).toBe(CLIP_MIN)
+  // Самое узкое окно — 4 единицы viewBox (~4px при ширине графика 1000);
+  // до 6.6г-г2 это число держал только срез 12 стенда compare:legacy.
+  expect(tiny.w).toBe(4)
   const atEnd = momentWindow({ from: 7000, to: 7200 }, 7200)
   expect(atEnd.x + atEnd.w).toBeLessThanOrEqual(1000)
   expect(clipWindows([{ at: 10, span: 10 }], 0)).toBe('')

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it } from 'vitest'
 import { clipDomKey } from './clipRules'
-import { deckEntries, deckOrientation, type DeckClip } from './deckModel'
+import { clipSignature, deckEntries, deckOrientation, fileIdOf, type DeckClip } from './deckModel'
 
 // deckEntries и deckOrientation были частью renderClips (legacy.js); сравнить
 // их со старым кодом по отдельности нечем — замысел держат эти тесты и
@@ -43,4 +43,20 @@ it('the deck column follows the majority of frame shapes', () => {
   expect(deckOrientation([{ vertical_url: 'v' }, {}], native)).toBe('h')
   expect(deckOrientation([{ native: true }, { native: true }, {}], native)).toBe('v')
   expect(deckOrientation([], native)).toBe('h')
+})
+
+// Подпись карточки и файл плеера. До 6.6г-г2 их держал только срез 13 стенда
+// compare:legacy (ловушки deck-signature-*, deck-file-prefers-horizontal).
+it('подпись не меняется от новой подписи ссылки, но меняется, когда клип можно вернуть', () => {
+  const base = { url: '/files/a.mp4?sig=1', vertical_url: '/files/a_v.mp4?sig=1', title: 'A' }
+  expect(clipSignature({ ...base, url: '/files/a.mp4?sig=2', vertical_url: '/files/a_v.mp4?sig=2' }))
+    .toBe(clipSignature(base))
+  expect(clipSignature({ ...base, url: '/files/b.mp4?sig=1' })).not.toBe(clipSignature(base))
+  expect(clipSignature({ ...base, restorable: true })).not.toBe(clipSignature(base))
+})
+
+it('плеер карточки показывает вертикаль, если она есть', () => {
+  expect(fileIdOf({ files: { horizontal: 'h1', vertical: 'v1' } })).toBe('v1')
+  expect(fileIdOf({ files: { horizontal: 'h1' } })).toBe('h1')
+  expect(fileIdOf({})).toBe('')
 })

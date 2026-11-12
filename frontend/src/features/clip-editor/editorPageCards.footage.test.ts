@@ -154,3 +154,36 @@ it('сохраняет только выбор и вшитую раскладк�
   scope.storeFootage(selected)
   expect(stored.has('peakclip:footage:run1:cand1')).toBe(false)
 })
+
+// Обёртка восстановления выбора. До 6.6г-г2 её держал срез 2 стенда
+// compare:legacy (ловушки L03, L04, L05, L09 на legacy.js).
+it('без записи в памяти карточка не получает пустого состояния — его позже займёт настоящее', () => {
+  scope.restoreFootageState('fresh', 'run1', 'none')
+  expect(selectionStore.has('fresh')).toBe(false)
+})
+
+it('уже выбранное в этой карточке память не перетирает', () => {
+  selectionStore.setPick('k1', { ...pick, id: 'p_own' })
+  stored.set('peakclip:footage:run1:cand1', JSON.stringify({ pick: { id: 'u_old', title: 'Старое' } }))
+  scope.restoreFootageState('k1', 'run1', 'cand1')
+  expect(scope.footageState('k1').pick?.id).toBe('p_own')
+})
+
+it('без момента запись ищется по ключу карточки', () => {
+  stored.set('peakclip:footage:run1:k9', JSON.stringify({ pick: { id: 'u_by_card', title: 'По карточке' } }))
+  scope.restoreFootageState('k9', 'run1', '')
+  expect(scope.footageState('k9').pick?.id).toBe('u_by_card')
+})
+
+it('память браузера недоступна (приватный режим) — вкладка просто без памяти', () => {
+  vi.stubGlobal('localStorage', {
+    getItem: () => { throw new DOMException('denied', 'SecurityError') },
+    setItem: () => { throw new DOMException('denied', 'SecurityError') },
+    removeItem: () => { throw new DOMException('denied', 'SecurityError') },
+  })
+  expect(() => scope.restoreFootageState('k5', 'run1', 'cand1')).not.toThrow()
+  selectionStore.setPick('k5', { ...pick })
+  const target = card('k5')
+  target.dataset.runId = 'run1'
+  expect(() => scope.storeFootage(target)).not.toThrow()
+})

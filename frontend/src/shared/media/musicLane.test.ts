@@ -206,3 +206,22 @@ it('громкость на отрезке ленты', () => {
   near(loudnessAt(s, 0.125, 0.2084), 0.5) // между первым и вторым — плавно
   expect(loudnessAt(null, 0, 1), 'формы нет — ровная полоса').toBe(0.18)
 })
+
+// Границы, которые до 6.6г-г2 держал только срез 1 стенда compare:legacy
+// (ловушки cell-nullish, glue-near, min-length).
+it('дыра (null) в пиках с сервера читается тишиной, а не NaN', () => {
+  const shape = { duration: 3, peaks: [0.2, null, 0.4] as unknown as number[] }
+  expect(loudnessAt(shape, 1, 2)).toBe(0)
+})
+
+it('край ленты приклеен к концу трека, только если до конца не дальше 0,05 с', () => {
+  // Фрагмент округляется до 0,1 с, длина трека — нет: зазор у правого края
+  // меряется точно. Фрагмент 5–10 с, трек 10,04 с — приклеен; 10,055 с — нет.
+  expect(slipBase({ start: 5, length: 5, offset: 0 }, { trackLen: 10.04, clipLen: 20 }).glueR).toBe(true)
+  expect(slipBase({ start: 5, length: 5, offset: 0 }, { trackLen: 10.055, clipLen: 20 }).glueR).toBe(false)
+})
+
+it('самый короткий звук — полсекунды: короче трек фрагмент не урезает до полсекунды', () => {
+  expect(musicFragment({ length: 0 }, { trackLen: 0.52, clipLen: 10 }).maxLen).toBe(0.52)
+  expect(musicFragment({ length: 0 }, { trackLen: 0.2, clipLen: 10 }).maxLen).toBe(0.5)
+})

@@ -107,3 +107,26 @@ it('ролик догоняет клип скоростью, а не перем�
   expect(footageCatchUp(5), 'не быстрее +40%').toBe(1.4)
   expect(footageCatchUp(-5), 'не медленнее −40%').toBe(0.6)
 })
+
+// Границы, которые до 6.6г-г2 держал только срез 2 стенда compare:legacy
+// (ловушки M03, M04, M05, M08).
+it('доля вставки 0 или мусор — по умолчанию 45% кадра', () => {
+  expect(footageGeometry(1080, 1000, { share: 0, position: 'bottom' }).footH).toBe(450)
+  expect(footageGeometry(1080, 1000, { share: 'x' as never, position: 'bottom' }).footH).toBe(450)
+})
+
+it('расхождение по кругу: больше половины ролика — значит, с другой стороны', () => {
+  expect(footageDrift(40, 0, 60)).toBe(-20)
+  expect(footageDrift(25, 0, 60)).toBe(25)
+})
+
+it('расхождение меньше 0,04 с не трогает скорость, ровно 0,04 — уже догоняет', () => {
+  expect(footageCatchUp(0.039)).toBe(1)
+  expect(footageCatchUp(0.04)).not.toBe(1)
+})
+
+it('размытая подложка нужна, только когда ролик не достаёт до края больше чем на полпикселя', () => {
+  // Ролик 100x100 в окне 100x100 при масштабе 0,9955: недостаёт 0,45 px — подложки нет.
+  expect(footagePlacement(100, 100, 100, 100, 0.9955).fill).toBe(false)
+  expect(footagePlacement(100, 100, 100, 100, 0.994).fill).toBe(true)
+})
