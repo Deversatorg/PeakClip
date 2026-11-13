@@ -179,3 +179,30 @@ it('a poll answer that arrives after the run changed is not applied', async () =
   await poll
   expect(calls.filter(c => c.startsWith('apply'))).toEqual([])
 })
+
+it('a released page ignores late send and poll replies', async () => {
+  posts.push({ kind: 'signin' })
+  const send = ext.send('/clips', { count: 1 })
+  ext.dispose()
+  expect(await send).toBeNull()
+  expect(calls).toEqual(['send job-1 /clips'])
+
+  let answer!: (reply: StateReply) => void
+  gets.push(new Promise(resolve => { answer = resolve }))
+  const other = createClipExtension({
+    job: () => job, now: () => clock, holdMs: 15000, pollMs: 2000,
+    setInterval: fn => intervals.push({ fn, cleared: false }) - 1,
+    clearInterval: id => { intervals[id as number]!.cleared = true },
+    send: async () => accepted(),
+    fetch: async () => { calls.push('fetch'); return gets.shift()! },
+    apply: () => calls.push('apply'), rerender: () => calls.push('rerender'),
+    signIn: () => calls.push('signin'), refused: () => calls.push('refused'),
+  })
+  other.watch()
+  const poll = other.poll('job-1')
+  other.dispose()
+  answer({ kind: 'signin' })
+  await poll
+  expect(calls).toEqual(['send job-1 /clips', 'fetch'])
+  expect(intervals.at(-1)!.cleared).toBe(true)
+})
