@@ -33,7 +33,13 @@ export interface ClipDeleteDeps {
   signIn(): void
 }
 
-interface PendingDelete { timer: unknown; toast: ClipToastHandle }
+interface PendingDelete {
+  timer: unknown
+  toast: ClipToastHandle
+  jobId: string
+  serverKey: string
+  sent: boolean
+}
 
 export function createClipDeletes(deps: ClipDeleteDeps) {
   const pending = new Map<string, PendingDelete>()  // «прогон:ключ» → таймер и «Отменить»
@@ -43,7 +49,8 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
 
   async function commit(pkey: string, jobId: string, serverKey: string) {
     const waiting = pending.get(pkey)
-    if (!waiting) return   // успели отменить
+    if (!waiting || waiting.sent) return   // успели отменить или запрос уже ушёл
+    waiting.sent = true
     const by = owner
     const reply = await deps.deleteClip(jobId, serverKey)
     pending.delete(pkey)
@@ -95,7 +102,7 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
       const pkey = jobId + ':' + serverKey
       const toast = deps.toast(deps.text('js_clip_deleted', 'Клип удалён'), { undoKey: pkey })
       const timer = deps.setTimer(() => commit(pkey, jobId as string, serverKey), deps.delay)
-      pending.set(pkey, { timer, toast })
+      pending.set(pkey, { timer, toast, jobId: jobId as string, serverKey, sent: false })
       deps.rerender()
     },
     /** «Отменить»: клип возвращается. Ответ — ключ клипа, если он в этом прогоне; иначе ''. */
@@ -128,13 +135,14 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
       pending.clear()
       return true
     },
-    /** Leaving the page cancels the undo window; a request already sent may finish silently. */
+    /** Leaving the page ends the undo window and sends unsent deletes once. */
     dispose(): void {
       if (disposed) return
       disposed = true
       for (const waiting of pending.values()) {
         deps.clearTimer(waiting.timer)
         waiting.toast.remove()
+        if (!waiting.sent) void commit(`${waiting.jobId}:${waiting.serverKey}`, waiting.jobId, waiting.serverKey)
       }
       pending.clear()
     },
