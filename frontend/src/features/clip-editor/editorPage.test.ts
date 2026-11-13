@@ -133,6 +133,25 @@ it('сообщения ушедшей страницы снимаются, а с
   expect(clipToasts.getSnapshot().map(item => item.text)).not.toContain('new-page')
 })
 
+it('ответ оценки после ухода не помечает карточку следующей страницы', async () => {
+  let finish!: (reply: Response) => void
+  vi.stubGlobal('fetch', vi.fn((url: string) => String(url).includes('/ratings')
+    ? new Promise<Response>(resolve => { finish = resolve })
+    : Promise.resolve(new Response('{}', { status: 404 }))))
+  const first = createEditorPageContext(createEditorProvider())
+  const oldWire = wireEditorPage(first.page)
+  first.page.actions.runResults.snapshot('job-1', { run_id: 'run-1' })
+  const rating = first.page.actions.clipRatings.rate('candidate-1', 'v1', '2')
+  oldWire.dispose()
+  first.release()
+  document.body.insertAdjacentHTML('beforeend',
+    '<article class="clip"><div class="clip__rating" data-candidate="candidate-1" data-version="v1"></div></article>')
+  const nextCard = document.querySelector<HTMLElement>('article.clip')!
+  finish(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }))
+  await rating
+  expect(nextCard.dataset.touched).toBeUndefined()
+})
+
 it('поздно снятая страница прекращает свой опрос дорезки, оставляя один опрос новой', async () => {
   document.body.insertAdjacentHTML('beforeend', '<div id="clipDeck"></div>')
   const health = vi.spyOn(healthStore, 'load').mockResolvedValue({ data: { auth: true } } as never)
