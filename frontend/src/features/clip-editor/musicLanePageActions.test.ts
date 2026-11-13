@@ -39,6 +39,28 @@ it('discards a late shape for a track that is no longer picked', async () => {
   expect(saveMusicPick).not.toHaveBeenCalled()
 })
 
+it('a released editor page cannot publish a late shape for a still connected card', async () => {
+  const node = card()
+  const pick = { id: 'track', artist: 'A', title: 'Track', volume: 0.6, clipVolume: 1 }
+  musicPicks.set('clip-1', pick)
+  let answer!: (value: object) => void
+  let alive = true
+  const saveMusicPick = vi.fn()
+  const actions = createMusicLanePageActions({
+    previewSeconds: 30, musicPlay: {}, musicFullAllowed: async () => false,
+    fetchJson: () => new Promise(resolve => { answer = resolve }),
+    alive: () => alive, currentTr: () => ({}), t: (_tr: object, _key: string, fallback: string) => fallback,
+    saveMusicPick, stopMusic: vi.fn(), tryOnClip: vi.fn(), soloFragment: vi.fn(),
+  })
+  const loading = actions.loadLaneAudio(node, pick)
+  await Promise.resolve()
+  alive = false
+  answer({ duration: 30, peaks: [0.2] })
+  await loading
+  expect(musicLaneStore.getSnapshot('clip-1').shape).toBeNull()
+  expect(saveMusicPick).not.toHaveBeenCalled()
+})
+
 it('normalizes a committed fragment before saving and restarts a playing try-on', () => {
   const node = card()
   const pick = { id: 'track', artist: 'A', title: 'Track', volume: 0.6, clipVolume: 1,
