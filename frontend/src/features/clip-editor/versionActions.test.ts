@@ -26,6 +26,7 @@ function deferred<T>() {
 const response = (body: object, status = 200) => new Response(JSON.stringify(body), { status })
 
 function setup({ job = 'job-a', run = null as StateReply | null, source = '/files/job-a/a.mp4', twin = false } = {}) {
+  let pageAlive = true
   document.body.innerHTML = `<article class="clip" data-clip-key="clip-a" data-server-key="uid-a">
     <div class="clip__title-status"></div></article>
     <article class="clip" data-clip-key="ml-a"></article>`
@@ -37,6 +38,7 @@ function setup({ job = 'job-a', run = null as StateReply | null, source = '/file
   const restores = new RestoreStore()
   const calls: string[] = []
   const deps: VersionActionDeps = {
+    alive: () => pageAlive,
     job: () => job,
     versions: versionStore,
     restores,
@@ -57,7 +59,8 @@ function setup({ job = 'job-a', run = null as StateReply | null, source = '/file
   }
   const actions = createVersionActions(deps)
   restores.reset('clip-a', true)
-  return { actions, card, status, answer, fetch, restores, calls, setJob: (next: string) => { job = next } }
+  return { actions, card, status, answer, fetch, restores, calls,
+    leavePage: () => { pageAlive = false }, setJob: (next: string) => { job = next } }
 }
 
 /* ---------- переключение версии ---------- */
@@ -149,6 +152,19 @@ it('ignores a switch response after a fresh card replaces the same key', async (
   await pending
   expect(versionStore.getSnapshot('clip-a')).toBe(replacement)
   expect(calls).toEqual([])
+})
+
+it('a reply from a disposed page cannot change a still connected card or shared version UI', async () => {
+  const { actions, card, answer, calls, leavePage } = setup()
+  const pending = actions.switchTo(card, 'v2', {})
+  leavePage()
+  versionStore.setUi('clip-a', { busy: true, status: 'new page', error: null })
+  const next = versionStore.getSnapshot('clip-a')
+  answer.resolve(response({ title: 'Old page' }))
+  await pending
+  expect(card.isConnected).toBe(true)
+  expect(calls).toEqual([])
+  expect(versionStore.getSnapshot('clip-a')).toBe(next)
 })
 
 /* ---------- потерянный ответ и сверка с прогоном ---------- */
