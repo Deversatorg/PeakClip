@@ -124,20 +124,26 @@ def human_minutes(minutes):
     return f"{rest} мин"
 
 
+class SourceWindowEmpty(ValueError):
+    """Источник стал короче пропусков; резервировать минуты нельзя."""
+
+
 def billable_minutes(duration_seconds, params):
     """Сколько минут записи уйдёт в работу.
 
     Пропущенные начало и конец не считаются: их не сканируют. Округление —
     вверх до минуты: доли минуты в остатке человеку ничего не говорят, а
-    нулевой прогон бесплатным быть не должен.
+    пустое окно нельзя принять как минутный прогон.
     """
     params = params or {}
     # В sequential режиме ignore_start/end не применяются: клипы задаются
     # seq_start. Вычитать эти поля означало бы дарить минуты, которые клиент
     # не пропускал и которые при определении лимита VOD всё равно учитываются.
-    skipped = 0 if params.get("mode") == "sequential" else (
+    skipped = 0 if params.get("mode") in ("sequential", "clip") else (
         float(params.get("ignore_start") or 0) + float(params.get("ignore_end") or 0))
-    seconds = max(0.0, float(duration_seconds or 0) - skipped)
+    seconds = float(duration_seconds or 0) - skipped
+    if seconds <= 0:
+        raise SourceWindowEmpty("source_window_empty")
     return max(1, math.ceil(seconds / 60))
 
 

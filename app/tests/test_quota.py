@@ -89,6 +89,14 @@ def run():
     queue.enqueue = lambda job_id: True
     queue.available = lambda: True
     public.missing_tools = lambda: []  # This test never runs a media pipeline.
+    # POST now verifies the source duration before accepting highlights.
+    # These synthetic VOD URLs have no provider metadata; the quota arithmetic
+    # below supplies worker durations independently.
+    public.fetch_youtube_metadata = lambda _url: {"duration": 7200}
+    import utils
+    import kick_vod
+    utils.get_vod_info = lambda _url: ("test VOD", 7200)
+    kick_vod.metadata = lambda _url: {"duration": 7200}
 
     # Этот набор проверяет арифметику старого общего тарифа 300/180/5/1080.
     # Пилотные 120/60/3/720 проверяет test_invited_pilot_flow.py. Явная
@@ -596,8 +604,23 @@ def run():
         progress.bind(None, None)
         progress.reset()
 
+    # Если площадка между постановкой и работой сообщила меньшую длину,
+    # шлагбаум останавливает прогон понятным отказом, не как сбой базы.
+    shortened_job = make_job(free_id)
+    progress.reset()
+    gate = _QuotaGate(str(shortened_job), free_id,
+                      {"mode": "highlights", "ignore_start": 300})
+    progress.bind(vod_gate=gate)
+    try:
+        progress.set_vod("Короткая запись", 300)
+        check(gate.failure_kind == "SourceWindowEmpty" and progress.is_cancelled()
+              and "Пропущенные" in gate.refused,
+              "укороченная запись должна отказать без ложной ошибки базы")
+    finally:
+        progress.bind(None, None)
+        progress.reset()
+
     # Сбой базы в момент резерва не должен запускать бесплатную обработку.
-    from unittest.mock import patch
     failed_job = make_job(free_id)
     progress.reset()
     gate = _QuotaGate(str(failed_job), free_id, {})

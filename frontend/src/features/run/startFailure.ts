@@ -13,6 +13,7 @@ const CODE_TEXT: Record<string, { key: string; fallback: string }> = {
   queue_full: { key: 'js_render_queue_full', fallback: 'Очередь обработки клипов заполнена. Повторите через несколько минут.' },
   queue_unavailable: { key: 'js_render_queue_unavailable', fallback: 'Очередь обработки клипов временно недоступна. Повторите позже.' },
   storage_exhausted: { key: 'js_start_storage_exhausted', fallback: 'Не хватает места для новых клипов.' },
+  source_window_empty: { key: 'js_start_source_window_empty', fallback: 'Пропуски начала и конца не оставляют времени для клипов. Уменьшите их.' },
   email_not_verified: { key: 'auth_err_unverified', fallback: 'Сначала подтвердите адрес почты.' },
 }
 

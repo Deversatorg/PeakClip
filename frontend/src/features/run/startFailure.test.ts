@@ -31,6 +31,7 @@ describe('решение по отказу запуска', () => {
     [503, 'queue_full', 'js_render_queue_full'],
     [503, 'queue_unavailable', 'js_render_queue_unavailable'],
     [402, { code: 'storage_exhausted' }, 'js_start_storage_exhausted'],
+    [400, { code: 'source_window_empty' }, 'js_start_source_window_empty'],
   ] as const)('%s %j', (status, detail, key) => {
     expect(startFailure(refused(status, detail))).toMatchObject({ action: 'show', key })
   })
