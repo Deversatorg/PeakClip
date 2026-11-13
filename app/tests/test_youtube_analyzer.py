@@ -86,6 +86,14 @@ class TestYouTubeAnalyzer(unittest.TestCase):
             self.assertLessEqual(m['clip_end'], 330)
             self.assertIn('chapter_title', m)
 
+    def test_chapters_outside_requested_window_are_not_used(self):
+        chapters = [{"start_time": 0, "end_time": 60, "title": "Intro"},
+                    {"start_time": 240, "end_time": 300, "title": "Outro"}]
+        moments = _extract_chapter_moments(
+            chapters, duration=300, top_k=2, max_duration=30,
+            ignore_start=100, ignore_end=100)
+        self.assertEqual(moments, [])
+
     def test_uniform_fallback(self):
         moments = _extract_uniform_moments(
             duration=300, top_k=5, max_duration=30, ignore_start=20, ignore_end=20
