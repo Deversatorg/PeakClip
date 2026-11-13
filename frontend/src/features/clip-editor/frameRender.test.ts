@@ -145,6 +145,21 @@ describe('runFrameRender with captured API responses', () => {
     expect(h.setUi).toHaveBeenCalledTimes(1)
   })
 
+  it('ignores a render reply after its page leaves while the card remains connected', async () => {
+    let release: (answer: Response) => void = () => undefined
+    let pageAlive = true
+    const h = setup(queuedPost, [donePoll])
+    h.options.alive = () => pageAlive
+    h.options.fetchImpl = vi.fn<typeof fetch>(() => new Promise(resolve => { release = resolve }))
+    const pending = runFrameRender(h.options)
+    pageAlive = false
+    release(response(queuedPost))
+    await pending
+    expect(h.card.isConnected).toBe(true)
+    expect(h.applyResult).not.toHaveBeenCalled()
+    expect(h.setUi).toHaveBeenCalledTimes(1)
+  })
+
   it.each([
     ['card replacement', (h: ReturnType<typeof setup>) => h.replaceCard()],
     ['framing generation change', (h: ReturnType<typeof setup>) => h.changeGeneration()],
