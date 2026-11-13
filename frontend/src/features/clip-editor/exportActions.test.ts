@@ -2,6 +2,11 @@ import { expect, it, vi } from 'vitest'
 import { createBatchBurnStore } from './batchBurnStore'
 import { createExportActions, type ExportPageEffects } from './exportActions'
 import { exportUiStore } from './exportUiStore'
+import { downloadUrl } from '../../clipRating.js'
+import { forceDownload } from '../../download.js'
+
+vi.mock('../../clipRating.js', () => ({ downloadUrl: vi.fn() }))
+vi.mock('../../download.js', () => ({ forceDownload: vi.fn() }))
 
 // Пакетное вшивание: что видит кнопка в шапке (batchBurnStore) и строка статуса
 // карточки, с которой пакет начали. Остальное exportActions — браузерные
@@ -103,4 +108,32 @@ it('a late old page cannot publish a false batch result over the new page', asyn
     exportUiStore.clearAll()
     batch.reset()
   }
+})
+
+it('a failed download check after leaving does not alert on the next page', async () => {
+  vi.stubGlobal('localStorage', { getItem: () => 'ru' })
+  let finish!: (value: string | null) => void
+  vi.mocked(downloadUrl).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  vi.mocked(forceDownload).mockResolvedValue(false)
+  const alert = vi.spyOn(window, 'alert').mockImplementation(() => {})
+  const link = document.createElement('a')
+  link.className = 'clip__download'
+  link.href = '/files/clip.mp4'
+  link.download = 'clip.mp4'
+  const player = document.createElement('video')
+  player.className = 'clip__player'
+  player.dataset.fileId = 'file-1'
+  const card = document.createElement('article')
+  card.className = 'clip'
+  card.append(player, link)
+  document.body.append(card)
+  const { actions } = setup([], () => true)
+  actions.startDownload(link)
+  actions.dispose()
+  finish(null)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(alert).not.toHaveBeenCalled()
+  card.remove()
+  alert.mockRestore()
+  vi.unstubAllGlobals()
 })

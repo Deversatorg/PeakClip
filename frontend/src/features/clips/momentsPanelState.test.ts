@@ -109,6 +109,17 @@ describe('momentsPanelState', () => {
     expect(log.some(e => e[0] === 'showList')).toBe(false)
   })
 
+  it('a late answer after page disposal leaves the next page panel alone', async () => {
+    const { panel, log, replies, box } = setup()
+    panel.toggle()
+    const before = log.length
+    panel.dispose()
+    replies[0]!.resolve({ kind: 'ok', moments: [M('late')] })
+    await Promise.resolve(); await Promise.resolve()
+    expect(log).toHaveLength(before)
+    expect(box!.hidden, 'dispose must not hide a panel now owned by another page').toBe(false)
+  })
+
   it('answers sign-in by closing and asking to sign in; failure keeps the language of the request', async () => {
     const { panel, log, box, replies, world } = setup()
     panel.toggle()
