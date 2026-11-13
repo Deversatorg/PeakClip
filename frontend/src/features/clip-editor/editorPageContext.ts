@@ -58,7 +58,7 @@ export function createEditorPageContext(provider: EditorProvider): {
   const text = createPageText(translations ?? {})
   const flags = createRunFlags()
   const cardActions = createEditorPageCards(provider, late, text, listeners.signal)
-  const actions = createEditorPageActions(provider, late, cardActions)
+  const actions = createEditorPageActions(provider, late, cardActions, listeners.signal)
   const cardPage = createEditorCardPage(provider, text, cardActions, actions, listeners.signal)
   const cardResults = createEditorCardResults({ text, cardShells, cards: cardActions, cardPage, actions })
   const cards = { ...cardActions, cardPage, cardResults }

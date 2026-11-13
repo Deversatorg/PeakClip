@@ -22,6 +22,8 @@ type Translations = Record<string, string>
 type Data = Record<string, any>
 
 export interface VersionActionDeps {
+  /** The request may finish after its editor page has been released. */
+  alive?(): boolean
   job(): string | null
   versions: typeof versionStoreModule
   restores: RestoreStore
@@ -46,6 +48,7 @@ export interface Reconciled { checked?: boolean, matched?: boolean, stale?: bool
 
 export function createVersionActions(deps: VersionActionDeps) {
   const { t, versions } = deps
+  const alive = deps.alive ?? (() => true)
   const say = (tr: Translations) => (key: string, fallback: string) => t(tr, key, fallback)
   const damaged = (tr: Translations) => t(tr, 'js_clip_url_damaged',
     'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).')
@@ -59,6 +62,7 @@ export function createVersionActions(deps: VersionActionDeps) {
   /** Перечитать прогон после потерянного ответа и показать то, что активно на сервере. */
   async function reconcile(card: Card, expected: string, jobId: string | null, currentCard: () => boolean,
     tr: Translations): Promise<Reconciled> {
+    if (!alive()) return { stale: true }
     if (!jobId || !card.dataset.serverKey) return { checked: false }
     const reply = await deps.fetchJob(jobId)
     if (!currentCard() || deps.job() !== jobId) return { stale: true }
@@ -77,6 +81,7 @@ export function createVersionActions(deps: VersionActionDeps) {
   }
 
   async function switchTo(card: Card, verId: string, tr: Translations): Promise<void> {
+    if (!alive()) return
     const key = card.dataset.clipKey
     if (!key) return
     // Пока идёт прожиг или другой запрос переключения, выбранный файл менять нельзя.
@@ -89,7 +94,7 @@ export function createVersionActions(deps: VersionActionDeps) {
     const epoch = versions.generation()
     const keyEpoch = versions.keyGeneration(key)
     const jobId = deps.job()
-    const currentRun = () => versions.generation() === epoch && versions.keyGeneration(key) === keyEpoch
+    const currentRun = () => alive() && versions.generation() === epoch && versions.keyGeneration(key) === keyEpoch
     const currentCard = () => currentRun() && card.isConnected !== false
     versions.setUi(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…'), error: null })
     let failure = ''
@@ -115,6 +120,7 @@ export function createVersionActions(deps: VersionActionDeps) {
       const versionTitle = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : deps.title(card).trim()
       ;[card].concat(deps.twins(card)).forEach(target => deps.applySwitched(target, data, versionTitle, tr))
     } catch (caught) {
+      if (!alive()) return
       const err = caught as WorkError
       if (err.status === 401) deps.sessionExpired()
       failure = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: ${workRefusalText(err, say(tr)) || err.message || String(err)}`
@@ -125,6 +131,7 @@ export function createVersionActions(deps: VersionActionDeps) {
 
   /** Второй щелчок по взведённой «Вернуть исходное видео». */
   async function restore(card: Card, tr: Translations): Promise<void> {
+    if (!alive()) return
     const key = card.dataset.clipKey
     if (!key || deps.restores.getSnapshot(key).busy) return
     if (card.dataset.burning || versions.getSnapshot(key)?.busy) return
@@ -146,7 +153,7 @@ export function createVersionActions(deps: VersionActionDeps) {
     const epoch = versions.generation()
     const keyEpoch = versions.keyGeneration(key)
     const jobId = deps.job()
-    const currentCard = () => versions.generation() === epoch
+    const currentCard = () => alive() && versions.generation() === epoch
       && versions.keyGeneration(key) === keyEpoch && card.isConnected !== false
     deps.restores.setBusy(key, true)
     try {
@@ -177,7 +184,7 @@ export function createVersionActions(deps: VersionActionDeps) {
       show(`${t(tr, 'js_restore_err', 'Не удалось вернуть')}: ${burnErrorText(err, say(tr))}`, 'error', err.message)
       if (err.status === 409) deps.restores.setVisible(key, false)
     } finally {
-      if (card.isConnected !== false) deps.restores.idle(key)
+      if (alive() && card.isConnected !== false) deps.restores.idle(key)
     }
   }
 

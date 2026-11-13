@@ -102,6 +102,7 @@ export const EXT_POLL_MS = 2000
 
 export function createEditorPageActions(
   provider: EditorProvider, late: LateActionPage, cards: EditorPageCards,
+  signal?: AbortSignal,
 ) {
   const api = () => ready(late)
   const snapshot = provider.runSnapshot
@@ -253,6 +254,7 @@ export function createEditorPageActions(
   })
 
   const versionActions = createVersionPageActions({
+    alive: () => !signal?.aborted,
     job: () => snapshot.jobId,
     versions: versionStore,
     restores: restoreStore,
