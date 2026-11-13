@@ -94,6 +94,8 @@ def run():
     # Пайплайн не запускаем: очередь подменяется на «принял и молчу».
     # Media binaries are only needed by the real worker, never by this queue test.
     public_router.missing_tools = lambda: []
+    import utils
+    utils.get_vod_info = lambda _url: ("test VOD", 7200)
     enqueued = []
     queue.enqueue = lambda job_id: (enqueued.append(str(job_id)), True)[1]
     queue.available = lambda: True

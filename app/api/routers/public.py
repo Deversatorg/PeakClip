@@ -686,6 +686,8 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     if req.platform in {"twitch", "kick"} and req.candidate_count < req.top:
         raise HTTPException(400, "candidate_count must be at least top")
 
+    _require_pilot_open()
+
     # Проверяем окно по длительности самой записи, а не по числу из клиента.
     # Иначе воркер отбросит пропуски или выберет моменты вне окна, хотя
     # квота уже посчитана по оставшимся секундам. У sequential и clip

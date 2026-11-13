@@ -80,6 +80,10 @@ def run():
     # The queue is stubbed and no media is processed in this API scenario.
     # Keep it runnable on hosts without ffmpeg/ffprobe/yt-dlp as well as CI.
     public.missing_tools = lambda: []
+    # API теперь сверяет окно highlights с длительностью площадки до очереди.
+    # Здесь запись синтетическая, и работа с площадкой не проверяется.
+    import utils
+    utils.get_vod_info = lambda _url: ("pilot VOD", 3600)
 
     with session_factory()() as db:
         free = db.get(Plan, "free")
