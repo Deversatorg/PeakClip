@@ -26,6 +26,8 @@ export interface FrameRenderMessages {
 }
 
 export interface FrameRenderOptions {
+  /** The server render continues after navigation; only this page's UI stops. */
+  alive?: () => boolean
   card: HTMLElement
   jobId: unknown
   generation: number
@@ -48,10 +50,11 @@ export interface FrameRenderOptions {
 /** Own the request, poll, paired-card update and stale-response guard. */
 export async function runFrameRender(options: FrameRenderOptions): Promise<void> {
   const { card, jobId, generation, messages } = options
-  const current = () => options.currentJob() === jobId
+  const current = () => (options.alive?.() ?? true) && options.currentJob() === jobId
     && options.currentGeneration() === generation
     && card.isConnected && options.cardForKey(card.dataset.clipKey || '') === card
 
+  if (!current()) return
   options.setUi({ kind: 'busy', text: messages.processing }, true)
   try {
     const data = await rerenderFraming<FrameRenderResult>(options.payload, id => {

@@ -207,6 +207,7 @@ export function createEditorPageActions(
     t: (tr: Tr, key: string, fallback: string) => api().t(tr, key, fallback),
   })
   const framingPorts = () => createFramePagePorts({
+    alive: () => !signal?.aborted,
     job: () => snapshot.jobId,
     store: framingStore,
     grades: colorGradeStore,

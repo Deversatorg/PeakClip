@@ -15,6 +15,7 @@ type Translations = Record<string, string>
 type Data = Record<string, any>
 
 export interface FramingActionDeps {
+  alive?(): boolean
   job(): unknown
   store: typeof framingStoreModule
   links(card: Card): { wideUrl?: string | null, verticalUrl?: string | null, subtitleUrl?: string | null } | null | undefined
@@ -53,6 +54,7 @@ export function createFramingActions(deps: FramingActionDeps) {
   }
 
   async function rerender(card: Card, tr: Translations): Promise<void> {
+    if (deps.alive && !deps.alive()) return
     const key = card.dataset.clipKey
     if (!key) return
     const framing = store.ensure(key)
@@ -83,6 +85,7 @@ export function createFramingActions(deps: FramingActionDeps) {
 
     await render({
       card, jobId, generation, payload,
+      alive: deps.alive,
       waitForRender: deps.waitForRender,
       currentJob: deps.job,
       currentGeneration: store.getGeneration,
