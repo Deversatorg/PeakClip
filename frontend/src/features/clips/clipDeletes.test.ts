@@ -126,13 +126,14 @@ it('the owner is unknown until the account loads: the first one is not a change'
   expect(deletes.pending.size).toBe(1)
 })
 
-it('leaving the page cancels unsent deletion and keeps an in-flight reply silent', async () => {
+it('leaving the page sends unsent deletion once and keeps the reply silent', async () => {
   deletes.start('waiting')
   deletes.dispose()
   expect(timers[0]!.cleared).toBe(true)
   expect(toasts[0]!.removed).toBe(true)
+  expect(calls).toEqual(['rerender', 'delete job-1 waiting'])
   await fire()
-  expect(calls).toEqual(['rerender'])
+  expect(calls).toEqual(['rerender', 'delete job-1 waiting'])
 
   let answer!: (value: ClipDeleteReply) => void
   reply = () => new Promise(resolve => { answer = resolve })
