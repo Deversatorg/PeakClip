@@ -76,7 +76,7 @@ it('a late old page cannot publish a false batch result over the new page', asyn
   let answerOld!: (result: { ok: boolean }) => void
   let answerNew!: (result: { ok: boolean }) => void
   const effects = (which: 'old' | 'new'): ExportPageEffects => ({
-    t: (_tr, _key, fallback) => fallback,
+    t: (_tr: Record<string, string>, _key: string, fallback: string) => fallback,
     unbakedCards: () => [card(which)],
     currentJob: () => 'same-job',
     burnSingleCard: () => new Promise(resolve => {

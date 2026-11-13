@@ -24,6 +24,8 @@ export interface ExportPageEffects {
 /** One instance per editor page, so a previous page cannot own the next page's batch state. */
 export function createExportActions(effects: ExportPageEffects, batch: BatchBurnStore = batchBurnStore) {
   let isBatchBurning = false
+  let disposed = false
+  const owner = {}
   const { t } = effects
 
   /** The card's signed URL may have expired. POST /download refreshes it and records the beta download signal.
@@ -98,18 +100,19 @@ export function createExportActions(effects: ExportPageEffects, batch: BatchBurn
 
   /** Skip the expensive render when the file already matches the editor. */
   async function burnAndDownload(card: Card, tr: Translations): Promise<void> {
+    if (disposed) return
     if (card.dataset.burning) return
     if (!effects.unbakedDecor(card)) {
       downloadCard(card)
       return
     }
     const res = await effects.burnSingleCard(card, tr)
-    if (res.ok) downloadCard(effects.stageCard(card.dataset.clipKey) || card)
+    if (!disposed && res.ok) downloadCard(effects.stageCard(card.dataset.clipKey) || card)
   }
 
   /** Render each distinct visible file once. A bad card must not keep the batch controls locked. */
   async function burnAllCards(tr: Translations, fromCard: Card | null): Promise<void> {
-    if (isBatchBurning) return
+    if (disposed || isBatchBurning) return
     const jobId = effects.currentJob()
     const cards = effects.unbakedCards()
     const note = fromCard?.querySelector('.clip__title-status')
@@ -122,22 +125,22 @@ export function createExportActions(effects: ExportPageEffects, batch: BatchBurn
       .replace('{done}', String(done)).replace('{total}', String(cards.length))
 
     if (!cards.length) {
-      batch.nothing(t(tr, 'js_burn_all_none', 'Во всех клипах всё вшито'))
+      batch.nothing(t(tr, 'js_burn_all_none', 'Во всех клипах всё вшито'), owner)
       say(t(tr, 'js_burn_all_none', 'Во всех клипах всё вшито'))
       return
     }
 
     isBatchBurning = true
-    exportUiStore.setBatchBusy(true)
+    exportUiStore.setBatchBusy(true, owner)
     // Кнопка в шапке выключена и считает клипы (BurnAllButton).
-    batch.start(progress(0))
+    batch.start(progress(0), owner)
 
     let doneCount = 0
     let failedCount = 0
     for (let i = 0; i < cards.length; i++) {
-      if (effects.currentJob() !== jobId) break
+      if (disposed || effects.currentJob() !== jobId) break
       const card = cards[i]!
-      batch.progress(progress(i + 1))
+      batch.progress(progress(i + 1), owner)
       if (card !== fromCard) say(progress(i + 1))
       // A broken card must not leave the batch and export menu busy forever.
       let res: BurnResult
@@ -147,22 +150,30 @@ export function createExportActions(effects: ExportPageEffects, batch: BatchBurn
         console.error('Burn failed', err)
         res = { ok: false, error: err }
       }
+      if (disposed) return
       if (res.ok) doneCount++
       else failedCount++
     }
 
     isBatchBurning = false
-    exportUiStore.setBatchBusy(false)
+    exportUiStore.setBatchBusy(false, owner)
     // Прогон сменился посреди пакета: итог прошлого прогона никому не нужен,
     // а кнопка не должна остаться выключенной.
-    if (effects.currentJob() !== jobId) { batch.reset(); return }
+    if (effects.currentJob() !== jobId) { batch.reset(owner); return }
     const summary = failedCount === 0
       ? t(tr, 'js_burn_all_done', '✓ Вшито во все клипы') + ` (${doneCount})`
       : t(tr, 'js_burn_all_partial', 'Вшито {done} из {total}')
           .replace('{done}', String(doneCount)).replace('{total}', String(cards.length)) +
         ` (${failedCount} ${t(tr, 'js_burn_all_failed', 'с ошибкой')})`
     say(summary, failedCount === 0 ? 'is-success' : 'is-error')
-    batch.finish(summary, failedCount === 0)
+    batch.finish(summary, failedCount === 0, owner)
+  }
+
+  function dispose(): void {
+    disposed = true
+    isBatchBurning = false
+    exportUiStore.setBatchBusy(false, owner)
+    batch.reset(owner)
   }
 
   return {
@@ -171,5 +182,6 @@ export function createExportActions(effects: ExportPageEffects, batch: BatchBurn
     downloadSource,
     burnAndDownload,
     burnAllCards,
+    dispose,
   }
 }

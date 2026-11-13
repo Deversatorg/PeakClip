@@ -183,6 +183,7 @@ export function wireEditorPage(page: EditorPageContext): EditorPageWiring {
       stage.dispose()
       clipDeletes.dispose()
       titleBurn.dispose()
+      exportActions.dispose()
       managePage.disposeToasts()
       // Опрос дорезки принадлежит странице, а не окну; при переходе новая
       // страница может начать свой опрос до позднего снятия старой.
