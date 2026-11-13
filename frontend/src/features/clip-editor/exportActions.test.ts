@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { createBatchBurnStore } from './batchBurnStore'
 import { createExportActions, type ExportPageEffects } from './exportActions'
+import { exportUiStore } from './exportUiStore'
 
 // Пакетное вшивание: что видит кнопка в шапке (batchBurnStore) и строка статуса
 // карточки, с которой пакет начали. Остальное exportActions — браузерные
@@ -68,4 +69,38 @@ it('a new run in the middle stops the batch and frees the button', async () => {
   await ctx.actions.burnAllCards({}, null)
   expect(ctx.effects.burnSingleCard).toHaveBeenCalledTimes(1)
   expect(ctx.batch.getSnapshot()).toEqual({ armed: false, running: false, text: null, success: false })
+})
+
+it('a late old page cannot publish a false batch result over the new page', async () => {
+  const batch = createBatchBurnStore({ later: () => 0, cancel: () => {} })
+  let answerOld!: (result: { ok: boolean }) => void
+  let answerNew!: (result: { ok: boolean }) => void
+  const effects = (which: 'old' | 'new'): ExportPageEffects => ({
+    t: (_tr, _key, fallback) => fallback,
+    unbakedCards: () => [card(which)],
+    currentJob: () => 'same-job',
+    burnSingleCard: () => new Promise(resolve => {
+      if (which === 'old') answerOld = resolve
+      else answerNew = resolve
+    }),
+  }) as unknown as ExportPageEffects
+  const oldPage = createExportActions(effects('old'), batch)
+  const newPage = createExportActions(effects('new'), batch)
+  try {
+    const oldRun = oldPage.burnAllCards({}, null)
+    const newRun = newPage.burnAllCards({}, null)
+    oldPage.dispose()
+    expect(batch.getSnapshot().running).toBe(true)
+    expect(exportUiStore.batchBusy).toBe(true)
+    answerOld({ ok: false })
+    await oldRun
+    expect(batch.getSnapshot().running).toBe(true)
+    expect(exportUiStore.batchBusy).toBe(true)
+    answerNew({ ok: true })
+    await newRun
+    expect(batch.getSnapshot()).toMatchObject({ running: false, success: true, text: '✓ Вшито во все клипы (1)' })
+  } finally {
+    exportUiStore.clearAll()
+    batch.reset()
+  }
 })
