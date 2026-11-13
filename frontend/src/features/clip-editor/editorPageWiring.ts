@@ -187,7 +187,7 @@ export function wireEditorPage(page: EditorPageContext): EditorPageWiring {
       managePage.disposeToasts()
       // Опрос дорезки принадлежит странице, а не окну; при переходе новая
       // страница может начать свой опрос до позднего снятия старой.
-      clipExtension.stop()
+      clipExtension.dispose()
       historyOpen.dispose()
       stopPageCommands()
       // Хранилища общие для всех страниц: снятая не должна отвечать за кнопки

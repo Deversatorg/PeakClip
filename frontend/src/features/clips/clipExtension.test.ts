@@ -191,8 +191,8 @@ it('a released page ignores late send and poll replies', async () => {
   gets.push(new Promise(resolve => { answer = resolve }))
   const other = createClipExtension({
     job: () => job, now: () => clock, holdMs: 15000, pollMs: 2000,
-    setInterval: fn => intervals.push({ fn, cleared: false }) - 1,
-    clearInterval: id => { intervals[id as number]!.cleared = true },
+    setInterval: fn => intervals.push({ fn, cleared: false }),
+    clearInterval: id => { intervals[(id as number) - 1]!.cleared = true },
     send: async () => accepted(),
     fetch: async () => { calls.push('fetch'); return gets.shift()! },
     apply: () => calls.push('apply'), rerender: () => calls.push('rerender'),
