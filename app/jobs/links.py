@@ -102,8 +102,8 @@ def sign(records, plot_id=None, user_id=None, job_id=None):
     for record in records:
         entry = _public_clip(record)
         files = entry.get("files") or {}
-        # Поля — ровно те, что интерфейс уже читает (legacy.js): переписывать
-        # страницу ради смены источника файлов незачем.
+        # Поля — те, что читает модель карточки в clipCardModel.ts и
+        # раскладка ответа в renderResults.ts; страницу менять не нужно.
         for field, kind in (("url", "horizontal"), ("vertical_url", "vertical"),
                             ("subtitle_url", "subtitle"), ("thumb_url", "thumb")):
             row = rows.get(files.get(kind))
