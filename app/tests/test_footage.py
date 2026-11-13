@@ -193,6 +193,56 @@ refused("не видео — отказ", lambda: footage.add_own(alice, garbage
 check("и мусор за собой убран", os.path.exists(garbage), False)
 check("неудачная загрузка не оставила записи в каталоге", len(footage.catalog(alice, False)), 1)
 
+print("загрузка читается только как видео или изображение")
+# ffmpeg узнаёт формат по содержимому. Плейлист ffconcat в папке загрузок
+# ссылается на соседний файл по относительному имени, и без белого списка
+# форматов ffmpeg честно его открывает: в превью загрузившего попал бы чужой
+# файл сервера.
+incoming = os.path.dirname(footage.new_upload_path())
+neighbour = os.path.join(incoming, "neighbour.mp4")
+make_video(neighbour, "320x240", 2, audio=False)
+
+
+def text_upload(body):
+    path = footage.new_upload_path()
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(body)
+    return path
+
+
+# Строка duration даёт ffprobe длительность: без неё плейлист отбился бы
+# только как «короче секунды».
+concat_upload = text_upload("ffconcat version 1.0\nfile neighbour.mp4\nduration 2\n")
+refused("плейлист ffconcat вместо видео — отказ",
+        lambda: footage.add_own(alice, concat_upload, "плейлист"), 400)
+check("плейлист за собой убран", os.path.exists(concat_upload), False)
+hls_upload = text_upload("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nneighbour.mp4\n#EXT-X-ENDLIST\n")
+refused("плейлист HLS вместо видео — отказ",
+        lambda: footage.add_own(alice, hls_upload, "плейлист"), 400)
+
+
+def fake_format_probe(format_name):
+    payload = {"streams": [{"codec_type": "video", "codec_name": "h264",
+                            "width": 320, "height": 240}],
+               "format": {"format_name": format_name, "duration": "2"}}
+    with mock.patch.object(footage.subprocess, "run", return_value=SimpleNamespace(
+            stdout=json.dumps(payload))):
+        return footage._probe("clip.upload")
+
+
+refused("формат вне белого списка отклонён проверкой", lambda: fake_format_probe("hls"), 400)
+check("mp4, mov и webm проходят проверку формата",
+      [fake_format_probe(name)["media_type"]
+       for name in ("mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm")], ["video", "video"])
+# Если проверку формата всё же обманули, сама подготовка чужой формат не откроет.
+fooled_upload = text_upload("ffconcat version 1.0\nfile neighbour.mp4\n")
+with mock.patch.object(footage, "_probe", return_value={
+        "width": 320, "height": 240, "duration": 2.0, "has_audio": False, "media_type": "video"}):
+    refused("подготовка не открывает плейлист, даже пропущенный проверкой",
+            lambda: footage.add_own(alice, fooled_upload, "плейлист"), 502)
+os.remove(neighbour)
+check("отказы не оставили записей в каталоге", len(footage.catalog(alice, False)), 1)
+
 with mock.patch.object(footage, "OWN_LIMIT", 1):
     extra = footage.new_upload_path()
     with open(extra, "wb") as handle:
