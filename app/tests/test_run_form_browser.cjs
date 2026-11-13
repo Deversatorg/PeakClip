@@ -103,6 +103,37 @@ test('старой формы нет: любой ?runForm и старый фла
   }
 });
 
+test('разделы главной видны гостю без задания: редактор для этого не нужен', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const state = await mockHome(page, site.base);
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#react-run-shell').waitFor();
+    // Блоки .reveal прозрачны, пока им не поставят класс in. Его ставил код
+    // редактора, а редактор на главной грузится только с заданием: гость
+    // видел на месте «Как это работает» и «Видео на выходе» пустой экран.
+    for (const selector of ['.steps-grid.reveal', '.factcard.reveal', '.shorts__art.reveal']) {
+      const block = page.locator(selector).first();
+      await block.scrollIntoViewIfNeeded();
+      try {
+        await page.waitForFunction(sel => getComputedStyle(document.querySelector(sel)).opacity === '1',
+          selector, { timeout: 5_000 });
+      } catch {
+        assert.fail(`${selector} остался прозрачным: ${await block.evaluate(el => `${el.className} / ${getComputedStyle(el).opacity}`)}`);
+      }
+    }
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await closeBrowserSite(browser, site);
+  }
+});
+
 test('форма по умолчанию монтирует один каркас без старых обработчиков формы', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
