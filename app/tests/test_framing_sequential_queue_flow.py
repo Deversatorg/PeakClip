@@ -103,7 +103,7 @@ def render_headers():
 
 
 def simulate_apply_framing_result(card, result):
-    """Accurately mirrors frontend applyFramingResult and applyBurnResult logic from legacy.js."""
+    """Accurately mirrors frontend applyFramingResult and applyBurnResult logic (frontend editorPageCardResults.ts)."""
     field = card["field"]
     ds = field["dataset"]
 
@@ -239,7 +239,7 @@ def test_sequential_queue_flow():
         original_clip_url = f"/files/{test_folder}/{clip_name}"
         initial_vert_url = f"/files/{test_folder}/{vert_name}"
 
-        # Initialize the frontend card object exactly as legacy.js renders it
+        # Initialize the frontend card object exactly as the editor page renders it
         card = {
             "domKey": "0",
             "dataset": {

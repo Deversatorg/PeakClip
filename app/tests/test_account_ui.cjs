@@ -661,7 +661,7 @@ test('у каждого английского текста есть русск�
 });
 
 /* Оценка клипа в бете: общий модуль frontend/src/clipRating.js, строка
-   клипа в истории (ClipVote.jsx) и окно клипа (clipVote в legacy.js). */
+   клипа в истории (ClipVote.jsx) и окно клипа (features/clip-editor/ClipVoteController.ts). */
 function dictionaries() {
   const vm = require('node:vm');
   const fs = require('node:fs');

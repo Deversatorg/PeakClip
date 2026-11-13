@@ -57,7 +57,7 @@ typecheck, Vitest, сборка, браузерные сценарии с обя
 | Путь | Содержимое |
 |---|---|
 | `index.html` | одна страница, `<div id="root">`, `data-src="twitch"` на `body` |
-| `public/i18n.js` | словари семи языков и `window.setLanguage` (5 750 строк) |
+| `public/i18n.js` | словари семи языков и `window.setLanguage` (около 6 300 строк) |
 | `public/demo/` | ролики и постеры первого экрана (см. `public/demo/README.md`) |
 | `src/main.jsx`, `src/App.jsx` | точка входа и маршруты |
 | `src/features/run/` | React-форма запуска, состояние и опрос задания (`RunForm`, `useRunController`, `runStore`, `jobWatch`) |
