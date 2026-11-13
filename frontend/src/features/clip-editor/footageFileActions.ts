@@ -17,6 +17,8 @@ type Tr = unknown
 type Store = Pick<FootageSelectionStore, 'setPick' | 'updatePick' | 'setBurned'>
 
 export interface FootageFilePorts {
+  /** Server preparation/deletion may finish after the page leaves; its UI effects may not. */
+  alive?(): boolean
   store: Store
   state(key: string): FootageSelectionSnapshot
   loadCatalog(fresh?: boolean): Promise<FootageCatalogData>
@@ -44,10 +46,12 @@ export interface FootageFilePorts {
 
 export function createFootageFileActions(ports: FootageFilePorts) {
   const { store } = ports
+  const alive = ports.alive ?? (() => true)
 
   /* Рабочая копия и копия для предпросмотра. Свой ролик готов с загрузки,
      пресет готовится при первом выборе: у 4K это до минуты, дальше мгновенно. */
   async function prepare(card: Card): Promise<void> {
+    if (!alive()) return
     const key = card.dataset.clipKey as string
     const pick = ports.state(key).pick
     if (!pick) return
@@ -59,7 +63,7 @@ export function createFootageFileActions(ports: FootageFilePorts) {
       const reply = await ports.prepareItem(id)
       if (reply.kind !== 'ready') throw Object.assign(new Error('prepare failed'), { detail: reply.detail })
       const current = ports.state(key).pick
-      if (!card.isConnected || !current || current.id !== id) return   // пока ждали, выбрали другой ролик
+      if (!alive() || !card.isConnected || !current || current.id !== id) return   // пока ждали, выбрали другой ролик
       const duration = Number(reply.duration) || current.duration || 60
       store.updatePick(key, {
         ready: true, duration, hasAudio: reply.hasAudio,
@@ -67,13 +71,14 @@ export function createFootageFileActions(ports: FootageFilePorts) {
       } as Partial<FootagePick>)
       ports.save(card)
       const catalog = await ports.loadCatalog().catch(() => null)
+      if (!alive()) return
       const item = catalog && (catalog.items || []).find(entry => entry.id === id)
       if (item) { item.ready = true; item.duration = duration }
       ports.setStatus(card, '')
       ports.sync(card)
     } catch (err) {
       const current = ports.state(key).pick
-      if (card.isConnected && current && current.id === id) {
+      if (alive() && card.isConnected && current && current.id === id) {
         // Пауза и занятые ролики (P e736932) объясняются; прочее — общим текстом.
         const detail = (err as { detail?: unknown } | null)?.detail
         ports.setStatus(card, isWorkRefusalCode(detail)
@@ -86,8 +91,10 @@ export function createFootageFileActions(ports: FootageFilePorts) {
   /* Подтверждение удаления живёт в React-плитке; здесь остаётся запрос и
      синхронизация всех карточек, где был выбран этот ролик. */
   async function remove(card: Card, id: string): Promise<boolean> {
+    if (!alive()) return false
     const tr = ports.language()
     const deleted = await ports.deleteItem(id)
+    if (!alive()) return false
     if (!deleted.ok) {
       // P 5e1a19d: файл в обработке клипа — так и сказать.
       ports.setAddStatus(card, workRefusalMessage(isWorkRefusalCode(deleted.detail) ? deleted.detail : null,

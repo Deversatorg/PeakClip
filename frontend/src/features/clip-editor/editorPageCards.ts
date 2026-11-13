@@ -271,6 +271,7 @@ export function createEditorPageCards(provider: EditorProvider, late: LatePage, 
   // Подготовка и удаление ролика, вшитое после прожига, чистый мастер —
   // footageFileActions (6.5б-2).
   const footageFiles = createFootageFileActions({
+    alive: () => !signal?.aborted,
     store: footageSelectionStore,
     state: key => footageState(key),
     loadCatalog: fresh => footageCatalog.loadCatalog(fresh),
