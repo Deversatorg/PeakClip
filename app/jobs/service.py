@@ -128,7 +128,7 @@ def create(req, user, unmetered=False, *, idempotency=None, admit=None):
                                 headers={"Retry-After": "30"})
 
         if admit is not None:
-            admit()
+            admit(db)
 
         from utils import get_cached_vod_title
         cached_title = get_cached_vod_title(req.url)

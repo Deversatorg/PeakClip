@@ -66,12 +66,12 @@ def _require_pilot_open():
         raise HTTPException(503, exc.code, headers={"Retry-After": "300"}) from exc
 
 
-def _require_output_admission(user):
+def _require_output_admission(user, db=None):
     """Avoid starting GPU work for an account already at its storage limit."""
     if not accounts_enabled():
         return
     try:
-        output_budget.require_admission(user.id)
+        output_budget.require_admission(user.id, db=db)
     except output_budget.OutputBudgetExceeded as exc:
         raise HTTPException(402, {"code": "storage_exhausted",
                                   "usedBytes": exc.used, "limitBytes": exc.limit}) from exc
@@ -627,6 +627,45 @@ def job_moments(job_id: str, user=Depends(current_user)):
 @router.post("/api/jobs", status_code=202)
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
+    with _job_key_slot(user, idempotency_key):
+        return _create_job(req, request, user, idempotency_key)
+
+
+@contextmanager
+def _job_key_slot(user, key):
+    """Keep a concurrent replay behind its first request without a DB lease."""
+    if not key or not accounts_enabled():
+        yield
+        return
+    from jobs import bus
+    connection = bus.raw_client()
+    if connection is None:
+        raise HTTPException(503, "queue_unavailable", headers={"Retry-After": "10"})
+    digest = hashlib.sha256(f"{user.id}:{key}".encode("utf-8")).hexdigest()
+    lock = connection.lock(f"peakclip:job:key:{digest}", timeout=60)
+    if not lock.acquire(blocking=True, blocking_timeout=10):
+        raise HTTPException(503, "queue_unavailable", headers={"Retry-After": "10"})
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _create_job(req, request, user, idempotency_key):
+    # Charge attempts before idempotency lookup or the service transaction.
+    # A rejected launch still occupies API capacity and cannot be retried
+    # without limit by forcing a database refusal.
+    rate_refusal = None
+    try:
+        spend(request, user, "jobs:minute", settings.job_starts_per_minute,
+              window_seconds=60)
+        spend(request, user, "jobs", settings.job_starts_per_hour)
+    except HTTPException as exc:
+        if exc.status_code != 429 or not (idempotency_key and accounts_enabled()):
+            raise
+        # A replay of an already committed key still returns its receipt.
+        # Under the service lock, admit() refuses a fresh start with this key.
+        rate_refusal = exc
     idempotency = None
     if idempotency_key and accounts_enabled():
         if len(idempotency_key) > 128:
@@ -698,9 +737,9 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     if accounts_enabled():
         unmetered = quota.unlimited(user, request)
 
-    admission_tokens = []
-
-    def admit():
+    def admit(db=None):
+        if rate_refusal is not None:
+            raise rate_refusal
         # The service rechecks the key under the owner row lock before this
         # callback. A concurrent replay bypasses admission, including a pilot
         # pause or low disk reached after the first job was accepted.
@@ -721,28 +760,15 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         if missing:
             raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
                                      f"Пересоберите образ: docker compose up --build")
-        _require_output_admission(user)
-        admission_tokens.append(spend(request, user, "jobs:minute",
-                                      settings.job_starts_per_minute,
-                                      window_seconds=60))
-        admission_tokens.append(spend(request, user, "jobs",
-                                      settings.job_starts_per_hour))
+        _require_output_admission(user, db=db)
         if accounts_enabled():
             try:
-                quota.check_start(user, req, unlimited=unmetered)
+                quota.check_start(user, req, unlimited=unmetered, db=db)
             except quota.QuotaError as exc:
                 raise HTTPException(402, exc.payload()) from exc
 
-    try:
-        job_id = store.create(req, user, unmetered=unmetered,
-                              idempotency=idempotency, admit=admit)
-    except Exception:
-        # Admission is charged before the DB write and Redis enqueue. A
-        # rejected launch must leave the user able to retry with the same key.
-        from auth import ratelimit
-        for token in admission_tokens:
-            ratelimit.refund(*token)
-        raise
+    job_id = store.create(req, user, unmetered=unmetered,
+                          idempotency=idempotency, admit=admit)
     if job_id is None:
         # Локальный режим: прогон на машине один, и второй запуск ждёт первый.
         raise HTTPException(409, "Уже выполняется другой запуск. Дождись его завершения.")
@@ -1499,20 +1525,21 @@ def _render_key_slot(user, idempotency):
     if idempotency is None:
         yield
         return
-    from sqlalchemy import text
-    from sqlalchemy.exc import OperationalError
-    from db import session_factory
+    from jobs import bus
 
     digest = hashlib.sha256(f"{user.id}:{idempotency[0]}".encode("ascii")).digest()
-    key = int.from_bytes(digest[:8], "big", signed=True)
-    with session_factory()() as db:
-        try:
-            db.execute(text("SET LOCAL lock_timeout = '10s'"))
-            db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
-        except OperationalError as exc:
-            raise HTTPException(503, "render_queue_unavailable",
-                                headers={"Retry-After": "10"}) from exc
+    connection = bus.raw_client()
+    if connection is None:
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "10"})
+    lock = connection.lock(f"peakclip:render:key:{digest.hex()}", timeout=60)
+    if not lock.acquire(blocking=True, blocking_timeout=10):
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "10"})
+    try:
         yield
+    finally:
+        lock.release()
 
 
 def _render_replay(user, idempotency, response):

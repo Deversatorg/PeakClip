@@ -94,6 +94,22 @@ def run():
         assert any(status == 429 for status in statuses), statuses
         assert int(ratelimit._client().get(f"jobs:minute:{user_id}") or 0) == 11, statuses
 
+        with db.engine().connect() as held:
+            held.execute(select(User.id).limit(1))
+            busy = client.post("/api/jobs", json=request)
+        assert busy.status_code == 503 and busy.headers.get("Retry-After") == "2", (
+            busy.status_code, busy.text)
+
+        # Render queue capacity is checked inside its owner transaction.
+        # It must use that session rather than borrowing a second connection.
+        class Target:
+            job_ids = []
+            connection = ratelimit._client()
+
+        with db.session_factory()() as session:
+            session.execute(select(User.id).limit(1))
+            queue._render_capacity(Target(), user_id, db=session)
+
         # A keyed title/framing request used to hold a DB connection for the
         # whole handler, then open two more before enqueueing.
         public.rerender.locate = lambda _item, _user: "test.mp4"
