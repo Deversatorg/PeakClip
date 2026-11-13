@@ -23,8 +23,10 @@ export type VersionSwitchReply =
   | { kind: 'switched'; data: VersionSwitchResult }
   /** Отказ сервера ниже 500 с телом: detail как пришёл. */
   | { kind: 'refused'; status: number; detail: unknown }
-  /** Нет ответа, 5xx или тело не читается: результат неизвестен. status — если ответ был. */
-  | { kind: 'lost'; status: number | null }
+  /** Нет ответа, 5xx или тело не читается: результат неизвестен. status — если ответ был;
+   * detail — код 5xx-отказа (pilot_paused, disk_space_low): после сверки с прогоном
+   * страница называет причину, как P. */
+  | { kind: 'lost'; status: number | null; detail?: unknown }
 
 export const VERSION_SWITCH_PATH = '/api/clips/switch-version'
 
@@ -38,7 +40,9 @@ export async function switchClipVersion(clipUrl: string, versionId: string): Pro
     })
   } catch { /* ответ потерян — ниже */ }
   const data: unknown = res ? await res.json().catch(() => null) : null
-  if (!res || res.status >= 500 || !data) return { kind: 'lost', status: res ? res.status : null }
-  if (!res.ok) return { kind: 'refused', status: res.status, detail: (data as { detail?: unknown }).detail }
+  if (!res || !data) return { kind: 'lost', status: res ? res.status : null }
+  const detail = (data as { detail?: unknown }).detail
+  if (res.status >= 500) return detail === undefined ? { kind: 'lost', status: res.status } : { kind: 'lost', status: res.status, detail }
+  if (!res.ok) return { kind: 'refused', status: res.status, detail }
   return { kind: 'switched', data: data as VersionSwitchResult }
 }

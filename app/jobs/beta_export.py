@@ -83,6 +83,20 @@ beta. Лабораторная разметка живёт там, где её �
 выгружаются), у клипа нет момента, нет снимка, в снимке нет признаков, YouTube
 без карты перемоток (главы и ровная сетка — признаков у них нет, лаборатория
 их тоже не берёт).
+
+Готовые клипы Twitch (режим «Готовый клип», 2026-11-07). Их момент выбрал
+человек, а в снимке у него только время и название: признаков чата и звука
+нет, а метки почти все 2–3 — модель выучила бы «нет признаков — хорошо».
+Такие голоса в набор не идут и не теряются: они пишутся своим списком
+(--ready-output) с записью стрима — номер, подсказка Twitch и окно, где клип
+нашёлся в записи (twitch_clip.twitch_stream; у прежних снимков — из кэша
+метаданных клипа). Признаки им соберут по записи стрима тем же кодом, что у
+обычной нарезки, привязав клип к кандидату с тем же окном; признаки
+Twitch-клипов (twitch_*) для них — утечка: клип существует по определению.
+
+Кто поставил момент у оценки, снятой, пока «два способа» ещё резали, —
+по группам выдачи закончившегося прогона (load_beta, _provenance): в снимке
+их нет, runner пишет их в конце.
 """
 import argparse
 import csv
@@ -104,8 +118,10 @@ for _path in (BASE_DIR, os.path.join(BASE_DIR, "src")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import twitch_clip  # noqa: E402
 from config import CACHE_DIR  # noqa: E402
 from jobs import clip_feedback  # noqa: E402
+from ml_features import CHAT_FEATURES  # noqa: E402
 from models.clip_feedback import REASONS  # noqa: E402
 from settings import settings  # noqa: E402
 from storage import PeakclipStore  # noqa: E402
@@ -154,6 +170,18 @@ LOST = {
 }
 PROTECTED_ROLES = ("validation", "evaluation", "test", "excluded")
 
+# Готовые клипы Twitch без признаков момента — не в обучающий набор, а в свой
+# список (--ready-output): по записи стрима признаки соберут потом. Строка —
+# голос человека × клип прогона, как у --per-vote.
+READY_FIELDS = [
+    "person", "job_id", "slug", "candidate_id", "channel", "clip_created_at",
+    "stream_vod_id", "vod_offset", "window_start", "window_end", "link_from",
+    "label_from", "grade", "label", "review_status", "sample_weight", "reasons",
+    "downloaded", "deleted", "created_at", "updated_at",
+]
+# Чатовые признаки момента — без длины: длина есть и у готового клипа.
+MOMENT_CHAT = tuple(name for name in CHAT_FEATURES if name != "duration")
+
 
 @dataclass(frozen=True)
 class Options:
@@ -181,6 +209,8 @@ class Report:
     rows: Counter = field(default_factory=Counter)  # по чему строка получила метку
     features: Counter = field(default_factory=Counter)
     roles: Counter = field(default_factory=Counter)
+    ready: Counter = field(default_factory=Counter)  # оценка|сигнал → готовых клипов
+    ready_rows: list = field(default_factory=list)  # их список (READY_FIELDS)
 
 
 def _job_key(value):
@@ -273,21 +303,32 @@ def _order(source):
     return str(source["moment"]["run"].get("started_at") or ""), source["time"]
 
 
-def _provenance(moment, candidate_id):
+def _provenance(moment, candidate_id, final_groups=None):
     """Чей это голос по выбору: модель прогона и кто поставил момент в набор.
 
     Снимки v2 несут это в месте выдачи (clip_feedback.pick_source, model_of);
     у v1 выводится тем же правилом из записи клипа, групп выдачи и параметров
     прогона, лежащих в снимке.
+
+    Оценка у идущей «двумя способами» нарезки снята без групп выдачи: их
+    runner пишет в конце. Тогда кто поставил момент, решают группы
+    закончившегося прогона (`final_groups`, load_beta), а без них — unknown.
+    До 2026-11-07 такой голос записывался как picked_by=local_ml.
     """
     run = moment.get("run") or {}
     position = moment.get("position") or {}
     clip = moment.get("clip") or {}
     groups, params = run.get("ranking_groups"), run.get("params") or {}
-    picked = (position.get("picked_by")
-              or clip_feedback.pick_source(candidate_id, clip, groups, params))
+    late = (not groups and params.get("reranker") == "local_ml")
+    if late and final_groups:
+        groups = final_groups
+    picked = position.get("picked_by")
+    if not picked or (late and picked in ("local_ml", "unknown")):
+        picked = clip_feedback.pick_source(candidate_id, clip, groups, params)
     if "model_track" in position:
         track, experiment = position.get("model_track"), position.get("model_experiment_id")
+        if late and not experiment:
+            experiment = (groups or {}).get("model_experiment_id")
     else:
         track, experiment = clip_feedback.model_of(clip, groups, params)
     seen = clip.get("model_seen_vod")
@@ -298,6 +339,79 @@ def _provenance(moment, candidate_id):
             "picked_by": picked, "ml_rank": position.get("ml_rank"),
             "chat_rank": position.get("chat_rank"), "shown_clip": position.get("clip"),
             "shown_of": position.get("clips"), "model_seen_vod": seen}
+
+
+def _ready(candidate):
+    """Момент — готовый клип Twitch (twitch_clip.moment), а не всплеск записи."""
+    candidate = candidate or {}
+    return candidate.get("mode") == "clip" or "clip_source" in candidate
+
+
+def _signals(candidate):
+    """Есть ли у момента признаки, на которых учится модель: чат, звук, перемотки."""
+    candidate = candidate or {}
+    return bool(any(name in candidate for name in MOMENT_CHAT) or candidate.get("acoustic")
+                or candidate.get("replay_source") == "heatmap")
+
+
+def _person(user_id):
+    return hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:8]
+
+
+def stream_link(moment):
+    """(запись стрима готового клипа, откуда она известна): snapshot | cache | none.
+
+    С 2026-11-07 запись лежит в моменте (clip_source.stream). У прежних
+    снимков — из кэша метаданных клипа (twitch_clip.cached_stream), а окно в
+    записи — по границам кандидата: у клипа, найденного в записи, это её
+    секунды (twitch_clip.moment).
+    """
+    candidate = moment.get("candidate") or {}
+    source = candidate.get("clip_source") or {}
+    slug = str(candidate.get("candidate_id") or "").removesuffix("-clip")
+    if source.get("stream"):
+        return dict(source["stream"]), "snapshot"
+    stream = twitch_clip.cached_stream(slug)
+    if stream is None:
+        return {"slug": slug, "vod_id": None, "vod_offset": None, "window": None}, "none"
+    if source.get("from_vod") and stream.get("vod_id"):
+        try:
+            stream["window"] = {"start": float(candidate["clip_start"]),
+                                "end": float(candidate["clip_end"])}
+        except (KeyError, TypeError, ValueError):
+            pass
+    return stream, "cache"
+
+
+def _ready_row(user_id, job_key, candidate_id, record, featured, options):
+    """Строка списка готовых клипов (READY_FIELDS) или None — голос выключен."""
+    rating = (max(record["ratings"], key=lambda item: item["updated_at"])
+              if record["ratings"] else None)
+    vote = _vote(rating, record["download"], record["delete"], options)
+    if vote is None:
+        return None
+    decided, label, weight = vote
+    moment = max(featured, key=lambda item: item["time"])["moment"]
+    stream, link_from = stream_link(moment)
+    window = stream.get("window") or {}
+    times = sorted(record["times"])
+    return {
+        "person": _person(user_id), "job_id": job_key, "slug": stream.get("slug") or "",
+        "candidate_id": candidate_id, "channel": stream.get("channel") or "",
+        "clip_created_at": stream.get("created_at") or "",
+        "stream_vod_id": stream.get("vod_id") or "",
+        "vod_offset": "" if stream.get("vod_offset") is None else stream["vod_offset"],
+        "window_start": window.get("start", ""), "window_end": window.get("end", ""),
+        "link_from": link_from, "label_from": decided,
+        "grade": "" if rating is None else rating["grade"],
+        "label": "" if label is None else label,
+        "review_status": "invalid" if decided == "invalid" else "graded",
+        "sample_weight": weight,
+        "reasons": json.dumps(list((rating or {}).get("reasons") or []), ensure_ascii=False),
+        "downloaded": int(record["download"]), "deleted": int(record["delete"]),
+        "created_at": _iso(times[0]) if times else "",
+        "updated_at": _iso(times[-1]) if times else "",
+    }
 
 
 def _signal_record(records, kind):
@@ -326,7 +440,8 @@ def _collect(ratings, events, report):
         record = clips.setdefault(key, {"ratings": [], "download": False, "delete": False,
                                         "times": [], "moments": []})
         if item.get("moment"):
-            record["moments"].append({"moment": item["moment"], "time": when})
+            record["moments"].append({"moment": item["moment"], "time": when,
+                                      "final_groups": item.get("final_groups")})
         return record
 
     for rating in ratings:
@@ -375,6 +490,17 @@ def build(ratings, events, options=None, gone=frozenset(), roles=None):
             reason = "no_features"
             if job_key not in report.lost_jobs:
                 report.lost_jobs.append(job_key)
+        elif all(_ready(item["moment"]["candidate"])
+                 and not _signals(item["moment"]["candidate"]) for item in featured):
+            # Готовый клип: в снимке время и название, а признаков момента
+            # нет — их считают по записи стрима, отдельно. Не потеря, а очередь.
+            report.ready[kind] += 1
+            row = _ready_row(user_id, job_key, candidate_id, record, featured, options)
+            if row is None:
+                report.switched_off += 1
+            else:
+                report.ready_rows.append(row)
+            continue
         if reason is None:
             source = max(featured, key=lambda item: item["time"])
             run, candidate = source["moment"]["run"], source["moment"]["candidate"]
@@ -414,7 +540,8 @@ def build(ratings, events, options=None, gone=frozenset(), roles=None):
             "vote": vote, "rating": rating, "downloaded": downloaded, "deleted": deleted,
             "source": max((record["source"] for record in records), key=_order),
             "times": [moment for record in records for moment in record["times"]],
-            "provenance": _provenance(decider["source"]["moment"], candidate_id),
+            "provenance": _provenance(decider["source"]["moment"], candidate_id,
+                                      decider["source"].get("final_groups")),
         })
 
     # 4. Голоса людей за момент → одна строка.
@@ -437,6 +564,7 @@ def build(ratings, events, options=None, gone=frozenset(), roles=None):
             report.merged += 1
         rows.append(_row(vod_id, candidate_id, source, cast, options, report, roles or {}))
     rows.sort(key=lambda row: (row["vod_id"], row["run_id"], row["candidate_id"]))
+    report.ready_rows.sort(key=lambda row: (row["slug"], row["job_id"], row["person"]))
     return rows, report
 
 
@@ -546,12 +674,14 @@ def build_votes(ratings, events, options=None, gone=frozenset()):
         report.matched += 1
         decided, label, weight = vote
         report.rows[decided] += 1
-        moment = max(record["moments"], key=lambda item: item["time"])["moment"]
+        latest = max(record["moments"], key=lambda item: item["time"])
+        moment = latest["moment"]
         run = moment.get("run") or {}
         times = sorted(record["times"])
+        candidate = moment.get("candidate")
         rows.append({
-            **_provenance(moment, candidate_id),
-            "person": hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:8],
+            **_provenance(moment, candidate_id, latest.get("final_groups")),
+            "person": _person(user_id),
             "vod_id": str(run.get("vod_id") or ""), "candidate_id": candidate_id,
             "platform": _platform(run), "label_from": decided,
             "grade": "" if rating is None else rating["grade"],
@@ -560,7 +690,10 @@ def build_votes(ratings, events, options=None, gone=frozenset()):
             "sample_weight": weight,
             "reasons": json.dumps(list((rating or {}).get("reasons") or []), ensure_ascii=False),
             "downloaded": int(record["download"]), "deleted": int(record["delete"]),
-            "has_features": int(bool(moment.get("candidate"))),
+            # У готового клипа без сигналов в снимке есть время и название,
+            # но признаков момента нет.
+            "has_features": int(bool(candidate) and (not _ready(candidate)
+                                                     or _signals(candidate))),
             "created_at": _iso(times[0]) if times else "",
             "updated_at": _iso(times[-1]) if times else "",
         })
@@ -589,7 +722,7 @@ def load_beta():
     from sqlalchemy.orm import undefer
 
     from db import session_factory
-    from models import ClipEvent, ClipRating, User
+    from models import ClipEvent, ClipRating, Job, User
 
     with session_factory()() as db:
         gone = set(db.execute(select(User.id).where(User.deleted_at.is_not(None))).scalars())
@@ -605,7 +738,25 @@ def load_beta():
                    "moment": row.moment, "created_at": row.created_at}
                   for row in db.execute(select(ClipEvent).options(
                       undefer(ClipEvent.moment))).scalars()]
+        # Снимки у идущей «двумя способами» нарезки — без групп выдачи; кто
+        # поставил момент, скажут группы закончившегося прогона (_provenance).
+        waiting = {item["job_id"] for item in (*ratings, *events) if _awaits_groups(item)}
+        final = {}
+        if waiting:
+            for job_id, result in db.execute(select(Job.id, Job.result).where(
+                    Job.id.in_(waiting))):
+                groups = (result or {}).get("ranking_groups")
+                if groups:
+                    final[job_id] = groups
+        for item in (*ratings, *events):
+            item["final_groups"] = final.get(item["job_id"])
     return ratings, events, gone
+
+
+def _awaits_groups(item):
+    run = (item.get("moment") or {}).get("run") or {}
+    return (not run.get("ranking_groups")
+            and (run.get("params") or {}).get("reranker") == "local_ml")
 
 
 def _weight(value):
@@ -640,6 +791,10 @@ def parse(argv=None):
                         help="голоса до объединения, строка на человека × клип прогона, "
                              "с моделью прогона и тем, кто поставил момент: для сравнения "
                              "моделей, а не для обучения")
+    parser.add_argument("--ready-output", default=None,
+                        help="куда писать список готовых клипов Twitch без признаков "
+                             "момента — им признаки соберут по записи стрима (по умолчанию "
+                             "cache/ml/beta_ready_clips.csv)")
     parser.add_argument("--with-lab", action="store_true",
                         help="положить в тот же файл ручную разметку лаборатории")
     parser.add_argument("--lab-db", default=os.path.join(CACHE_DIR, "peakclip.sqlite3"),
@@ -664,6 +819,7 @@ def parse(argv=None):
         parser.error("--per-vote — голоса беты для сравнения моделей; лаборатории в них нет")
     args.output = args.output or os.path.join(
         CACHE_DIR, "ml", "beta_votes.csv" if args.per_vote else "beta_labels.csv")
+    args.ready_output = args.ready_output or os.path.join(CACHE_DIR, "ml", "beta_ready_clips.csv")
     options = Options(rating_weight=args.rating_weight,
                       download_weight=args.download_weight,
                       delete_weight=args.delete_weight,
@@ -691,10 +847,19 @@ def print_report(report, rows, lab_count=None, overlap=0):
     lost = sum(report.lost.values())
     print(f"Бета в Postgres: оценок {report.source['rating']}, "
           f"скачиваний {report.source['download']}, удалений {report.source['delete']}")
-    print(f"Голосов «человек × клип»: {report.matched + lost} — легли в набор "
-          f"{report.matched}, не выгружены {lost}" + (":" if lost else ""))
+    ready = sum(report.ready.values())
+    print(f"Голосов «человек × клип»: {report.matched + ready + lost} — легли в набор "
+          f"{report.matched}, " + (f"готовых клипов отложено {ready}, " if ready else "")
+          + f"не выгружены {lost}" + (":" if lost else ""))
     for line in _lost_lines(report):
         print(line)
+    if ready:
+        linked = sum(bool(row["stream_vod_id"]) for row in report.ready_rows)
+        parts = ([f"оценок {report.ready['rating']}"] if report.ready["rating"] else []) + (
+            [f"сигналов без оценки {report.ready['signal']}"] if report.ready["signal"] else [])
+        print(f"Готовые клипы Twitch без признаков момента: {', '.join(parts)} — в обучение "
+              f"не идут, пока признаки не собраны по записи стрима; запись известна у "
+              f"{linked} из {len(report.ready_rows)}")
     graded = len(rows) - report.rows["invalid"]
     vods = len({row["vod_id"] for row in rows})
     print(f"Строк: {len(rows)} на {vods} записях — по оценке {report.rows['rating']}, "
@@ -786,8 +951,12 @@ def main(argv=None):
               "это не обучающий набор")
         return 0
     rows, report = build(ratings, events, options, gone, roles)
+    if report.ready_rows:
+        write(args.ready_output, report.ready_rows, READY_FIELDS)
     if not rows:
         print_report(report, rows)
+        if report.ready_rows:
+            print(f"Список готовых клипов: {args.ready_output}")
         print("Ни одна оценка не дала строки набора — файл не писался")
         return 1
 
@@ -800,6 +969,8 @@ def main(argv=None):
     print_report(report, rows, None if manual is None else len(manual), overlap)
     print(f"Записано: {args.output} — label_source={BETA_SOURCE}; загрузчик обучения берёт "
           "этот источник только с include_weak=True")
+    if report.ready_rows:
+        print(f"Список готовых клипов: {args.ready_output} — это не обучающий набор")
     return 0
 
 

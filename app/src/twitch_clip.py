@@ -156,6 +156,39 @@ def vod_url(vod_id):
     return f"https://www.twitch.tv/videos/{vod_id}"
 
 
+def twitch_stream(info, where=None):
+    """Запись стрима, из которой сделан клип: {slug, channel, created_at,
+    vod_id, vod_offset, window}.
+
+    Признаки момента считаются по записи стрима, а не по файлу клипа, —
+    по этому их потом и собирают (jobs/beta_export). `vod_offset` —
+    подсказка Twitch (примерно конец клипа, с ошибкой в секунды), `window` —
+    где кадры клипа нашлись в записи (source); без сверки — None. Работает и
+    по `info` из кэша метаданных, где `where` нет.
+    """
+    where = where or {}
+    try:
+        offset = float(info.get("vod_offset"))
+    except (TypeError, ValueError):
+        offset = None
+    window = ({"start": float(where["start"]), "end": float(where["end"])}
+              if where.get("from_vod") else None)
+    return {"slug": info.get("slug") or "", "channel": info.get("channel") or "",
+            "created_at": info.get("created_at") or "",
+            "vod_id": str(info.get("vod_id") or "") or None,
+            "vod_offset": offset, "window": window}
+
+
+def cached_stream(slug):
+    """twitch_stream по кэшу метаданных клипа или None — для оценок, снятых
+    до того, как запись стрима легла в момент (2026-11-07)."""
+    # slug — имя файла кэша: только знаки, из которых Twitch их составляет.
+    if not slug or not str(slug).replace("-", "").replace("_", "").isalnum():
+        return None
+    info = _read_cache(str(slug))
+    return twitch_stream(info) if info else None
+
+
 # Окно записи, где ищется клип: подсказка Twitch — примерно конец клипа, с
 # ошибкой до ~4 с в замерах. Запас с обеих сторон втрое больше ошибки.
 SEARCH_BEFORE = 15

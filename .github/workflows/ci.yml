@@ -187,9 +187,9 @@ jobs:
         env:
           PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
           PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright
-      # Production's direct-Node contracts for download and media refresh belong
-      # to portion 5; render-retry imports the pre-TypeScript bridge (portion 3).
-      # They remain in the tree and in 92-merge-log.md until replaced by Vitest.
+      # Production's direct-Node contracts that still hold for the merged code
+      # (download and media refresh came back with portion 5). The ones that
+      # import replaced modules are listed in the app step comment below.
       - run: node --test tests/auth-mutation-order.test.js tests/render-session-expiry.test.js tests/download.test.js tests/expired-media-refresh.test.js
         working-directory: frontend
       # P's compatible Node contracts stay required during the React port.
@@ -206,8 +206,8 @@ jobs:
         working-directory: app
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
-      # P's invited pilot journey runs on the default React form (portion 4).
-      # Two editor scenarios carry their own skip until portion 5 (P08, P11).
+      # P's invited pilot journey runs on the default React form (portion 4),
+      # editor scenarios included (P08, P11 since portion 5).
       - run: node --test app/tests/test_invited_pilot_browser.cjs
         env:
           PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"

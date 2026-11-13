@@ -175,6 +175,8 @@ test('versions and restore: ask, restore, switch, refusals and a lost reply', { 
 // отличие (перенос в модуль), в старой записи было иначе:
 // - restore lost but done: у сообщения об успехе нет подсказки — старый код
 //   оставлял на нём причину прошлого отказа («HTTP 500»).
+// - restore 500: подсказка — код, который прислал сервер («ffmpeg failed»), а
+//   не «HTTP 500»: потерянный 5xx-ответ несёт свой detail (315e0c6, как P).
 const EXPECTED = {
  "opened": {
   "restore": {
@@ -319,7 +321,7 @@ const EXPECTED = {
   "status": {
    "text": "Не удалось вернуть: сервер не смог перекодировать видео. Подробности — в журнале сервера.",
    "className": "clip__title-status is-error",
-   "title": "HTTP 500"
+   "title": "ffmpeg failed"
   },
   "active": "v2",
   "versions": {
