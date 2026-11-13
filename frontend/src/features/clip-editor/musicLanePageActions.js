@@ -8,6 +8,7 @@ const MUSIC_SOURCES = { youtube: 'YouTube', soundcloud: 'SoundCloud' }
 
 export function createMusicLanePageActions(ports) {
   const musicShapes = new Map() // `${kind}:${id}` -> Promise формы звука
+  const alive = ports.alive || (() => true)
 
   function loadShape(kind, trackId) {
     const key = `${kind}:${trackId}`
@@ -27,12 +28,13 @@ export function createMusicLanePageActions(ports) {
   }
 
   async function loadLaneAudio(card, pick) {
+    if (!alive()) return
     const key = card.dataset.clipKey
     if (!musicLane(card) || musicLaneStore.getSnapshot(key).track === pick.id) return
     const tr = ports.currentTr()
     musicLaneStore.set(key, { track: pick.id, shape: null })
     const wantFull = await ports.musicFullAllowed()
-    if (!card.isConnected || musicLaneStore.getSnapshot(key).track !== pick.id) return
+    if (!alive() || !card.isConnected || musicLaneStore.getSnapshot(key).track !== pick.id) return
     setLaneState(card, 'loading', wantFull
       ? ports.t(tr, 'js_music_full_loading', 'Загружаю полный трек: обычно это 5–15 секунд…') : '')
     let shape = null
@@ -40,7 +42,7 @@ export function createMusicLanePageActions(ports) {
     if (!shape) shape = await loadShape('preview', pick.id).catch(() => null)
     // Пока ждали, выбрали другой трек или сняли выбор.
     const current = musicPicks.get(card.dataset.clipKey)
-    if (!card.isConnected || musicLaneStore.getSnapshot(key).track !== pick.id || !current || current.id !== pick.id) return
+    if (!alive() || !card.isConnected || musicLaneStore.getSnapshot(key).track !== pick.id || !current || current.id !== pick.id) return
     musicLaneStore.set(key, { shape })
     const kind = shape ? shape.kind : 'preview'
     const duration = shape ? shape.duration : ports.previewSeconds

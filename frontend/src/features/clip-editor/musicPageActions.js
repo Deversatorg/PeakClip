@@ -50,6 +50,7 @@ const musicPlay = new MusicPlaybackAdapter({
 let musicBurnFlag = null;
 let musicFullFlag = null;
 const musicLaneActions = createMusicLanePageActions({
+  alive: () => !disposed,
   previewSeconds,
   musicPlay, musicFullAllowed, fetchJson, currentTr, t,
   saveMusicPick, stopMusic, tryOnClip, soloFragment,
