@@ -49,6 +49,8 @@ const keyOf = (jobId: string | null, clipKey: string | undefined) => `${jobId}\0
 
 export function createTitleBurn(deps: TitleBurnDeps) {
   const pending = new Set<string>()
+  const tickers = new Set<() => void>()
+  let disposed = false
   const { t } = deps
 
   function say(el: Element | null | undefined, text: string, cls: string) {
@@ -58,6 +60,7 @@ export function createTitleBurn(deps: TitleBurnDeps) {
   }
 
   async function burn(card: Card, tr: Translations): Promise<TitleBurnResult> {
+    if (disposed) return { ok: false, error: new Error('stale_page') }
     const input = card.querySelector<HTMLInputElement>('.clip__title-input')
     if (!input) return { ok: false, error: new Error('no_input') }
     const statusEl = card.querySelector<HTMLElement>('.clip__title-status')
@@ -66,7 +69,7 @@ export function createTitleBurn(deps: TitleBurnDeps) {
     const clipKey = card.dataset.clipKey!
     const pendingKey = keyOf(jobId, clipKey)
     if (card.dataset.burning || pending.has(pendingKey)) return { ok: false, error: new Error('busy') }
-    const currentCard = () => deps.job() === jobId ? deps.card(clipKey) : null
+    const currentCard = () => !disposed && deps.job() === jobId ? deps.card(clipKey) : null
     const current = () => !!currentCard()
 
     if (!newTitle) {
@@ -94,6 +97,7 @@ export function createTitleBurn(deps: TitleBurnDeps) {
     deps.busy(card, true, tr)
     input.disabled = true
     const stopTicker = burnTicker(statusEl, t(tr, 'js_burning', 'Вшиваю…'))
+    tickers.add(stopTicker)
     if (statusEl) statusEl.className = 'clip__title-status'
 
     try {
@@ -134,7 +138,8 @@ export function createTitleBurn(deps: TitleBurnDeps) {
       return { ok: false, error: err }
     } finally {
       stopTicker()
-      input.disabled = false
+      tickers.delete(stopTicker)
+      if (!disposed) input.disabled = false
       pending.delete(pendingKey)
       const target = currentCard()
       if (target) {
@@ -142,7 +147,7 @@ export function createTitleBurn(deps: TitleBurnDeps) {
         if (liveInput) liveInput.disabled = false
         deps.busy(target, false, tr)
       }
-      if (target !== card) delete card.dataset.burning
+      if (!disposed && target !== card) delete card.dataset.burning
     }
   }
 
@@ -150,6 +155,12 @@ export function createTitleBurn(deps: TitleBurnDeps) {
     burn,
     /** Прожиг этого клипа в этом прогоне ещё идёт (новая карточка встаёт занятой). */
     pending: (jobId: string | null, clipKey: string | undefined) => pending.has(keyOf(jobId, clipKey)),
+    dispose(): void {
+      disposed = true
+      for (const stop of tickers) stop()
+      tickers.clear()
+      pending.clear()
+    },
   }
 }
 
