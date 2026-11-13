@@ -181,6 +181,7 @@ export function wireEditorPage(page: EditorPageContext): EditorPageWiring {
     dispose() {
       cards.music.dispose()
       stage.dispose()
+      page.actions.momentsPanel.dispose()
       // Сохранение оценки на сервере продолжается, но его поздний ответ не
       // должен помечать карточку следующей страницы с тем же кандидатом.
       page.actions.clipRatings.reset()

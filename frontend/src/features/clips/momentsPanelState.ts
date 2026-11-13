@@ -55,6 +55,8 @@ export interface MomentsPanel {
   /** Список на панели; null — панель закрыта или ещё грузится в первый раз. */
   readonly list: FreeMoment[] | null
   close(): void
+  /** Invalidate in-flight work without touching a panel now owned by another page. */
+  dispose(): void
   toggle(): void
   load(): Promise<void>
   /** Нарисовать список и запомнить его. */
@@ -66,8 +68,10 @@ export function createMomentsPanel<View>(ports: MomentsPanelPorts<View>): Moment
   let list: FreeMoment[] | null = null
   // Номер последней загрузки: ответ старой загрузки уже никому не нужен.
   let token = 0
+  let disposed = false
 
   function close(): void {
+    if (disposed) return
     token++
     list = null
     const box = ports.box()
@@ -77,6 +81,7 @@ export function createMomentsPanel<View>(ports: MomentsPanelPorts<View>): Moment
   }
 
   function toggle(): void {
+    if (disposed) return
     const box = ports.box()
     if (!box) return
     if (!box.hidden) { close(); return }
@@ -87,6 +92,7 @@ export function createMomentsPanel<View>(ports: MomentsPanelPorts<View>): Moment
   }
 
   async function load(): Promise<void> {
+    if (disposed) return
     const box = ports.box()
     if (!box || box.hidden) return
     const say = ports.texts()
@@ -94,7 +100,7 @@ export function createMomentsPanel<View>(ports: MomentsPanelPorts<View>): Moment
     const jobId = ports.job()
     if (!list) ports.draw(box, { kind: 'loading', text: say('js_moments_loading', 'Загружаю моменты…') })
     const reply = await ports.fetch(jobId)
-    if (mine !== token || jobId !== ports.job()) return
+    if (disposed || mine !== token || jobId !== ports.job()) return
     if (reply.kind === 'signin') { close(); ports.signIn(); return }
     if (reply.kind === 'failed') {
       ports.draw(box, { kind: 'error', text: say('js_moments_err', 'Не удалось загрузить моменты. Попробуйте ещё раз.') })
@@ -104,6 +110,7 @@ export function createMomentsPanel<View>(ports: MomentsPanelPorts<View>): Moment
   }
 
   function show(next: FreeMoment[]): void {
+    if (disposed) return
     const box = ports.box()
     if (!box) return
     list = next
@@ -111,6 +118,7 @@ export function createMomentsPanel<View>(ports: MomentsPanelPorts<View>): Moment
   }
 
   async function pick(button: { closest(selector: string): MomentsRow | null }, kind: 'add' | 'replace'): Promise<void> {
+    if (disposed) return
     const row = button.closest('.clipmoment')
     if (!row) return
     const candidate = row.dataset.candidateId
@@ -123,6 +131,7 @@ export function createMomentsPanel<View>(ports: MomentsPanelPorts<View>): Moment
     const controls = Array.from(row.querySelectorAll('button, select'))
     controls.forEach(el => { el.disabled = true })
     const data = kind === 'replace' ? await ports.replace(target, candidate) : await ports.add(candidate)
+    if (disposed) return
     if (data && kind === 'add') ports.added()
     if (data && list) {
       ports.showList(list.filter(m => String(m.candidate_id) !== candidate))
@@ -134,6 +143,7 @@ export function createMomentsPanel<View>(ports: MomentsPanelPorts<View>): Moment
   return {
     get list() { return list },
     close,
+    dispose() { disposed = true; token++; list = null },
     toggle,
     load,
     show,

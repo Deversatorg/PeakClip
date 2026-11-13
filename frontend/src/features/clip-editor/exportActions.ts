@@ -40,6 +40,7 @@ export function createExportActions(effects: ExportPageEffects, batch: BatchBurn
   }
 
   function startDownload(btn: HTMLAnchorElement): void {
+    if (disposed) return
     const filename = btn.getAttribute('download')
       || decodeURIComponent((String(btn.href).split('?')[0] || '').split('/').pop() || 'clip.mp4')
     btn.style.pointerEvents = 'none'
@@ -52,7 +53,7 @@ export function createExportActions(effects: ExportPageEffects, batch: BatchBurn
         return forceDownload(fresh || btn.href, filename)
       })
       .then((ok) => {
-        if (ok) return
+        if (ok || disposed) return
         const card = btn.closest('.clip, .cliptile')
         const status = card?.querySelector('.clip__title-status')
         const lang = localStorage.getItem('ui_lang') || 'ru'
@@ -67,8 +68,10 @@ export function createExportActions(effects: ExportPageEffects, batch: BatchBurn
         }
       })
       .finally(() => {
-        btn.style.pointerEvents = ''
-        btn.style.opacity = ''
+        if (!disposed) {
+          btn.style.pointerEvents = ''
+          btn.style.opacity = ''
+        }
       })
   }
 
@@ -92,7 +95,7 @@ export function createExportActions(effects: ExportPageEffects, batch: BatchBurn
     const status = card.querySelector('.clip__title-status')
     forceDownload(url, exportFilename(`${title} — ${t(tr, 'js_dl_source_name', 'исходник')}`, clip))
       .then(ok => {
-        if (ok || !status) return
+        if (ok || !status || disposed) return
         status.textContent = t(tr, 'js_dl_source_err', 'Исходник не скачался. Обновите страницу и попробуйте ещё раз.')
         status.className = 'clip__title-status is-error'
       })
