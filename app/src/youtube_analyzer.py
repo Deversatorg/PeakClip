@@ -220,9 +220,10 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
         print(f"Error fetching YouTube data: {e}")
         return []
 
-    duration = float(video_data.get('duration') or 0)
+    raw_duration = video_data.get('duration')
+    duration = float(raw_duration or 0)
     title = video_data.get('title', 'Unknown Title')
-    if not math.isfinite(duration) or duration <= 0:
+    if raw_duration in (None, '') or not math.isfinite(duration) or duration < 0:
         raise RuntimeError("Не удалось определить длительность записи YouTube")
     progress.set_vod(title, duration)
     progress.check_cancelled()
@@ -342,7 +343,10 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
         # Center clip around peak with small setup lead
         lead = min(6.0, max_duration / 3.0)
         clip_start = max(float(ignore_start), peak_time - lead)
-        clip_end = min(duration - float(ignore_end), clip_start + max_duration)
+        # Keep the requested length at the right edge by moving the start
+        # left. With an unknown duration (0), the heatmap has no end bound.
+        clip_end = min(end_cutoff, clip_start + max_duration)
+        clip_start = max(float(ignore_start), clip_end - max_duration)
 
         top_peaks.append({
             'time': str(timedelta(seconds=int(peak_time))),
