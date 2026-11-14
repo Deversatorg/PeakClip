@@ -1,5 +1,6 @@
 """Bound simultaneous footage uploads and preparation across API processes."""
-from contextlib import contextmanager
+import time
+from contextlib import ExitStack, contextmanager
 from secrets import token_hex
 from threading import BoundedSemaphore, Lock
 from uuid import UUID
@@ -12,12 +13,20 @@ from settings import settings
 
 
 SLOTS = 2
+# Bodies still arriving: each holds up to footage_upload_mb on disk, so the
+# pool also bounds disk taken by unfinished uploads.
+UPLOAD_SLOTS = 4
 # A link download and its ffmpeg preparation can each take up to ten minutes.
 # The API upload itself has a ten-minute deadline before the same preparation.
 LEASE_SECONDS = 30 * 60
 KEY_PREFIX = "footage:slot"
+UPLOAD_PREFIX = "footage:upload"
 OWNER_PREFIX = "footage:owner"
+# After its body arrived, an upload waits this long for an encode slot.
+UPLOAD_ENCODE_WAIT = 60
+ENCODE_RETRY_SECONDS = 1.0
 _local_slots = BoundedSemaphore(SLOTS)
+_local_upload_slots = BoundedSemaphore(UPLOAD_SLOTS)
 _owner_guard = Lock()
 _local_owners = set()
 _RELEASE = """
@@ -97,14 +106,33 @@ def live_owner_slot(owner):
 
 @contextmanager
 def slot():
-    """Lease one slot; a crashed API process cannot hold it forever."""
+    """Lease one encode slot: FFmpeg work, never a client still sending bytes."""
+    with _lease(KEY_PREFIX, SLOTS, _local_slots):
+        yield
+
+
+@contextmanager
+def upload_slot():
+    """Lease one of the slots for receiving an upload body.
+
+    A slow client may hold it for the whole ten-minute body deadline. It is a
+    separate pool, so two slow uploads no longer stop preparation, links and
+    teasers for everyone; its size bounds the disk taken by unfinished bodies.
+    """
+    with _lease(UPLOAD_PREFIX, UPLOAD_SLOTS, _local_upload_slots):
+        yield
+
+
+@contextmanager
+def _lease(prefix, count, local_slots):
+    """Lease one slot of a pool; a crashed API process cannot hold it forever."""
     if not settings.redis_url:
-        if not _local_slots.acquire(blocking=False):
+        if not local_slots.acquire(blocking=False):
             raise _busy()
         try:
             yield
         finally:
-            _local_slots.release()
+            local_slots.release()
         return
 
     try:
@@ -116,8 +144,8 @@ def slot():
     token = token_hex(16)
     key = None
     try:
-        for number in range(SLOTS):
-            candidate = f"{KEY_PREFIX}:{number}"
+        for number in range(count):
+            candidate = f"{prefix}:{number}"
             if connection.set(candidate, token, nx=True, ex=LEASE_SECONDS):
                 key = candidate
                 break
@@ -136,11 +164,28 @@ def slot():
 
 
 @contextmanager
-def encode_slot():
-    """Admit new footage FFmpeg work only while the pilot is open."""
+def encode_slot(wait=0.0, cancel_event=None):
+    """Admit new footage FFmpeg work only while the pilot is open.
+
+    wait > 0 retries a busy pool for that many seconds: an upload that has
+    already received its body should not be thrown away by a short peak.
+    """
     if settings.pilot_paused:
         raise HTTPException(503, "pilot_paused")
-    with slot():
+    deadline = time.monotonic() + wait
+    with ExitStack() as held:
+        while True:
+            try:
+                held.enter_context(slot())
+                break
+            except HTTPException:
+                if time.monotonic() >= deadline:
+                    raise
+                if cancel_event is not None:
+                    if cancel_event.wait(ENCODE_RETRY_SECONDS):
+                        raise
+                else:
+                    time.sleep(ENCODE_RETRY_SECONDS)
         yield
 
 
@@ -148,4 +193,14 @@ def capacity(_user=Depends(verified_user)):
     """FastAPI yield dependency: authenticate before reserving capacity."""
     owner = str(getattr(_user, "id", "") or "local").lower()
     with live_owner_slot(owner), encode_slot():
+        yield
+
+
+def upload_capacity(_user=Depends(verified_user)):
+    """Upload body phase: one upload per account and one upload slot.
+
+    The encode slot is taken after the body has arrived (footage_upload).
+    """
+    owner = str(getattr(_user, "id", "") or "local").lower()
+    with live_owner_slot(owner), upload_slot():
         yield
