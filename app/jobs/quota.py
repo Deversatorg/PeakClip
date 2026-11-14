@@ -29,6 +29,7 @@
                 заканчивается ошибкой и ничего не списывает.
 """
 import math
+from contextlib import nullcontext
 import uuid
 from datetime import datetime, timezone
 
@@ -196,7 +197,7 @@ def summary(user, unlimited=False):
     }
 
 
-def check_start(user, req, unlimited=False):
+def check_start(user, req, unlimited=False, db=None):
     """Проверка до очереди. Поднимает QuotaError, если запуск заведомо не пройдёт.
 
     Только то, что видно без площадки: число клипов, качество и исчерпанный
@@ -206,11 +207,14 @@ def check_start(user, req, unlimited=False):
     if unlimited:
         return
     period = period_of()
-    with _session() as db:
-        if reconcile_terminal_reservations(db, user.id, period):
-            db.commit()
-        plan = plan_of(db, user)
-        spent, reserved = _spent(db, user.id, period)
+    own_session = db is None
+    with _session() if own_session else nullcontext(db) as session:
+        if reconcile_terminal_reservations(session, user.id, period):
+            session.flush()
+            if own_session:
+                session.commit()
+        plan = plan_of(session, user)
+        spent, reserved = _spent(session, user.id, period)
     common = {"plan": plan.id, "resetsAt": resets_at(period).isoformat()}
 
     # A/B comparison and the dual local-ML mode cut the union of two top-N
