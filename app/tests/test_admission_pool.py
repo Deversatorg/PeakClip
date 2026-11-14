@@ -56,6 +56,10 @@ def run():
     from settings import settings
 
     public.missing_tools = lambda: []
+    # The normal highlights request skips the first 30 seconds, so the
+    # combined admission path checks real source duration before Postgres.
+    import utils
+    utils.get_vod_info = lambda _url: ("test VOD", 7200)
     queue.available = lambda: True
     queue.enqueue = lambda _job_id: True
     settings.output_max_gib = 1
