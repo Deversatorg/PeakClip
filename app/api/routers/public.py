@@ -559,7 +559,7 @@ def _clip_ops(job_id, user, request, specs):
     except ClipManageError as exc:
         raise HTTPException(exc.status, exc.payload()) from exc
     try:
-        replay = extend.lookup_request(user.id, idempotency)
+        replay = extend.lookup_request(user.id, idempotency, job_id)
     except ClipManageError as exc:
         raise HTTPException(exc.status, exc.payload()) from exc
     if replay is not None:
@@ -824,7 +824,9 @@ def clean_clip_master(job_id: str, filename: str, user=Depends(current_user)):
 
     with session_factory()() as db:
         job = db.get(Job, key)
-        if (job is None or job.user_id != user.id or job.kind != "run"
+        from jobs import clip_visibility
+        if (job is None or not clip_visibility.available(job)
+                or job.user_id != user.id or job.kind != "run"
                 or job.retention_state != "live"):
             raise HTTPException(404, "Файл не найден")
         allowed = False

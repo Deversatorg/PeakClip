@@ -148,7 +148,8 @@ def _find_clip(clip_url, user):
         with session_factory()() as db:
             owner = db.get(User, user.id) if user is not None else None
             job = db.get(Job, job_id)
-            if (owner is None or owner.deleted_at is not None or job is None
+            from jobs import clip_visibility
+            if (owner is None or owner.deleted_at is not None or not clip_visibility.available(job)
                     or job.user_id != user.id or job.kind != "run"
                     or job.retention_state != "live"):
                 raise RerenderError(404, "Файл клипа не найден")

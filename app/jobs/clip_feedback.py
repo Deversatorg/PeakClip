@@ -82,7 +82,9 @@ def _run(db, job_id, user):
     except (ValueError, AttributeError, TypeError):
         key = None
     job = db.get(Job, key) if key is not None else None
-    if job is None or job.kind != "run" or str(job.user_id) != str(user.id):
+    from jobs import clip_visibility
+    if (job is None or job.kind != "run" or str(job.user_id) != str(user.id)
+            or not clip_visibility.available(job)):
         raise ClipManageError(404, "not_found", "Нарезка не найдена")
     return job
 
@@ -440,6 +442,7 @@ def _record_of(job, row):
 def note_download(clip_id, user, via):
     """Человек берёт файл клипа. Ничего не роняет: скачивание важнее сигнала."""
     from auth import ratelimit
+    from jobs import clip_visibility
     from models import Clip, Job
     try:
         key = uuid.UUID(str(clip_id))
@@ -453,7 +456,7 @@ def note_download(clip_id, user, via):
             if row is None or str(row.user_id) != str(user.id):
                 return
             job = db.get(Job, row.job_id)
-            if job is None:
+            if not clip_visibility.available(job):
                 return
             # Записи клипа может уже не быть в наборе, но момент известен по
             # самому файлу — сигнал без ключа всё равно чего-то стоит. Какой

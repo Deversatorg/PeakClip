@@ -236,6 +236,7 @@ def runs_for(user, limit=50, job_id=None):
     Закреплённые приходят всегда, даже если старше `limit` свежих.
     """
     from models import Clip, Job, PilotFeedback
+    from jobs import clip_visibility
 
     query = _finished_runs(user)
     expiry_query = select(Clip.job_id, func.min(Clip.expires_at)).where(Clip.user_id == user.id)
@@ -263,7 +264,7 @@ def runs_for(user, limit=50, job_id=None):
         updated = False
         snapshot = []
         for job in jobs:
-            clips_list = list((job.result or {}).get("clips", []))
+            clips_list = clip_visibility.clips(job)
             progress = job.progress or {}
             vod = progress.get("vod") or {}
             resolved_title = _resolve_title(job, clips_list, vod)

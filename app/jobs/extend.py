@@ -107,7 +107,7 @@ def cleanup_requests(moment):
     return removed
 
 
-def lookup_request(user_id, idempotency):
+def lookup_request(user_id, idempotency, job_id=None):
     """Read-only replay lookup before admission checks and rate charging."""
     if idempotency is None:
         return None
@@ -125,6 +125,17 @@ def lookup_request(user_id, idempotency):
                                   "Ключ запроса уже использован с другими параметрами")
         if row.status_code != 202:
             return None
+        if job_id is not None:
+            from jobs import clip_visibility
+            from models import Job
+            try:
+                parent_id = uuid.UUID(str(job_id))
+            except (ValueError, TypeError, AttributeError):
+                parent_id = None
+            parent = db.get(Job, parent_id) if parent_id else None
+            if (not clip_visibility.available(parent) or parent.kind != "run"
+                    or str(parent.user_id) != str(user_id)):
+                raise ClipManageError(404, "not_found", "Задача не найдена")
         return {**dict(row.response), "_idempotent_replay": True}
 
 
@@ -164,13 +175,14 @@ def request_ops(job_id, user, specs, unlimited=False, idempotency=None):
         # Share the same admission lock as service.create, so a new extension
         # cannot overfill the GPU queue between the count and its DB commit.
         db.execute(text("SELECT pg_advisory_xact_lock(806049271)"))
+        parent = locked_job(db, job_id, user)
+        from jobs import clip_visibility
+        if parent is None or parent.kind != "run" or not clip_visibility.available(parent):
+            raise ClipManageError(404, "not_found", "Задача не найдена")
         replay = _existing_request(db, user.id, idempotency, now())
         if replay is not None:
             db.commit()
             return replay
-        parent = locked_job(db, job_id, user)
-        if parent is None or parent.kind != "run":
-            raise ClipManageError(404, "not_found", "Задача не найдена")
         if parent.retention_state != "live":
             raise ClipManageError(409, "run_expired", "Срок хранения файлов прогона истёк")
         if parent.status in ACTIVE:
