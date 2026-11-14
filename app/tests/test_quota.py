@@ -225,6 +225,30 @@ def run():
             check(answer.status_code == 202 and youtube.call_count == 1,
                   "sequential не использует пропуски и не запрашивает длительность ради них")
 
+    # Even rejected windows and provider failures spend an attempt before
+    # yt-dlp starts. The sixth request cannot contact the source at all.
+    make_user("window-rate@example.com")
+    prior_rate = public.settings.job_starts_per_minute
+    public.settings.job_starts_per_minute = 5
+    try:
+        with patch.object(public, "fetch_youtube_metadata", side_effect=[
+                {"duration": 600}, RuntimeError("metadata unavailable"),
+                {"duration": 600}, {"duration": 600}, {"duration": 600}]) as metadata:
+            with TestClient(webapp.app) as client:
+                client.post("/api/auth/login", json={"email": "window-rate@example.com",
+                                                     "password": "dlinnyiparol"})
+                body = {"url": "https://youtube.com/watch?v=dQw4w9WgXcQ",
+                        "platform": "youtube", "mode": "highlights", "top": 1,
+                        "candidate_count": 5, "ignore_start": 301, "ignore_end": 299}
+                answers = [client.post("/api/jobs", json=body) for _ in range(6)]
+                check([answer.status_code for answer in answers] ==
+                      [400, 502, 400, 400, 400, 429],
+                      f"отказы тратят попытку до запроса площадки: {[a.status_code for a in answers]}")
+                check(metadata.call_count == 5,
+                      "шестой запрос после лимита не обращается к YouTube")
+    finally:
+        public.settings.job_starts_per_minute = prior_rate
+
     start = summary(free_id)
     check(start["remainingMinutes"] == 300 and start["plan"]["id"] == "free",
           f"новый бесплатный аккаунт: {start}")
