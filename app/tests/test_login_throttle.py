@@ -82,6 +82,13 @@ def test_other_addresses_cannot_exhaust_owner_email_budget():
         assert _login("192.0.2.99", "owner@example.com", "correct") == 200
 
 
+def test_forwarded_header_is_not_a_client_identity():
+    request = _request("192.0.2.10")
+    request.scope["headers"] = [(b"x-forwarded-for", b"203.0.113.99")]
+    assert auth._client_ip(request) == "192.0.2.10"
+
+
 if __name__ == "__main__":
     test_success_does_not_reset_failed_ip_budget()
     test_other_addresses_cannot_exhaust_owner_email_budget()
+    test_forwarded_header_is_not_a_client_identity()

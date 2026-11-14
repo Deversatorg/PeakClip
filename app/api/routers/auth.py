@@ -204,10 +204,21 @@ def signup(payload: SignupRequest, request: Request, response: Response,
 def login(payload: LoginRequest, request: Request, response: Response,
           db=Depends(db_session)):
     email = payload.email.strip().lower()
-    ip_key = f"login:ip:{_client_ip(request)}"
-    email_key = f"login:email:{email}"
+    client_ip = _client_ip(request)
+    ip_key = f"login:ip:{client_ip}"
+    email_hash = hashlib.sha256(email.encode("utf-8")).hexdigest()
+    pair_key = f"login:email-ip:{email_hash}:{client_ip}"
+    email_key = f"login:email-soft:{email_hash}"
     limit = settings.login_attempts_per_minute
-    if not ratelimit.hit(ip_key, limit) or not ratelimit.hit(email_key, limit):
+    # The IP budget survives a successful login: otherwise one known password
+    # resets the budget for guesses at every other account behind that IP.
+    # Pairing the ordinary email limit with IP prevents attackers on other
+    # networks from locking the account owner out. The larger email-wide cap
+    # still bounds distributed guesses without making five failures fatal.
+    if (not ratelimit.hit(ip_key, limit)
+            or not ratelimit.hit(pair_key, limit)
+            or not ratelimit.hit(email_key, max(50, limit * 20),
+                                 window_seconds=600)):
         raise fail("rate_limited", 429)
 
     user = db.execute(
@@ -226,10 +237,6 @@ def login(payload: LoginRequest, request: Request, response: Response,
     token = sessions.create(db, user, request.headers.get("user-agent", ""),
                             _client_ip(request), remember_me=payload.remember)
     db.commit()
-
-    # Удачный вход обнуляет счётчики: перебирать уже нечего.
-    ratelimit.reset(ip_key)
-    ratelimit.reset(email_key)
 
     sessions.set_cookie(response, token, remember_me=payload.remember)
     return _account(user, db)
