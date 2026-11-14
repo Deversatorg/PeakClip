@@ -5,6 +5,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
@@ -16,6 +17,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
+from redis.exceptions import LockError
 
 import asd
 import encoder
@@ -642,13 +644,24 @@ def _job_key_slot(user, key):
     if connection is None:
         raise HTTPException(503, "queue_unavailable", headers={"Retry-After": "10"})
     digest = hashlib.sha256(f"{user.id}:{key}".encode("utf-8")).hexdigest()
-    lock = connection.lock(f"peakclip:job:key:{digest}", timeout=60)
+    # The YouTube metadata subprocess may itself take up to 120 seconds.
+    lock = connection.lock(f"peakclip:job:key:{digest}", timeout=180)
     if not lock.acquire(blocking=True, blocking_timeout=10):
         raise HTTPException(503, "queue_unavailable", headers={"Retry-After": "10"})
     try:
         yield
     finally:
+        _release_key_lock(lock, "job")
+
+
+def _release_key_lock(lock, kind):
+    try:
         lock.release()
+    except LockError:
+        # An expired/reassigned lock no longer belongs to this request. The
+        # completed response (or original error) must not become a 500 here.
+        logging.getLogger(__name__).warning("%s idempotency lock expired before release",
+                                            kind, exc_info=True)
 
 
 def _create_job(req, request, user, idempotency_key):
@@ -1539,7 +1552,7 @@ def _render_key_slot(user, idempotency):
     try:
         yield
     finally:
-        lock.release()
+        _release_key_lock(lock, "render")
 
 
 def _render_replay(user, idempotency, response):
