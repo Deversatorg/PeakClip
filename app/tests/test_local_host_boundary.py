@@ -1,5 +1,4 @@
 """The no-account tool accepts requests only for its explicit local hosts."""
-import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -23,7 +22,7 @@ def test_local_bind_requires_explicit_network_opt_in():
 
 
 def test_rebound_host_rejected_before_origin_check():
-    with TestClient(webapp.app) as client:
+    with patch.object(settings, "local_allowed_hosts", ""), TestClient(webapp.app) as client:
         assert client.get("/api/live", headers={"Host": "localhost:8420"}).status_code == 200
         assert client.get("/api/live", headers={"Host": "127.0.0.1:8420"}).status_code == 200
         assert client.get("/api/live", headers={"Host": "[::1]:8420"}).status_code == 200
