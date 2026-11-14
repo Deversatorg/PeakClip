@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -736,6 +737,37 @@ def _create_job(req, request, user, idempotency_key):
         raise HTTPException(400, str(exc)) from None
     if req.platform in {"twitch", "kick"} and req.candidate_count < req.top:
         raise HTTPException(400, "candidate_count must be at least top")
+
+    _require_pilot_open()
+
+    # Проверяем окно по длительности самой записи, а не по числу из клиента.
+    # Иначе воркер отбросит пропуски или выберет моменты вне окна, хотя
+    # квота уже посчитана по оставшимся секундам. У sequential и clip
+    # эти поля не участвуют в выборе, поэтому запрос метаданных им не нужен.
+    if req.mode == "highlights" and (req.ignore_start or req.ignore_end):
+        from jobs import quota
+        with source_preview_slot():
+            try:
+                if req.platform == "youtube":
+                    duration = fetch_youtube_metadata(req.url).get("duration")
+                elif req.platform == "twitch":
+                    from utils import get_vod_info
+                    _, duration = get_vod_info(req.url)
+                else:
+                    from kick_vod import metadata
+                    duration = metadata(req.url).get("duration")
+            except Exception as exc:
+                raise HTTPException(502, "Не удалось узнать длительность записи. Повторите позже") from exc
+        try:
+            length = float(duration)
+            if not math.isfinite(length) or length <= 0:
+                raise ValueError("unknown duration")
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise HTTPException(502, "Площадка не отдала длительность записи") from exc
+        try:
+            quota.billable_minutes(length, req.model_dump())
+        except ValueError as exc:
+            raise HTTPException(400, {"code": "source_window_empty"}) from exc
 
     # Тариф — отдельно от проверки формы и другим кодом: 422 значит «запрос
     # бессмысленный», 402 — «запрос нормальный, но тариф его не покрывает».

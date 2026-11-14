@@ -39,6 +39,33 @@ class TestYouTubeAnalyzer(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "длительность"):
             get_heatmap_moments("https://youtube.com/watch?v=abcdefghijk")
 
+    @patch("youtube_analyzer.fetch_youtube_metadata")
+    def test_peak_at_window_end_keeps_full_clip(self, mock_fetch):
+        heatmap = [{"start_time": second, "end_time": second + 10,
+                    "value": 10 if second == 60 else 1}
+                   for second in (40, 50, 60, 80)]
+        mock_fetch.return_value = {"duration": 90, "heatmap": heatmap}
+        clipped = get_heatmap_moments("https://youtube.com/watch?v=abcdefghijk",
+                                      top_k=1, max_duration=30,
+                                      ignore_start=10, ignore_end=20)
+        self.assertEqual((clipped[0]["clip_start"], clipped[0]["clip_end"]), (40, 70))
+
+        heatmap[-1]["value"] = 20
+        mock_fetch.return_value = {"duration": 90, "heatmap": heatmap}
+        whole = get_heatmap_moments("https://youtube.com/watch?v=abcdefghijk",
+                                    top_k=1, max_duration=30,
+                                    ignore_start=0, ignore_end=0)
+        self.assertEqual((whole[0]["clip_start"], whole[0]["clip_end"]), (60, 90))
+
+    @patch("youtube_analyzer.fetch_youtube_metadata")
+    def test_zero_duration_heatmap_has_no_end_bound(self, mock_fetch):
+        mock_fetch.return_value = {"duration": 0, "heatmap": [
+            {"start_time": 80, "end_time": 90, "value": 10}]}
+        moments = get_heatmap_moments("https://youtube.com/watch?v=abcdefghijk",
+                                      top_k=1, max_duration=30,
+                                      ignore_start=10, ignore_end=0)
+        self.assertEqual((moments[0]["clip_start"], moments[0]["clip_end"]), (79, 109))
+
     def test_extract_vod_id_youtube_formats(self):
         cases = [
             ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),
@@ -85,6 +112,14 @@ class TestYouTubeAnalyzer(unittest.TestCase):
             self.assertGreaterEqual(m['clip_start'], 30)
             self.assertLessEqual(m['clip_end'], 330)
             self.assertIn('chapter_title', m)
+
+    def test_chapters_outside_requested_window_are_not_used(self):
+        chapters = [{"start_time": 0, "end_time": 60, "title": "Intro"},
+                    {"start_time": 240, "end_time": 300, "title": "Outro"}]
+        moments = _extract_chapter_moments(
+            chapters, duration=300, top_k=2, max_duration=30,
+            ignore_start=100, ignore_end=100)
+        self.assertEqual(moments, [])
 
     def test_uniform_fallback(self):
         moments = _extract_uniform_moments(

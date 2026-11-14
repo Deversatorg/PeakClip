@@ -137,6 +137,12 @@ class _QuotaGate:
         try:
             refusal = quota.reserve(self.job_id, self.user_id, length, self.params,
                                     require_running=True)
+        except quota.SourceWindowEmpty:
+            self.failure_kind = "SourceWindowEmpty"
+            self.refused = ("Пропущенные начало и конец не оставляют времени для клипов. "
+                            "Уменьшите пропуски и запустите запись снова; минуты не списаны.")
+            progress.request_cancel()
+            return
         except Exception as exc:  # noqa: BLE001 — при сбое учёта нарезку останавливаем
             self.failure_kind = "QuotaUnavailable"
             self.refused = ("Не удалось проверить остаток минут. Попробуйте позже; "

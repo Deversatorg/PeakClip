@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
 from types import SimpleNamespace
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -88,6 +89,14 @@ def run():
     queue.enqueue = lambda job_id: True
     queue.available = lambda: True
     public.missing_tools = lambda: []  # This test never runs a media pipeline.
+    # POST now verifies the source duration before accepting highlights.
+    # These synthetic VOD URLs have no provider metadata; the quota arithmetic
+    # below supplies worker durations independently.
+    public.fetch_youtube_metadata = lambda _url: {"duration": 7200}
+    import utils
+    import kick_vod
+    utils.get_vod_info = lambda _url: ("test VOD", 7200)
+    kick_vod.metadata = lambda _url: {"duration": 7200}
 
     # Этот набор проверяет арифметику старого общего тарифа 300/180/5/1080.
     # Пилотные 120/60/3/720 проверяет test_invited_pilot_flow.py. Явная
@@ -164,10 +173,57 @@ def run():
     check(quota.billable_minutes(HOUR, {"ignore_start": 300, "ignore_end": 300}) == 50,
           "пропущенный конец не должен списываться")
     check(quota.billable_minutes(61, {}) == 2, "доли минуты округляются вверх")
-    check(quota.billable_minutes(10, {"ignore_start": 600}) == 1,
-          "прогон не бывает бесплатным: меньше минуты — это минута")
+    for duration, start, end in ((10, 600, 0), (HOUR, 0, HOUR),
+                                 (HOUR, 1800, 1800)):
+        try:
+            quota.billable_minutes(duration, {"ignore_start": start,
+                                              "ignore_end": end})
+            check(False, "пустое окно не может списывать одну минуту")
+        except ValueError:
+            pass
+    check(quota.billable_minutes(601, {"ignore_start": 300,
+                                       "ignore_end": 300}) == 1,
+          "непустой остаток меньше минуты списывает одну минуту")
     check(quota.billable_minutes(HOUR, {"mode": "sequential", "ignore_start": 300}) == 60,
           "sequential не должен получать скидку за неиспользуемый ignore_start")
+
+    # Длительность узнаёт сервер, а не тело запроса: для всех highlights
+    # пустое окно отсекается до постановки и до расхода минут.
+    with (patch.object(public.store, "create", return_value="not-enqueued") as create,
+          patch.object(public, "fetch_youtube_metadata",
+                       return_value={"title": "video", "duration": 600}) as youtube,
+          patch("utils.get_vod_info", return_value=("vod", 600)) as twitch,
+          patch("kick_vod.metadata", return_value={"title": "vod", "duration": 600}) as kick):
+        with TestClient(webapp.app) as client:
+            client.post("/api/auth/login", json={"email": "free@example.com",
+                                                 "password": "dlinnyiparol"})
+            sources = (
+                ("youtube", "https://youtube.com/watch?v=dQw4w9WgXcQ"),
+                ("twitch", "https://twitch.tv/videos/123"),
+                ("kick", "https://kick.com/test_channel/videos/"
+                 "a15a5db2-1319-4c7a-a185-6b1a3968ef9a"),
+            )
+            for platform, url in sources:
+                answer = client.post("/api/jobs", json={
+                    "url": url, "platform": platform, "mode": "highlights",
+                    "top": 1, "candidate_count": 5, "ignore_start": 301,
+                    "ignore_end": 299,
+                })
+                detail = answer.json().get("detail", {})
+                check(answer.status_code == 400 and isinstance(detail, dict)
+                      and detail.get("code") == "source_window_empty",
+                      f"{platform}: пустое окно дошло до очереди: {answer.status_code} {detail}")
+            check(create.call_count == 0, "пустое окно не должно ставить задачу")
+            check(youtube.call_count == 1 and twitch.call_count == 1
+                  and kick.call_count == 1,
+                  "сервер должен узнать длительность каждой записи до постановки")
+            answer = client.post("/api/jobs", json={
+                "url": sources[0][1], "platform": "youtube", "mode": "sequential",
+                "top": 1, "candidate_count": 5, "ignore_start": 600,
+                "ignore_end": 600,
+            })
+            check(answer.status_code == 202 and youtube.call_count == 1,
+                  "sequential не использует пропуски и не запрашивает длительность ради них")
 
     start = summary(free_id)
     check(start["remainingMinutes"] == 300 and start["plan"]["id"] == "free",
@@ -548,8 +604,23 @@ def run():
         progress.bind(None, None)
         progress.reset()
 
+    # Если площадка между постановкой и работой сообщила меньшую длину,
+    # шлагбаум останавливает прогон понятным отказом, не как сбой базы.
+    shortened_job = make_job(free_id)
+    progress.reset()
+    gate = _QuotaGate(str(shortened_job), free_id,
+                      {"mode": "highlights", "ignore_start": 300})
+    progress.bind(vod_gate=gate)
+    try:
+        progress.set_vod("Короткая запись", 300)
+        check(gate.failure_kind == "SourceWindowEmpty" and progress.is_cancelled()
+              and "Пропущенные" in gate.refused,
+              "укороченная запись должна отказать без ложной ошибки базы")
+    finally:
+        progress.bind(None, None)
+        progress.reset()
+
     # Сбой базы в момент резерва не должен запускать бесплатную обработку.
-    from unittest.mock import patch
     failed_job = make_job(free_id)
     progress.reset()
     gate = _QuotaGate(str(failed_job), free_id, {})
