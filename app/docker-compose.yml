@@ -248,6 +248,9 @@ services:
     develop: *peakclip-develop
     environment:
       - PYTHONUNBUFFERED=1
+      # The published port is loopback-only on the host; inside the container
+      # uvicorn must listen on its network interface for Docker forwarding.
+      - PEAKCLIP_LISTEN_HOST=0.0.0.0
       # Инструменты разработки: обучение, слепые сравнения, лор.
       # Умолчание — выключено, см. app/settings.py.
       - PEAKCLIP_LAB=true
