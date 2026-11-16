@@ -48,13 +48,21 @@ def _limits():
     def reset(key):
         hits.pop(key, None)
 
-    return hit, reset
+    def charge(key, limit, window_seconds=60):
+        return hit(key, limit, window_seconds), "local"
+
+    def refund(key, _backend):
+        hits[key] -= 1
+
+    return hit, reset, charge, refund
 
 
 def test_success_does_not_reset_failed_ip_budget():
-    hit, reset = _limits()
+    hit, reset, charge, refund = _limits()
     with patch.object(auth.ratelimit, "hit", side_effect=hit), \
          patch.object(auth.ratelimit, "reset", side_effect=reset), \
+         patch.object(auth.ratelimit, "charge", side_effect=charge), \
+         patch.object(auth.ratelimit, "refund", side_effect=refund), \
          patch.object(auth.passwords, "verify_password",
                       side_effect=lambda _hash, supplied: supplied == "correct"), \
          patch.object(auth.passwords, "needs_rehash", return_value=False), \
@@ -64,13 +72,16 @@ def test_success_does_not_reset_failed_ip_budget():
         for n in range(4):
             assert _login("192.0.2.1", f"other{n}@example.com", "wrong") == 401
         assert _login("192.0.2.1", "owner@example.com", "correct") == 200
-        assert _login("192.0.2.1", "other5@example.com", "wrong") == 429
+        assert _login("192.0.2.1", "other5@example.com", "wrong") == 401
+        assert _login("192.0.2.1", "other6@example.com", "wrong") == 429
 
 
 def test_other_addresses_cannot_exhaust_owner_email_budget():
-    hit, reset = _limits()
+    hit, reset, charge, refund = _limits()
     with patch.object(auth.ratelimit, "hit", side_effect=hit), \
          patch.object(auth.ratelimit, "reset", side_effect=reset), \
+         patch.object(auth.ratelimit, "charge", side_effect=charge), \
+         patch.object(auth.ratelimit, "refund", side_effect=refund), \
          patch.object(auth.passwords, "verify_password",
                       side_effect=lambda _hash, supplied: supplied == "correct"), \
          patch.object(auth.passwords, "needs_rehash", return_value=False), \
@@ -82,6 +93,21 @@ def test_other_addresses_cannot_exhaust_owner_email_budget():
         assert _login("192.0.2.99", "owner@example.com", "correct") == 200
 
 
+def test_many_successful_accounts_share_one_ip():
+    hit, reset, charge, refund = _limits()
+    with patch.object(auth.ratelimit, "hit", side_effect=hit), \
+         patch.object(auth.ratelimit, "reset", side_effect=reset), \
+         patch.object(auth.ratelimit, "charge", side_effect=charge), \
+         patch.object(auth.ratelimit, "refund", side_effect=refund), \
+         patch.object(auth.passwords, "verify_password", return_value=True), \
+         patch.object(auth.passwords, "needs_rehash", return_value=False), \
+         patch.object(auth.sessions, "create", return_value="token"), \
+         patch.object(auth.sessions, "set_cookie"), \
+         patch.object(auth, "_account", return_value={}):
+        for n in range(10):
+            assert _login("192.0.2.1", f"person{n}@example.com", "correct") == 200
+
+
 def test_forwarded_header_is_not_a_client_identity():
     request = _request("192.0.2.10")
     request.scope["headers"] = [(b"x-forwarded-for", b"203.0.113.99")]
@@ -91,4 +117,5 @@ def test_forwarded_header_is_not_a_client_identity():
 if __name__ == "__main__":
     test_success_does_not_reset_failed_ip_budget()
     test_other_addresses_cannot_exhaust_owner_email_budget()
+    test_many_successful_accounts_share_one_ip()
     test_forwarded_header_is_not_a_client_identity()
