@@ -4,8 +4,11 @@
 `app/.env.prod.example`. Почему устроено именно так — в
 [плане развёртывания](superpowers/plans/2026-09-14-backend-deploy-plan.md),
 этапы 6 и 10.
-Для закрытого пилота на пять человек использовать ветку `production-v1.0` и
-[аудит готовности](PILOT_READINESS_2026-10-02.md).
+Пилот выкатывается с `main` по тегу `pilot-vX.Y[.Z]` (решение владельца
+2026-11-16). Ветка `production-v1.0` — историческая метка 19 октября: она
+целиком входит в `main` и для выката не используется. Готовность —
+[аудит 2026-11-16](audits/2026-11-16-deep-audit-and-deploy-readiness.md) и
+[аудит пилота](PILOT_READINESS_2026-10-02.md).
 
 Перед первым выкатом на сервер — пройти
 [список отложенного](PRE_DEPLOY_CHECKLIST.md): почта, хранилище, тексты
@@ -78,20 +81,29 @@ Caddy, Postgres и Redis закреплены digest в Compose и CI. При п
 
 ## Доставка образа приложения
 
-Обычный CI собирает образ **без CUDA** только для тестов. Его не выкладывать.
-`publish-production-image.yml` собирает отдельный образ с продовыми параметрами
-`WITH_ASR/CV/GPU/ML=true` и выключенными музыкальными трендами. Обычный push
-ветки пакет не публикует. Чтобы выпустить образ, дождаться зелёного CI для
-текущего `production-v1.0`, затем создать и отправить тег
-`pilot-image-vX.Y.Z` на этот же commit. Workflow откажет, если тег указывает
-не на текущую вершину ветки или CI для неё не прошёл. Например:
+**Основной путь — сборка на сервере из тега.** GitHub CI не запускается
+(оплаты нет, решение владельца). Перед тегом на выпускаемом коммите `main`
+прогоняется локальная копия CI: typecheck, lint, Vitest, сборка, браузерные
+сценарии, пилот, Node-наборы CI и полный Python-набор в образе на Redis DB 15
+([DEVELOPMENT.md](DEVELOPMENT.md)). Результаты записываются в описание PR или
+релиза. Затем ставится тег:
 
 ```bash
-git switch production-v1.0
-git pull --ff-only
-git tag -a pilot-image-v0.1.0 HEAD -m 'Pilot image 0.1.0'
-git push origin pilot-image-v0.1.0
+git switch main && git pull --ff-only
+git tag -a pilot-v1.1 HEAD -m 'Pilot 1.1'
+git push origin pilot-v1.1
 ```
+
+На сервере образ собирается из этого тега (`pc up -d --build`,
+`PEAKCLIP_PULL_POLICY=never`, см. ниже). Модель детекции лиц YuNet лежит в
+репозитории (`app/bin/models/face_detection_yunet_2023mar.onnx`) и попадает в
+образ сама.
+
+**Запасной путь — GHCR**, если оплата появится. `publish-production-image.yml`
+запускается вручную на существующий тег `pilot-v*`, проверяет, что коммит
+достижим из `main`, и собирает отдельный образ с продовыми параметрами
+`WITH_ASR/CV/GPU/ML=true` и выключенными музыкальными трендами. Обычный CI
+собирает образ **без CUDA** только для тестов, его не выкладывать.
 
 После успешного workflow взять `ghcr.io/...@sha256:...` из его summary.
 **Для выката использовать digest, не изменяемый тег.** Первый пакет GHCR
@@ -115,15 +127,18 @@ store. На сервере проверить вход в GHCR и `docker pull` 
 
 ```bash
 git clone <репозиторий> peakclip && cd peakclip
-git switch production-v1.0 && cd app
+git switch --detach pilot-v1.1 && cd app   # тег выпуска, см. выше
 cp .env.prod.example .env.prod && chmod 600 .env.prod
-# заполнить .env.prod: домен, пароль базы, R2, почта, ключ метрик и пароль
-# Grafana (подсказки в самом файле; без двух последних стек не поднимется)
+# заполнить .env.prod: домен, пароль базы, пароль Redis, R2, почта, ключ
+# метрик и пароль Grafana (подсказки в самом файле; без них стек не поднимется)
 ```
 
-На публичном адресе три секрета должны быть разными случайными строками не
-короче 24 символов: `POSTGRES_PASSWORD`, `PEAKCLIP_METRICS_TOKEN` и
-`PEAKCLIP_GRAFANA_PASSWORD`. Репетиционные ключи MinIO нужно заменить на
+На публичном адресе четыре секрета должны быть разными случайными строками не
+короче 24 символов: `POSTGRES_PASSWORD`, `PEAKCLIP_REDIS_PASSWORD`,
+`PEAKCLIP_METRICS_TOKEN` и `PEAKCLIP_GRAFANA_PASSWORD`. Пароль Redis входит в
+адрес очереди клиентов, поэтому только URL-безопасные символы, например
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`. RQ хранит задачи
+в pickle: запись в Redis без пароля означала бы выполнение кода в воркере. Репетиционные ключи MinIO нужно заменить на
 ключи выбранного хранилища. После сборки или загрузки образа, **до обновления
 уже работающего стека**, проверить эффективные значения, которые Compose
 передаст контейнеру (команда не печатает сами секреты):
@@ -154,11 +169,15 @@ pc run --rm --no-deps migrate python prod_secrets.py
 ```bash
 curl -s https://ваш-домен/api/live     # процесс жив
 pc exec api python -c "import requests; r=requests.get('http://127.0.0.1:8420/api/ready', timeout=10); print(r.status_code, r.text)"  # база, очередь, хранилище, воркеры с GPU
+# в ответе /api/ready у checks.workers.gpu должно быть "faces": true и "asr": true;
+# false — образ собран без детекции лиц или речи, кадрирование и субтитры молча хуже
 pc exec worker ffmpeg -hide_banner -encoders | grep nvenc
+pc exec worker python -c "import socket; print(socket.getaddrinfo('twitch.tv', 443)[0][4])"  # DNS после egress-guard
 pc ps publisher  # публикация клипов должна работать отдельно от GPU worker
 pc ps -q api | xargs docker inspect --format '{{.HostConfig.LogConfig.Type}}'  # journald
-pc exec redis redis-cli CONFIG GET appendonly   # yes
-pc exec redis redis-cli INFO persistence         # aof_enabled:1, aof_last_bgrewrite_status:ok
+pc exec redis sh -c 'REDISCLI_AUTH="$PEAKCLIP_REDIS_PASSWORD" redis-cli CONFIG GET appendonly'   # yes
+pc exec redis sh -c 'REDISCLI_AUTH="$PEAKCLIP_REDIS_PASSWORD" redis-cli INFO persistence'         # aof_enabled:1, aof_last_bgrewrite_status:ok
+pc exec redis redis-cli ping   # без пароля должно быть NOAUTH, а не PONG
 sudo journalctl --disk-usage
 sudo journalctl CONTAINER_ID_FULL="$(pc ps -q api)" --since '1 day ago' --no-pager | tail
 ```
@@ -370,16 +389,19 @@ pc logs cleaner --since 2h
 
 ## Выкат новой версии
 
-Если используется GHCR, выполнить `git pull --ff-only` в ветке
-`production-v1.0`, взять digest прошедшего release workflow, обновить
-`PEAKCLIP_IMAGE` в `.env.prod` и выполнить `pc up -d --no-build`. Предыдущий
-digest сохранить для отката. При локальной сборке порядок прежний:
+Новая версия — это новый тег `pilot-v*` на `main` после зелёной локальной
+копии CI (см. «Доставка образа»). На сервере, сборка из тега:
 
 ```bash
-git pull
-PEAKCLIP_TAG=2026-09-20 pc build api      # новый тег — прежний остаётся для отката
-PEAKCLIP_TAG=2026-09-20 pc up -d
+git fetch --tags && git switch --detach pilot-v1.2
+PEAKCLIP_TAG=pilot-v1.2 pc build api      # новый тег образа — прежний остаётся для отката
+PEAKCLIP_TAG=pilot-v1.2 pc up -d
 ```
+
+Откат — `git switch --detach` на прежний тег и `pc up -d` с прежним
+`PEAKCLIP_TAG`. Если используется GHCR: взять digest прошедшего release
+workflow для нового тега, обновить `PEAKCLIP_IMAGE` в `.env.prod` и выполнить
+`pc up -d --no-build`; предыдущий digest сохранить для отката.
 
 - `migrate` накатывает схему до остальных служб.
 - Воркер по сигналу остановки **дорабатывает текущий прогон** (до часа) и
@@ -469,12 +491,18 @@ sudo sh scripts/net/egress-guard.sh
 или воркера пройти не может. Цепочка `INPUT` дополнительно закрывает все
 локальные IP хоста, включая его публичный адрес. Прежние разрешения всей `/24`
 и всех отправителей к одному служебному порту удаляются скриптом при обновлении
-правил. Docker-сеть в Compose настроена без IPv6;
+правил. Исключение одно — DNS: отдельная цепочка `PEAKCLIP-DNS` пропускает
+только UDP/TCP 53 к IPv4-резолверам из `/etc/resolv.conf` хоста и контейнеров
+стека. Иначе при резолвере в частной сети (обычно у университета и облаков)
+контейнеры теряют разрешение имён. Цепочка пересобирается при каждом
+применении скрипта: если резолвер сменился, применить скрипт заново.
+Docker-сеть в Compose настроена без IPv6;
 проверить это на целевом сервере. Чтобы правила пережили перезагрузку,
 сохраните их обычным способом системы (`netfilter-persistent save`). Проверка:
 
 ```bash
 sudo sh scripts/net/egress-guard.sh --check
+pc exec worker python -c "import socket; print(socket.getaddrinfo('twitch.tv', 443)[0][4])"  # DNS работает
 pc exec worker sh -c 'wget -T 5 -qO- http://169.254.169.254/ || echo ЗАКРЫТО'
 pc exec worker sh -c 'wget -T 5 -qO- http://172.31.240.1/ || echo ЗАКРЫТО'
 pc exec worker sh -c 'python -c "import socket; socket.create_connection((\"postgres\", 5432), 3); print(\"POSTGRES OK\")"'
