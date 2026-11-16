@@ -14,6 +14,7 @@ _SAMPLE = "замените-на-случайную-строку"
 _WEAK = {_SAMPLE, "peakclip", "password", "password123", "changeme", "admin"}
 _SECRETS = (
     "POSTGRES_PASSWORD",
+    "PEAKCLIP_REDIS_PASSWORD",
     "PEAKCLIP_METRICS_TOKEN",
     "PEAKCLIP_GRAFANA_PASSWORD",
 )
