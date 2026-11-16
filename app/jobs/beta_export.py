@@ -718,7 +718,7 @@ def write(path, rows, fields=None):
 
 def load_beta():
     """Оценки и сигналы со снимками из Postgres и кто удалил аккаунт."""
-    from sqlalchemy import select
+    from sqlalchemy import or_, select
     from sqlalchemy.orm import undefer
 
     from db import session_factory
@@ -726,18 +726,23 @@ def load_beta():
 
     with session_factory()() as db:
         gone = set(db.execute(select(User.id).where(User.deleted_at.is_not(None))).scalars())
+        # A failed run can have ratings from its partial phase, but those
+        # clips are not training data. Keep orphan labels from deleted
+        # successful runs: feedback intentionally outlives their Job rows.
         ratings = [{"user_id": row.user_id, "job_id": row.job_id, "clip_key": row.clip_key,
                     "candidate_id": row.candidate_id, "grade": row.grade,
                     "reasons": list(row.reasons or []), "note": row.note or "",
                     "moment": row.moment,
                     "created_at": row.created_at, "updated_at": row.updated_at}
-                   for row in db.execute(select(ClipRating).options(
-                       undefer(ClipRating.moment))).scalars()]
+                   for row in db.execute(select(ClipRating).outerjoin(Job, Job.id == ClipRating.job_id)
+                                         .where(or_(Job.id.is_(None), Job.status != "error"))
+                                         .options(undefer(ClipRating.moment))).scalars()]
         events = [{"user_id": row.user_id, "job_id": row.job_id, "clip_key": row.clip_key,
                    "candidate_id": row.candidate_id, "kind": row.kind,
                    "moment": row.moment, "created_at": row.created_at}
-                  for row in db.execute(select(ClipEvent).options(
-                      undefer(ClipEvent.moment))).scalars()]
+                  for row in db.execute(select(ClipEvent).outerjoin(Job, Job.id == ClipEvent.job_id)
+                                        .where(or_(Job.id.is_(None), Job.status != "error"))
+                                        .options(undefer(ClipEvent.moment))).scalars()]
         # Снимки у идущей «двумя способами» нарезки — без групп выдачи; кто
         # поставил момент, скажут группы закончившегося прогона (_provenance).
         waiting = {item["job_id"] for item in (*ratings, *events) if _awaits_groups(item)}

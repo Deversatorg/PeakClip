@@ -59,6 +59,15 @@ IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 MEDIA_EXT = VIDEO_EXT + IMAGE_EXT
 IMAGE_CODECS = ("mjpeg", "jpeg", "png", "webp", "bmp", "tiff")
 
+# ffmpeg узнаёт формат загрузки по содержимому, а в образе собраны все
+# демуксеры: вместо видео можно прислать плейлист (ffconcat, HLS) или SDP, и
+# ffmpeg пойдёт читать то, на что тот ссылается. Поэтому любое чтение
+# исходника — только этими демуксерами и только с диска. mov — это и mp4,
+# matroska — и webm. image2 открывает фото пресетов по расширению; загрузка
+# лежит как .upload, и её фото ffmpeg узнаёт как *_pipe.
+INPUT_FORMATS = ("mov", "matroska", "image2", "jpeg_pipe", "png_pipe", "webp_pipe", "bmp_pipe")
+INPUT_GUARD = ["-protocol_whitelist", "file", "-format_whitelist", ",".join(INPUT_FORMATS)]
+
 ID_RE = re.compile(r"^(p|u)_[a-z0-9_]{1,80}$")
 _OWNER_RE = re.compile(r"^(local|[a-f0-9-]{1,40})$")
 
@@ -322,7 +331,7 @@ def _run_media(command, *, timeout, check, text=False, cancel_event=None):
 def _probe(path, cancel_event=None):
     try:
         done = _run_media(
-            [FFPROBE, "-v", "error", "-show_entries",
+            [FFPROBE, "-v", "error", *INPUT_GUARD, "-show_entries",
              "stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation:"
              "format=duration,format_name", "-of", "json", path],
             text=True, timeout=30, check=True, cancel_event=cancel_event)
@@ -359,6 +368,9 @@ def _probe(path, cancel_event=None):
 
     codec = (video.get("codec_name") or "").lower()
     fmt = ((data.get("format") or {}).get("format_name") or "").lower()
+    # Второй замок после -format_whitelist: ffprobe назвал формат — он из списка.
+    if fmt.split(",")[0] not in INPUT_FORMATS:
+        raise FootageError(400, "Файл не читается как видео или изображение")
     is_image = (
         duration < 0.1 and (
             codec in IMAGE_CODECS or any(part in fmt for part in ("image", "jpeg", "png", "webp", "bmp"))
@@ -409,7 +421,7 @@ def _prepare(source, folder, title, thumb=True, source_digest=None, cancel_event
     )
     command = [
         FFMPEG, "-y", "-v", "error", "-nostdin", *loop_args,
-        "-t", duration_val, "-i", source,
+        "-t", duration_val, *INPUT_GUARD, "-i", source,
         "-filter_complex", graph,
         "-map", "[work]", *audio, *encoder.video_args(),
         *audio_out_args,
@@ -424,7 +436,7 @@ def _prepare(source, folder, title, thumb=True, source_digest=None, cancel_event
         if thumb:
             thumb_ss = "0" if is_image else "1"
             _run_media(
-                [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", thumb_ss, "-i",
+                [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", thumb_ss, *INPUT_GUARD, "-i",
                  os.path.join(stage, "preview.mp4"), "-frames:v", "1", "-q:v", "4",
                  os.path.join(stage, "thumb.jpg")],
                 timeout=60, check=False, cancel_event=cancel_event)
@@ -543,7 +555,7 @@ def teaser_path(item_id, owner, with_presets, *, encode_guard=None):
                              else ["-loop", "1"] if is_image else [])
                 subprocess.run(
                     [FFMPEG, "-y", "-v", "error", "-nostdin", *loop_args, "-ss", f"{start:.2f}",
-                     "-t", str(TEASER_SECONDS), "-i", source, "-an",
+                     "-t", str(TEASER_SECONDS), *INPUT_GUARD, "-i", source, "-an",
                      "-vf", f"fps=24,scale={_even(width * factor)}:{_even(height * factor)},"
                             "setsar=1,format=yuv420p",
                      "-c:v", "libx264", "-preset", "veryfast", "-crf", "32",

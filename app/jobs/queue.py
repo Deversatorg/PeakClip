@@ -196,16 +196,18 @@ def enqueue_framing_render(item, user_id, *, idempotency=None):
                            idempotency=idempotency)
 
 
-def _render_capacity(target, user_id, *, replay_id=None):
+def _render_capacity(target, user_id, *, replay_id=None, db=None):
     """Count committed admissions even during the DB-to-Redis gap."""
     from sqlalchemy import select
     from db import session_factory
     from models import RenderRequest
     from rq.job import Job as RQJob
     queued_ids = target.job_ids
-    with session_factory()() as db:
-        persisted = {str(row.id): str(row.user_id) for row in db.scalars(
-            select(RenderRequest).where(RenderRequest.status.in_(("pending", "queued"))))}
+    if db is None:
+        with session_factory()() as session:
+            return _render_capacity(target, user_id, replay_id=replay_id, db=session)
+    persisted = {str(row.id): str(row.user_id) for row in db.scalars(
+        select(RenderRequest).where(RenderRequest.status.in_(("pending", "queued"))))}
     waiting = set(queued_ids) | set(persisted)
     if replay_id is not None:
         waiting.discard(str(replay_id))
@@ -250,10 +252,10 @@ def _dispatch_render_locked(target, render_id):
                 # A worker can fail before begin() commits, leaving this
                 # durable request queued. Requeue the same RQ job so its
                 # failed-registry entry is removed and its ID stays stable.
-                _render_capacity(target, row.user_id, replay_id=row.id)
+                _render_capacity(target, row.user_id, replay_id=row.id, db=db)
                 rq_job.requeue()
         else:
-            _render_capacity(target, row.user_id, replay_id=row.id)
+            _render_capacity(target, row.user_id, replay_id=row.id, db=db)
             target.enqueue(
                 func, row.args["payload"], str(row.user_id), str(row.id),
                 job_id=str(row.id), job_timeout=RENDER_TIMEOUT,
@@ -302,7 +304,7 @@ def _enqueue_render(func, args, user_id, *, idempotency=None):
                 raise RenderQueueUserBusy
             if not _render_targets_available(db, args, user_id):
                 raise RenderTargetDeleted
-            _render_capacity(target, user_id)
+            _render_capacity(target, user_id, db=db)
             render_id = str(uuid.uuid4())
             from jobs import run_edit_claims
             try:

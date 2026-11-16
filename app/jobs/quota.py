@@ -29,6 +29,7 @@
                 заканчивается ошибкой и ничего не списывает.
 """
 import math
+from contextlib import nullcontext
 import uuid
 from datetime import datetime, timezone
 
@@ -124,20 +125,26 @@ def human_minutes(minutes):
     return f"{rest} мин"
 
 
+class SourceWindowEmpty(ValueError):
+    """Источник стал короче пропусков; резервировать минуты нельзя."""
+
+
 def billable_minutes(duration_seconds, params):
     """Сколько минут записи уйдёт в работу.
 
     Пропущенные начало и конец не считаются: их не сканируют. Округление —
     вверх до минуты: доли минуты в остатке человеку ничего не говорят, а
-    нулевой прогон бесплатным быть не должен.
+    пустое окно нельзя принять как минутный прогон.
     """
     params = params or {}
     # В sequential режиме ignore_start/end не применяются: клипы задаются
     # seq_start. Вычитать эти поля означало бы дарить минуты, которые клиент
     # не пропускал и которые при определении лимита VOD всё равно учитываются.
-    skipped = 0 if params.get("mode") == "sequential" else (
+    skipped = 0 if params.get("mode") in ("sequential", "clip") else (
         float(params.get("ignore_start") or 0) + float(params.get("ignore_end") or 0))
-    seconds = max(0.0, float(duration_seconds or 0) - skipped)
+    seconds = float(duration_seconds or 0) - skipped
+    if seconds <= 0:
+        raise SourceWindowEmpty("source_window_empty")
     return max(1, math.ceil(seconds / 60))
 
 
@@ -196,7 +203,7 @@ def summary(user, unlimited=False):
     }
 
 
-def check_start(user, req, unlimited=False):
+def check_start(user, req, unlimited=False, db=None):
     """Проверка до очереди. Поднимает QuotaError, если запуск заведомо не пройдёт.
 
     Только то, что видно без площадки: число клипов, качество и исчерпанный
@@ -206,11 +213,14 @@ def check_start(user, req, unlimited=False):
     if unlimited:
         return
     period = period_of()
-    with _session() as db:
-        if reconcile_terminal_reservations(db, user.id, period):
-            db.commit()
-        plan = plan_of(db, user)
-        spent, reserved = _spent(db, user.id, period)
+    own_session = db is None
+    with _session() if own_session else nullcontext(db) as session:
+        if reconcile_terminal_reservations(session, user.id, period):
+            session.flush()
+            if own_session:
+                session.commit()
+        plan = plan_of(session, user)
+        spent, reserved = _spent(session, user.id, period)
     common = {"plan": plan.id, "resetsAt": resets_at(period).isoformat()}
 
     # A/B comparison and the dual local-ML mode cut the union of two top-N

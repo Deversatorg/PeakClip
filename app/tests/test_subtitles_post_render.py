@@ -278,7 +278,8 @@ try:
             fh.write(b"\0")
     subs.save_words(os.path.join(folder, base + ".words.json"), words, 4.0, language="ru",
                     canvas={"horizontal": [1280, 720], "vertical": [720, 1280]})
-    with TestClient(webapp.app) as client:
+    # Without accounts the API answers only loopback Host names (audit item 7).
+    with TestClient(webapp.app, base_url="http://localhost") as client:
         url = f"/api/clips/subtitles?clip=/files/{job}/{base}_vertical.mp4"
         answer = client.get(url + "&style=neon_drop&target=vertical")
         body = answer.json()

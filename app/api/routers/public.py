@@ -5,6 +5,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
@@ -16,6 +17,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
+from redis.exceptions import LockError
 
 import asd
 import encoder
@@ -28,6 +30,7 @@ import subtitles as subs
 from api.deps import (accounts_enabled, current_user, optional_user,
                       spend, verified_user)
 from api.footage_slots import capacity as footage_capacity, encode_slot as footage_encode_slot, live_owner_slot
+from api.footage_slots import UPLOAD_ENCODE_WAIT, upload_capacity as footage_upload_capacity
 from jobs import clip_versions, output_budget, rerender, store
 from obs import failures
 import sources
@@ -66,12 +69,12 @@ def _require_pilot_open():
         raise HTTPException(503, exc.code, headers={"Retry-After": "300"}) from exc
 
 
-def _require_output_admission(user):
+def _require_output_admission(user, db=None):
     """Avoid starting GPU work for an account already at its storage limit."""
     if not accounts_enabled():
         return
     try:
-        output_budget.require_admission(user.id)
+        output_budget.require_admission(user.id, db=db)
     except output_budget.OutputBudgetExceeded as exc:
         raise HTTPException(402, {"code": "storage_exhausted",
                                   "usedBytes": exc.used, "limitBytes": exc.limit}) from exc
@@ -559,7 +562,7 @@ def _clip_ops(job_id, user, request, specs):
     except ClipManageError as exc:
         raise HTTPException(exc.status, exc.payload()) from exc
     try:
-        replay = extend.lookup_request(user.id, idempotency)
+        replay = extend.lookup_request(user.id, idempotency, job_id)
     except ClipManageError as exc:
         raise HTTPException(exc.status, exc.payload()) from exc
     if replay is not None:
@@ -627,6 +630,79 @@ def job_moments(job_id: str, user=Depends(current_user)):
 @router.post("/api/jobs", status_code=202)
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
+    with _job_key_slot(user, idempotency_key):
+        return _create_job(req, request, user, idempotency_key)
+
+
+@contextmanager
+def _job_key_slot(user, key):
+    """Keep a concurrent replay behind its first request without a DB lease."""
+    if not key or not accounts_enabled():
+        yield
+        return
+    from jobs import bus
+    connection = bus.raw_client()
+    if connection is None:
+        raise HTTPException(503, "queue_unavailable", headers={"Retry-After": "10"})
+    digest = hashlib.sha256(f"{user.id}:{key}".encode("utf-8")).hexdigest()
+    # Admission has no external metadata request; the lock only covers the
+    # short DB/queue decision. Expiry is still tolerated on release below.
+    lock = connection.lock(f"peakclip:job:key:{digest}", timeout=60)
+    if not lock.acquire(blocking=True, blocking_timeout=10):
+        raise HTTPException(503, "queue_unavailable", headers={"Retry-After": "10"})
+    try:
+        yield
+    finally:
+        _release_key_lock(lock, "job")
+
+
+def _release_key_lock(lock, kind):
+    try:
+        lock.release()
+    except LockError:
+        # An expired/reassigned lock no longer belongs to this request. The
+        # completed response (or original error) must not become a 500 here.
+        logging.getLogger(__name__).warning("%s idempotency lock expired before release",
+                                            kind, exc_info=True)
+
+
+def _create_job(req, request, user, idempotency_key):
+    # Charge before any database work. User-caused 4xx refusals consume the
+    # attempt; server-side 5xx failures return exactly the charged tokens.
+    rate_tokens = []
+    rate_refusal = None
+    try:
+        rate_tokens.append(spend(request, user, "jobs:minute",
+                                 settings.job_starts_per_minute,
+                                 window_seconds=60))
+        rate_tokens.append(spend(request, user, "jobs", settings.job_starts_per_hour))
+    except HTTPException as exc:
+        if exc.status_code != 429 or not (idempotency_key and accounts_enabled()):
+            raise
+        # A replay of an already committed key still returns its receipt.
+        # Under the service lock, admit() refuses a fresh start with this key.
+        rate_refusal = exc
+    try:
+        return _create_job_after_charge(req, request, user, idempotency_key,
+                                        rate_refusal)
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            _refund_job_attempts(rate_tokens)
+        raise
+    except Exception:
+        # Includes pool timeout (mapped to database_busy 503 at the app edge)
+        # and unexpected service errors, never malformed client requests.
+        _refund_job_attempts(rate_tokens)
+        raise
+
+
+def _refund_job_attempts(tokens):
+    from auth import ratelimit
+    for token in reversed(tokens):
+        ratelimit.refund(*token)
+
+
+def _create_job_after_charge(req, request, user, idempotency_key, rate_refusal):
     idempotency = None
     if idempotency_key and accounts_enabled():
         if len(idempotency_key) > 128:
@@ -685,6 +761,8 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     if req.platform in {"twitch", "kick"} and req.candidate_count < req.top:
         raise HTTPException(400, "candidate_count must be at least top")
 
+    _require_pilot_open()
+
     # Тариф — отдельно от проверки формы и другим кодом: 422 значит «запрос
     # бессмысленный», 402 — «запрос нормальный, но тариф его не покрывает».
     # Это разные разговоры с человеком (5.4 плана). Ответ — код и числа, а
@@ -698,9 +776,9 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     if accounts_enabled():
         unmetered = quota.unlimited(user, request)
 
-    admission_tokens = []
-
-    def admit():
+    def admit(db=None):
+        if rate_refusal is not None:
+            raise rate_refusal
         # The service rechecks the key under the owner row lock before this
         # callback. A concurrent replay bypasses admission, including a pilot
         # pause or low disk reached after the first job was accepted.
@@ -721,28 +799,15 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         if missing:
             raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
                                      f"Пересоберите образ: docker compose up --build")
-        _require_output_admission(user)
-        admission_tokens.append(spend(request, user, "jobs:minute",
-                                      settings.job_starts_per_minute,
-                                      window_seconds=60))
-        admission_tokens.append(spend(request, user, "jobs",
-                                      settings.job_starts_per_hour))
+        _require_output_admission(user, db=db)
         if accounts_enabled():
             try:
-                quota.check_start(user, req, unlimited=unmetered)
+                quota.check_start(user, req, unlimited=unmetered, db=db)
             except quota.QuotaError as exc:
                 raise HTTPException(402, exc.payload()) from exc
 
-    try:
-        job_id = store.create(req, user, unmetered=unmetered,
-                              idempotency=idempotency, admit=admit)
-    except Exception:
-        # Admission is charged before the DB write and Redis enqueue. A
-        # rejected launch must leave the user able to retry with the same key.
-        from auth import ratelimit
-        for token in admission_tokens:
-            ratelimit.refund(*token)
-        raise
+    job_id = store.create(req, user, unmetered=unmetered,
+                          idempotency=idempotency, admit=admit)
     if job_id is None:
         # Локальный режим: прогон на машине один, и второй запуск ждёт первый.
         raise HTTPException(409, "Уже выполняется другой запуск. Дождись его завершения.")
@@ -824,7 +889,9 @@ def clean_clip_master(job_id: str, filename: str, user=Depends(current_user)):
 
     with session_factory()() as db:
         job = db.get(Job, key)
-        if (job is None or job.user_id != user.id or job.kind != "run"
+        from jobs import clip_visibility
+        if (job is None or not clip_visibility.available(job)
+                or job.user_id != user.id or job.kind != "run"
                 or job.retention_state != "live"):
             raise HTTPException(404, "Файл не найден")
         allowed = False
@@ -1184,7 +1251,24 @@ def footage_prepare(item_id: str, request: Request, user=Depends(verified_user))
     return {key: ready[key] for key in ("id", "title", "duration", "has_audio")}
 
 
-@router.post("/api/footage/upload", dependencies=[Depends(footage_capacity)])
+def _add_uploaded_footage(owner, path, title, digest, cancel_event):
+    """FFmpeg work for a received upload, under a shared encode slot."""
+    try:
+        with footage_encode_slot(wait=UPLOAD_ENCODE_WAIT, cancel_event=cancel_event):
+            return footage.add_own(owner, path, title, source_digest=digest,
+                                   cancel_event=cancel_event)
+    finally:
+        # add_own removes the body itself; a refused slot must not leave it.
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+# The body is received under the owner lease and an upload slot; the encode
+# slot is taken only for FFmpeg. A slow client then cannot hold the two
+# encode slots that preparation, links and teasers of everyone else need.
+@router.post("/api/footage/upload", dependencies=[Depends(footage_upload_capacity)])
 async def footage_upload(request: Request, user=Depends(verified_user)):
     """Загрузить своё видео. Тело запроса и есть файл, название — в заголовке
     X-Footage-Name: разбор multipart потребовал бы новой зависимости в образе.
@@ -1241,10 +1325,9 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
 
     watcher = asyncio.create_task(watch_disconnect()) if cancel_event is not None else None
     try:
-        return await run_in_threadpool(footage.add_own, owner, path,
+        return await run_in_threadpool(_add_uploaded_footage, owner, path,
                                        os.path.splitext(os.path.basename(name))[0],
-                                       source_digest=digest.hexdigest(),
-                                       cancel_event=cancel_event)
+                                       digest.hexdigest(), cancel_event)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
     finally:
@@ -1499,20 +1582,21 @@ def _render_key_slot(user, idempotency):
     if idempotency is None:
         yield
         return
-    from sqlalchemy import text
-    from sqlalchemy.exc import OperationalError
-    from db import session_factory
+    from jobs import bus
 
     digest = hashlib.sha256(f"{user.id}:{idempotency[0]}".encode("ascii")).digest()
-    key = int.from_bytes(digest[:8], "big", signed=True)
-    with session_factory()() as db:
-        try:
-            db.execute(text("SET LOCAL lock_timeout = '10s'"))
-            db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
-        except OperationalError as exc:
-            raise HTTPException(503, "render_queue_unavailable",
-                                headers={"Retry-After": "10"}) from exc
+    connection = bus.raw_client()
+    if connection is None:
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "10"})
+    lock = connection.lock(f"peakclip:render:key:{digest.hex()}", timeout=60)
+    if not lock.acquire(blocking=True, blocking_timeout=10):
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "10"})
+    try:
         yield
+    finally:
+        _release_key_lock(lock, "render")
 
 
 def _render_replay(user, idempotency, response):

@@ -147,9 +147,6 @@ def _extract_chapter_moments(chapters, duration, top_k, max_duration, ignore_sta
             continue
         valid_chapters.append(ch)
 
-    if not valid_chapters:
-        valid_chapters = chapters[:top_k]
-
     # Pick up to top_k evenly spaced chapters
     step = max(1, len(valid_chapters) // top_k)
     chosen = valid_chapters[::step][:top_k]
@@ -177,9 +174,9 @@ def _extract_chapter_moments(chapters, duration, top_k, max_duration, ignore_sta
 def _extract_uniform_moments(duration, top_k, max_duration, ignore_start=0, ignore_end=0):
     """Fallback 2: generate evenly distributed moments across usable duration."""
     start = float(ignore_start)
-    end = float(duration - ignore_end) if duration > ignore_end else float(duration)
+    end = float(duration - ignore_end)
     if end <= start:
-        start, end = 0.0, float(duration) if duration else 300.0
+        return []
 
     usable_span = end - start
     interval = usable_span / max(top_k, 1)
@@ -223,9 +220,10 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
         print(f"Error fetching YouTube data: {e}")
         return []
 
-    duration = float(video_data.get('duration') or 0)
+    raw_duration = video_data.get('duration')
+    duration = float(raw_duration or 0)
     title = video_data.get('title', 'Unknown Title')
-    if not math.isfinite(duration) or duration <= 0:
+    if raw_duration in (None, '') or not math.isfinite(duration) or duration < 0:
         raise RuntimeError("Не удалось определить длительность записи YouTube")
     progress.set_vod(title, duration)
     progress.check_cancelled()
@@ -240,8 +238,11 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
             progress.set_stage("scoring")
             moments = _extract_chapter_moments(chapters, duration, top_k, max_duration,
                                                ignore_start=ignore_start, ignore_end=ignore_end)
+            if not moments:
+                moments = _extract_uniform_moments(duration, top_k, max_duration,
+                                                   ignore_start=ignore_start, ignore_end=ignore_end)
             for moment in moments:
-                moment['replay_source'] = 'chapters'
+                moment['replay_source'] = 'chapters' if moment.get('chapter_title') else 'uniform'
             progress.set_moments(moments)
             return moments
         elif duration > 0:
@@ -263,7 +264,7 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
 
     # Minimum start buffer (skip first 20s or ignore_start to avoid video-start bias)
     effective_ignore_start = max(float(ignore_start), 15.0)
-    effective_ignore_end = float(ignore_end) if duration > ignore_end else 0.0
+    effective_ignore_end = float(ignore_end)
     end_cutoff = (duration - effective_ignore_end) if duration else float('inf')
 
     # Rolling statistics for baseline and z-score
@@ -287,7 +288,12 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
     df_valid = df[valid_mask].copy()
 
     if df_valid.empty:
-        df_valid = df.copy()
+        moments = _extract_uniform_moments(duration, top_k, max_duration,
+                                           ignore_start=ignore_start, ignore_end=ignore_end)
+        for moment in moments:
+            moment['replay_source'] = 'uniform'
+        progress.set_moments(moments)
+        return moments
 
     # Detect local peaks (values greater than immediate neighbors)
     vals = df_valid['value'].values
@@ -336,11 +342,11 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
 
         # Center clip around peak with small setup lead
         lead = min(6.0, max_duration / 3.0)
-        clip_start = max(0.0, peak_time - lead)
-        clip_end = clip_start + max_duration
-        if duration and clip_end > duration:
-            clip_end = duration
-            clip_start = max(0.0, clip_end - max_duration)
+        clip_start = max(float(ignore_start), peak_time - lead)
+        # Keep the requested length at the right edge by moving the start
+        # left. With an unknown duration (0), the heatmap has no end bound.
+        clip_end = min(end_cutoff, clip_start + max_duration)
+        clip_start = max(float(ignore_start), clip_end - max_duration)
 
         top_peaks.append({
             'time': str(timedelta(seconds=int(peak_time))),

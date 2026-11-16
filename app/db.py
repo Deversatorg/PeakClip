@@ -60,6 +60,7 @@ def engine():
             pool_pre_ping=True,
             pool_size=5,
             max_overflow=5,
+            pool_timeout=2,
             future=True,
         )
     return _engine

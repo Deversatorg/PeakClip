@@ -205,6 +205,24 @@ def run():
         with session_factory()() as db:
             db.get(Job, other).status = "done"
             db.commit()
+        cancelled_run, _ = make_run(["c1"], pool)
+        with session_factory()() as db:
+            db.get(Job, cancelled_run).status = "cancelled"
+            db.commit()
+        cancelled_answer = client.post(f"/api/jobs/{cancelled_run}/clips",
+                                       json={"count": 1})
+        check("отменённый прогон нельзя дорезать", code(cancelled_answer),
+              (404, "not_found"))
+        check("отменённый прогон не предлагает моменты для дорезки",
+              client.get(f"/api/jobs/{cancelled_run}/moments").status_code, 404)
+        # If the old implementation accepted this request, remove its queued
+        # child so the rest of this suite still tests the original run.
+        with session_factory()() as db:
+            for child in db.execute(select(Job).where(Job.parent_id == cancelled_run)).scalars():
+                db.delete(child)
+            db.commit()
+        enqueued.clear()
+        ratelimit.reset(rate_key)
         for extra, expected in (({"comparison": {"comparison_id": "x"}}, "comparison"),
                                 ({"ranking_groups": {"mode": "chat_ml_union"}}, "union")):
             special, _ = make_run(["c1"], pool, **extra)

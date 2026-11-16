@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
 from types import SimpleNamespace
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -164,10 +165,102 @@ def run():
     check(quota.billable_minutes(HOUR, {"ignore_start": 300, "ignore_end": 300}) == 50,
           "пропущенный конец не должен списываться")
     check(quota.billable_minutes(61, {}) == 2, "доли минуты округляются вверх")
-    check(quota.billable_minutes(10, {"ignore_start": 600}) == 1,
-          "прогон не бывает бесплатным: меньше минуты — это минута")
+    for duration, start, end in ((10, 600, 0), (HOUR, 0, HOUR),
+                                 (HOUR, 1800, 1800)):
+        try:
+            quota.billable_minutes(duration, {"ignore_start": start,
+                                              "ignore_end": end})
+            check(False, "пустое окно не может списывать одну минуту")
+        except ValueError:
+            pass
+    check(quota.billable_minutes(601, {"ignore_start": 300,
+                                       "ignore_end": 300}) == 1,
+          "непустой остаток меньше минуты списывает одну минуту")
     check(quota.billable_minutes(HOUR, {"mode": "sequential", "ignore_start": 300}) == 60,
           "sequential не должен получать скидку за неиспользуемый ignore_start")
+
+    # Admission must not contact a source before enqueue: the worker checks
+    # the window once it knows the actual duration.
+    with (patch.object(public.store, "create", return_value="not-enqueued") as create,
+          patch.object(public, "fetch_youtube_metadata",
+                       return_value={"title": "video", "duration": 600}) as youtube,
+          patch("utils.get_vod_info", return_value=("vod", 600)) as twitch,
+          patch("kick_vod.metadata", return_value={"title": "vod", "duration": 600}) as kick):
+        with TestClient(webapp.app) as client:
+            client.post("/api/auth/login", json={"email": "free@example.com",
+                                                 "password": "dlinnyiparol"})
+            sources = (
+                ("youtube", "https://youtube.com/watch?v=dQw4w9WgXcQ"),
+                ("twitch", "https://twitch.tv/videos/123"),
+                ("kick", "https://kick.com/test_channel/videos/"
+                 "a15a5db2-1319-4c7a-a185-6b1a3968ef9a"),
+            )
+            for platform, url in sources:
+                answer = client.post("/api/jobs", json={
+                    "url": url, "platform": platform, "mode": "highlights",
+                    "top": 1, "candidate_count": 5, "ignore_start": 301,
+                    "ignore_end": 299,
+                })
+                detail = answer.json().get("detail", {})
+                check(answer.status_code == 202,
+                      f"{platform}: постановка не должна ждать площадку: {answer.status_code} {detail}")
+            check(create.call_count == 3, "все три записи должны дойти до постановки")
+            check(youtube.call_count == 0 and twitch.call_count == 0
+                  and kick.call_count == 0,
+                  "API не должен запрашивать длительность у площадок")
+            answer = client.post("/api/jobs", json={
+                "url": sources[0][1], "platform": "youtube", "mode": "sequential",
+                "top": 1, "candidate_count": 5, "ignore_start": 600,
+                "ignore_end": 600,
+            })
+            check(answer.status_code == 202 and youtube.call_count == 0,
+                  "sequential не использует пропуски и не запрашивает длительность ради них")
+
+    # A service-side 503 must return the attempt; a malformed 400 must not.
+    make_user("retryable-rate@example.com")
+    make_user("pool-rate@example.com")
+    make_user("invalid-rate@example.com")
+    prior_minute = public.settings.job_starts_per_minute
+    prior_hour = public.settings.job_starts_per_hour
+    try:
+        public.settings.job_starts_per_minute = 1
+        public.settings.job_starts_per_hour = 2
+        from fastapi import HTTPException
+        with TestClient(webapp.app) as client:
+            client.post("/api/auth/login", json={"email": "retryable-rate@example.com",
+                                                 "password": "dlinnyiparol"})
+            body = {"url": "https://youtube.com/watch?v=dQw4w9WgXcQ",
+                    "platform": "youtube", "mode": "highlights", "top": 1,
+                    "candidate_count": 5}
+            with patch.object(public, "_require_pilot_open", side_effect=[
+                    HTTPException(503, "pilot_paused"),
+                    HTTPException(503, "pilot_paused"), None]), \
+                 patch.object(public.store, "create", return_value="accepted"):
+                codes = [client.post("/api/jobs", json=body).status_code for _ in range(3)]
+            check(codes == [503, 503, 202], f"сервисные отказы должны вернуть попытку: {codes}")
+        from sqlalchemy.exc import TimeoutError as PoolTimeout
+        with TestClient(webapp.app) as client:
+            client.post("/api/auth/login", json={"email": "pool-rate@example.com",
+                                                 "password": "dlinnyiparol"})
+            with patch.object(public.store, "create", side_effect=[
+                    PoolTimeout("pool exhausted"), "accepted"]):
+                codes = [client.post("/api/jobs", json=body).status_code for _ in range(2)]
+            check(codes == [503, 202],
+                  f"database_busy тоже должен вернуть попытку: {codes}")
+        public.settings.job_starts_per_minute = 3
+        public.settings.job_starts_per_hour = 10
+        with TestClient(webapp.app) as client:
+            client.post("/api/auth/login", json={"email": "invalid-rate@example.com",
+                                                 "password": "dlinnyiparol"})
+            body = {"url": "https://kick.com/test_channel/videos/"
+                    "a15a5db2-1319-4c7a-a185-6b1a3968ef9a",
+                    "platform": "kick", "mode": "sequential", "top": 1,
+                    "candidate_count": 5}
+            codes = [client.post("/api/jobs", json=body).status_code for _ in range(4)]
+            check(codes == [400, 400, 400, 429], f"ошибки формы тратят попытку: {codes}")
+    finally:
+        public.settings.job_starts_per_minute = prior_minute
+        public.settings.job_starts_per_hour = prior_hour
 
     start = summary(free_id)
     check(start["remainingMinutes"] == 300 and start["plan"]["id"] == "free",
@@ -548,8 +641,55 @@ def run():
         progress.bind(None, None)
         progress.reset()
 
+    # Если площадка между постановкой и работой сообщила меньшую длину,
+    # шлагбаум останавливает прогон понятным отказом, не как сбой базы.
+    shortened_job = make_job(free_id)
+    progress.reset()
+    gate = _QuotaGate(str(shortened_job), free_id,
+                      {"mode": "highlights", "ignore_start": 300})
+    progress.bind(vod_gate=gate)
+    try:
+        progress.set_vod("Короткая запись", 300)
+        check(gate.failure_kind == "SourceWindowEmpty" and progress.is_cancelled()
+              and "Пропущенные" in gate.refused,
+              "укороченная запись должна отказать без ложной ошибки базы")
+    finally:
+        progress.bind(None, None)
+        progress.reset()
+
+    # The real worker, not POST /jobs, owns the duration check. Each source
+    # reaches the same quota gate and finishes as a visible error without a
+    # minute reservation when its skip window consumes the whole recording.
+    from jobs import runner
+    from tempfile import TemporaryDirectory
+    for platform in ("youtube", "twitch", "kick"):
+        owner_id = make_user(f"empty-{platform}@example.com")
+        job_id = make_job(owner_id, status="queued")
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            job.platform = platform
+            job.params = {"platform": platform, "mode": "highlights", "ignore_start": 300}
+            db.commit()
+
+        def empty_window_pipeline(*_args):
+            progress.set_vod("Короткая запись", 300)
+            progress.check_cancelled()
+            raise AssertionError("пайплайн не должен резать пустое окно")
+
+        with TemporaryDirectory() as output_dir, \
+             patch.object(runner, "job_output_dir", return_value=output_dir), \
+             patch.object(runner, "_run_pipeline", side_effect=empty_window_pipeline), \
+             patch.object(runner, "_facts", return_value={}):
+            runner.run_job(str(job_id))
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            usage = db.execute(select(UsageEvent).where(
+                UsageEvent.job_id == job_id)).scalar_one_or_none()
+            check(job.status == "error" and job.error_kind == "SourceWindowEmpty"
+                  and "Уменьшите пропуски" in job.error and usage is None,
+                  f"{platform}: пустое окно должно дать понятную ошибку без резерва")
+
     # Сбой базы в момент резерва не должен запускать бесплатную обработку.
-    from unittest.mock import patch
     failed_job = make_job(free_id)
     progress.reset()
     gate = _QuotaGate(str(failed_job), free_id, {})
