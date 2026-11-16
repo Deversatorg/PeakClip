@@ -218,6 +218,7 @@ def run():
 
     # A service-side 503 must return the attempt; a malformed 400 must not.
     make_user("retryable-rate@example.com")
+    make_user("pool-rate@example.com")
     make_user("invalid-rate@example.com")
     prior_minute = public.settings.job_starts_per_minute
     prior_hour = public.settings.job_starts_per_hour
@@ -237,6 +238,15 @@ def run():
                  patch.object(public.store, "create", return_value="accepted"):
                 codes = [client.post("/api/jobs", json=body).status_code for _ in range(3)]
             check(codes == [503, 503, 202], f"сервисные отказы должны вернуть попытку: {codes}")
+        from sqlalchemy.exc import TimeoutError as PoolTimeout
+        with TestClient(webapp.app) as client:
+            client.post("/api/auth/login", json={"email": "pool-rate@example.com",
+                                                 "password": "dlinnyiparol"})
+            with patch.object(public.store, "create", side_effect=[
+                    PoolTimeout("pool exhausted"), "accepted"]):
+                codes = [client.post("/api/jobs", json=body).status_code for _ in range(2)]
+            check(codes == [503, 202],
+                  f"database_busy тоже должен вернуть попытку: {codes}")
         public.settings.job_starts_per_minute = 3
         public.settings.job_starts_per_hour = 10
         with TestClient(webapp.app) as client:
