@@ -1,11 +1,15 @@
-# Deliberate release action: ordinary branch pushes never publish a package.
-# Tag the current, CI-green production-v1.0 HEAD as pilot-image-vX.Y.Z.
+# Optional manual GHCR build if GitHub Actions becomes available again.
+# The primary pilot path builds the image on the server after local CI.
+# Creating or pushing a release tag alone never publishes a package.
 name: publish-production-image
 
 on:
-  push:
-    tags:
-      - 'pilot-image-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing pilot-v* tag reachable from main'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -16,43 +20,44 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
-      actions: read
       packages: write
     concurrency:
       group: peakclip-production-image
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Require current production branch and successful CI
+      - name: Verify pilot tag belongs to main
+        id: release
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^pilot-image-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-            echo "Expected a pilot-image-vX.Y.Z tag" >&2
+          [[ "$RELEASE_TAG" =~ ^pilot-v[0-9]+(\.[0-9]+)+$ ]] || {
+            echo "Expected an existing pilot-vX.Y tag" >&2
             exit 1
           }
-          branch_sha="$(git ls-remote origin refs/heads/production-v1.0 | cut -f1)"
-          [[ -n "$branch_sha" && "$GITHUB_SHA" == "$branch_sha" ]] || {
-            echo "Release tag must point at current production-v1.0 HEAD" >&2
+          git fetch origin '+refs/heads/main:refs/remotes/origin/main'
+          git fetch origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          release_sha="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          git merge-base --is-ancestor "$release_sha" origin/main || {
+            echo "Release tag must point to a commit reachable from main" >&2
             exit 1
           }
-          green_runs="$(gh api \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=production-v1.0&event=push&per_page=10" \
-            --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")] | length')"
-          [[ "$green_runs" -ge 1 ]] || {
-            echo "No successful production-v1.0 CI run for $GITHUB_SHA" >&2
-            exit 1
-          }
+          git checkout --detach "$release_sha"
+          echo "sha=$release_sha" >> "$GITHUB_OUTPUT"
 
       - name: Name the GHCR image
         id: refs
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-          echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -76,21 +81,22 @@ jobs:
             WITH_ML=true
           push: true
           tags: |
-            ${{ steps.refs.outputs.image }}:sha-${{ github.sha }}
+            ${{ steps.refs.outputs.image }}:sha-${{ steps.release.outputs.sha }}
             ${{ steps.refs.outputs.image }}:${{ steps.refs.outputs.tag }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.release.outputs.sha }}
           cache-from: type=gha
 
       - name: Verify the published digest
         env:
           IMAGE: ${{ steps.refs.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
         shell: bash
         run: |
           set -euo pipefail
           docker buildx imagetools inspect "$IMAGE@$DIGEST" >/dev/null
           echo "Deploy image: \`$IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "Source commit: \`$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source commit: \`$RELEASE_SHA\`" >> "$GITHUB_STEP_SUMMARY"
           echo "Use the digest above in PEAKCLIP_IMAGE; the tag is only a release label." >> "$GITHUB_STEP_SUMMARY"
