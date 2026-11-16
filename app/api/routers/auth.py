@@ -215,10 +215,12 @@ def login(payload: LoginRequest, request: Request, response: Response,
     # Pairing the ordinary email limit with IP prevents attackers on other
     # networks from locking the account owner out. The larger email-wide cap
     # still bounds distributed guesses without making five failures fatal.
-    if (not ratelimit.hit(ip_key, limit)
-            or not ratelimit.hit(pair_key, limit)
-            or not ratelimit.hit(email_key, max(50, limit * 20),
-                                 window_seconds=600)):
+    ip_allowed, ip_backend = ratelimit.charge(ip_key, limit)
+    if not ip_allowed:
+        raise fail("rate_limited", 429)
+    pair_allowed, pair_backend = ratelimit.charge(pair_key, limit)
+    if (not pair_allowed or not ratelimit.hit(email_key, max(50, limit * 20),
+                                             window_seconds=600)):
         raise fail("rate_limited", 429)
 
     user = db.execute(
@@ -238,6 +240,10 @@ def login(payload: LoginRequest, request: Request, response: Response,
                             _client_ip(request), remember_me=payload.remember)
     db.commit()
 
+    # Return only this successful attempt, retaining every earlier failure.
+    # The email-wide soft cap deliberately still counts all attempts.
+    ratelimit.refund(ip_key, ip_backend)
+    ratelimit.refund(pair_key, pair_backend)
     sessions.set_cookie(response, token, remember_me=payload.remember)
     return _account(user, db)
 
