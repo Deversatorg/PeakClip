@@ -47,8 +47,8 @@ class TestKeyLockRelease(unittest.TestCase):
         with public._job_key_slot(self.user, "same-request"):
             answer = {"job_id": "accepted"}
         self.assertEqual(answer, {"job_id": "accepted"})
-        # Metadata lookup can spend 120 s before DB admission starts.
-        self.assertGreaterEqual(self.connection.timeout, 150)
+        # API admission no longer asks the source for metadata.
+        self.assertEqual(self.connection.timeout, 60)
 
     def test_render_response_survives_expired_key_lock(self):
         with public._render_key_slot(self.user, ("same-request", "payload")):

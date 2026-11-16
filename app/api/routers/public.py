@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import math
 import os
 import threading
 import time
@@ -645,8 +644,9 @@ def _job_key_slot(user, key):
     if connection is None:
         raise HTTPException(503, "queue_unavailable", headers={"Retry-After": "10"})
     digest = hashlib.sha256(f"{user.id}:{key}".encode("utf-8")).hexdigest()
-    # The YouTube metadata subprocess may itself take up to 120 seconds.
-    lock = connection.lock(f"peakclip:job:key:{digest}", timeout=180)
+    # Admission has no external metadata request; the lock only covers the
+    # short DB/queue decision. Expiry is still tolerated on release below.
+    lock = connection.lock(f"peakclip:job:key:{digest}", timeout=60)
     if not lock.acquire(blocking=True, blocking_timeout=10):
         raise HTTPException(503, "queue_unavailable", headers={"Retry-After": "10"})
     try:
@@ -666,20 +666,42 @@ def _release_key_lock(lock, kind):
 
 
 def _create_job(req, request, user, idempotency_key):
-    # Charge attempts before idempotency lookup or the service transaction.
-    # A rejected launch still occupies API capacity and cannot be retried
-    # without limit by forcing a database refusal.
+    # Charge before any database work. User-caused 4xx refusals consume the
+    # attempt; server-side 5xx failures return exactly the charged tokens.
+    rate_tokens = []
     rate_refusal = None
     try:
-        spend(request, user, "jobs:minute", settings.job_starts_per_minute,
-              window_seconds=60)
-        spend(request, user, "jobs", settings.job_starts_per_hour)
+        rate_tokens.append(spend(request, user, "jobs:minute",
+                                 settings.job_starts_per_minute,
+                                 window_seconds=60))
+        rate_tokens.append(spend(request, user, "jobs", settings.job_starts_per_hour))
     except HTTPException as exc:
         if exc.status_code != 429 or not (idempotency_key and accounts_enabled()):
             raise
         # A replay of an already committed key still returns its receipt.
         # Under the service lock, admit() refuses a fresh start with this key.
         rate_refusal = exc
+    try:
+        return _create_job_after_charge(req, request, user, idempotency_key,
+                                        rate_refusal)
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            _refund_job_attempts(rate_tokens)
+        raise
+    except Exception:
+        # Includes pool timeout (mapped to database_busy 503 at the app edge)
+        # and unexpected service errors, never malformed client requests.
+        _refund_job_attempts(rate_tokens)
+        raise
+
+
+def _refund_job_attempts(tokens):
+    from auth import ratelimit
+    for token in reversed(tokens):
+        ratelimit.refund(*token)
+
+
+def _create_job_after_charge(req, request, user, idempotency_key, rate_refusal):
     idempotency = None
     if idempotency_key and accounts_enabled():
         if len(idempotency_key) > 128:
@@ -739,35 +761,6 @@ def _create_job(req, request, user, idempotency_key):
         raise HTTPException(400, "candidate_count must be at least top")
 
     _require_pilot_open()
-
-    # Проверяем окно по длительности самой записи, а не по числу из клиента.
-    # Иначе воркер отбросит пропуски или выберет моменты вне окна, хотя
-    # квота уже посчитана по оставшимся секундам. У sequential и clip
-    # эти поля не участвуют в выборе, поэтому запрос метаданных им не нужен.
-    if req.mode == "highlights" and (req.ignore_start or req.ignore_end):
-        from jobs import quota
-        with source_preview_slot():
-            try:
-                if req.platform == "youtube":
-                    duration = fetch_youtube_metadata(req.url).get("duration")
-                elif req.platform == "twitch":
-                    from utils import get_vod_info
-                    _, duration = get_vod_info(req.url)
-                else:
-                    from kick_vod import metadata
-                    duration = metadata(req.url).get("duration")
-            except Exception as exc:
-                raise HTTPException(502, "Не удалось узнать длительность записи. Повторите позже") from exc
-        try:
-            length = float(duration)
-            if not math.isfinite(length) or length <= 0:
-                raise ValueError("unknown duration")
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise HTTPException(502, "Площадка не отдала длительность записи") from exc
-        try:
-            quota.billable_minutes(length, req.model_dump())
-        except ValueError as exc:
-            raise HTTPException(400, {"code": "source_window_empty"}) from exc
 
     # Тариф — отдельно от проверки формы и другим кодом: 422 значит «запрос
     # бессмысленный», 402 — «запрос нормальный, но тариф его не покрывает».
