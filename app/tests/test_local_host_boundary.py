@@ -44,7 +44,16 @@ def test_dev_compose_ports_are_loopback_only():
     assert '"11434:11434"' not in compose
 
 
+def test_ml_profiles_bind_inside_container():
+    compose = (APP_DIR / "docker-compose.yml").read_text(encoding="utf-8")
+    ml = compose.split("\n  peakclip-ml:\n", 1)[1].split("\n  peakclip-semantic:\n", 1)[0]
+    semantic = compose.split("\n  peakclip-semantic:\n", 1)[1].split("\n  postgres:\n", 1)[0]
+    assert "PEAKCLIP_LISTEN_HOST=0.0.0.0" in ml
+    assert "extends: peakclip-ml" in semantic
+
+
 if __name__ == "__main__":
     test_local_bind_requires_explicit_network_opt_in()
     test_rebound_host_rejected_before_origin_check()
     test_dev_compose_ports_are_loopback_only()
+    test_ml_profiles_bind_inside_container()
