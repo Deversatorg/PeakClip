@@ -5,6 +5,7 @@ reachable service depends on the successful migration through API readiness.
 This module only reports variable names; secret values never enter logs.
 """
 import os
+import re
 import sys
 from urllib.parse import urlsplit
 
@@ -47,6 +48,9 @@ def secret_problems(env):
     for index, name in enumerate(_SECRETS):
         if values[name] and values[name] in (values[other] for other in _SECRETS[:index]):
             problems.append(f"{name}: не используйте секрет другого компонента")
+    if values["PEAKCLIP_REDIS_PASSWORD"] and not re.fullmatch(
+            r"[A-Za-z0-9._~-]+", values["PEAKCLIP_REDIS_PASSWORD"]):
+        problems.append("PEAKCLIP_REDIS_PASSWORD: используйте только URL-safe символы без кодирования")
     if (env.get("PEAKCLIP_STORAGE_ENDPOINT") or "").strip().lower().rstrip("/") == "http://minio:9000":
         problems.append("PEAKCLIP_STORAGE_ENDPOINT: замените репетиционный MinIO")
     if (env.get("PEAKCLIP_STORAGE_ACCESS_KEY") or "").strip() in {"", "peakclip"}:

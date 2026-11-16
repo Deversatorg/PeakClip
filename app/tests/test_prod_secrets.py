@@ -56,6 +56,8 @@ assert any("PEAKCLIP_REDIS_PASSWORD" in issue and "другого" in issue
            for issue in secret_problems(reused))
 empty_redis = dict(good, PEAKCLIP_REDIS_PASSWORD="")
 assert any("PEAKCLIP_REDIS_PASSWORD" in issue for issue in secret_problems(empty_redis))
+url_unsafe_redis = dict(good, PEAKCLIP_REDIS_PASSWORD="R8_separate@Redis_token_2026")
+assert any("PEAKCLIP_REDIS_PASSWORD" in issue for issue in secret_problems(url_unsafe_redis))
 
 command = [sys.executable, str(APP / "prod_secrets.py")]
 blocked = subprocess.run(command, env={**os.environ, **public}, capture_output=True,
