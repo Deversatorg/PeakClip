@@ -481,6 +481,8 @@ def moments_for(job_id, user):
         from jobs import clip_visibility
         if job is None or job.kind != "run" or not clip_visibility.available(job):
             raise ClipManageError(404, "not_found", "Задача не найдена")
+        if job.status not in ACTIVE and job.status != "done":
+            raise ClipManageError(404, "not_found", "Задача не найдена")
         result = dict(job.result or {})
         params = dict(job.params or {})
         extension = latest_extension(db, job.id)

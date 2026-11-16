@@ -2,7 +2,7 @@
 
 from sqlalchemy import func, select
 
-from models import Clip, DeletionTask, UploadIntent
+from models import Clip, DeletionTask, Job, UploadIntent
 from settings import settings
 
 
@@ -23,8 +23,11 @@ def limit_bytes():
 
 def charged_bytes(db, user_id):
     """Count recorded, pending-delete and reserved uploads against the limit."""
-    recorded = db.scalar(select(func.coalesce(func.sum(Clip.bytes), 0)).where(
-        Clip.user_id == user_id)) or 0
+    # Failed runs retain Clip rows until expiry cleanup, but their media is
+    # hidden from the owner and cannot be deleted through the clip UI.
+    recorded = db.scalar(select(func.coalesce(func.sum(Clip.bytes), 0))
+                         .select_from(Clip).join(Job, Job.id == Clip.job_id)
+                         .where(Clip.user_id == user_id, Job.status != "error")) or 0
     pending = sum(int((payload or {}).get("bytes") or 0) for payload in db.scalars(
         select(DeletionTask.payload).where(DeletionTask.user_id == user_id)))
     planned = db.scalar(select(func.coalesce(func.sum(UploadIntent.bytes), 0)).where(

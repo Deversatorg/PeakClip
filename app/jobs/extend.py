@@ -179,6 +179,8 @@ def request_ops(job_id, user, specs, unlimited=False, idempotency=None):
         from jobs import clip_visibility
         if parent is None or parent.kind != "run" or not clip_visibility.available(parent):
             raise ClipManageError(404, "not_found", "Задача не найдена")
+        if parent.status not in ACTIVE and parent.status != "done":
+            raise ClipManageError(404, "not_found", "Задача не найдена")
         replay = _existing_request(db, user.id, idempotency, now())
         if replay is not None:
             db.commit()

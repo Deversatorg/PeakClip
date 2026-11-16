@@ -57,11 +57,11 @@ class IncompleteUpload(Exception):
     """Pipeline finished, but one or more clips are unavailable in storage."""
 
     def __init__(self, result, failed, details, budget_exhausted=False):
-        message = ("Лимит хранения готовых клипов исчерпан. Удалите старые нарезки "
-                   "или дождитесь их очистки; уже доступные клипы показаны ниже."
+        message = ("Клипы не сохранились: лимит хранения исчерпан. "
+                   "Минуты возвращены. Удалите старые нарезки и запустите снова."
                    if budget_exhausted else
-                   f"Не удалось сохранить {failed} клип(ов). Попробуйте позже; "
-                   "уже доступные клипы показаны ниже.")
+                   f"Клипы не сохранились: ошибка загрузки {failed} клип(ов). "
+                   "Минуты возвращены. Запустите снова.")
         super().__init__(message)
         self.result = result
         self.failed = failed
