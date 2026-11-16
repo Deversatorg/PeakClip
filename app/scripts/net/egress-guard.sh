@@ -142,7 +142,7 @@ case "${1:-apply}" in
 	iptables -C "$HOST_CHAIN" -s "$SUBNET" -j "$DNS_CHAIN"
 	for resolver in $RESOLVERS; do
 		for protocol in udp tcp; do
-			iptables -C "$DNS_CHAIN" -d "$resolver" -p "$protocol" --dport 53 -j ACCEPT
+			iptables -C "$DNS_CHAIN" -s "$SUBNET" -d "$resolver" -p "$protocol" --dport 53 -j ACCEPT
 			iptables -C "$DNS_CHAIN" -s "$resolver" -d "$SUBNET" -p "$protocol" --sport 53 -m conntrack --ctstate ESTABLISHED -j ACCEPT
 		done
 	done
@@ -248,7 +248,7 @@ iptables -N "$DNS_CHAIN" 2>/dev/null || true
 iptables -F "$DNS_CHAIN"
 for resolver in $RESOLVERS; do
 	for protocol in udp tcp; do
-		iptables -A "$DNS_CHAIN" -d "$resolver" -p "$protocol" --dport 53 -j ACCEPT
+		iptables -A "$DNS_CHAIN" -s "$SUBNET" -d "$resolver" -p "$protocol" --dport 53 -j ACCEPT
 		iptables -A "$DNS_CHAIN" -s "$resolver" -d "$SUBNET" -p "$protocol" --sport 53 -m conntrack --ctstate ESTABLISHED -j ACCEPT
 	done
 done
