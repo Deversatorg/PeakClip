@@ -11,11 +11,12 @@
 #
 # In Docker it is installed by default; opt out with --build-arg WITH_CV=false
 #
-# The YuNet model itself is NOT installed by pip. Put
-# face_detection_yunet_2023mar.onnx (~230 KB) into bin/models/ — it lives in
-# the official OpenCV model zoo, stored there with Git LFS:
+# The YuNet model itself is NOT installed by pip. It is committed as
+# bin/models/face_detection_yunet_2023mar.onnx (~230 KB, MIT), taken from the
+# official OpenCV model zoo:
 #   https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
 # sha256 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
+# (tests/test_face_model.py checks the committed file against this sum).
 #
 # headless, not the full opencv-python: the detector needs no GUI, and the
 # plain wheel drags in libGL, which the slim container image does not have.

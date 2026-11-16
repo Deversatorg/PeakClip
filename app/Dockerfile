@@ -97,10 +97,10 @@ ENV NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
 # Face detection for vertical framing (rung 2b), on by default like ASR.
 # Disable with: docker compose build --build-arg WITH_CV=false
 # The YuNet model is NOT installed by pip — see requirements-cv.txt. It is
-# baked in from bin/models when present, and compose also mounts that folder;
-# without it (or without opencv) the framing degrades to rung 2a and says so
-# in the run report, instead of failing, and the form tells the user which
-# half is missing.
+# committed in bin/models and baked in by the COPY below, so a clean clone
+# builds an image with face framing; compose also mounts that folder. Without
+# it (or without opencv) the framing degrades to rung 2a and says so in the
+# run report and in /api/ready (checks.workers.*.faces), instead of failing.
 ARG WITH_CV=true
 RUN if [ "$WITH_CV" = "true" ]; then \
         pip install --no-cache-dir -r requirements-cv.txt; \
