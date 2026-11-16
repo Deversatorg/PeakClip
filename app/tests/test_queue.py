@@ -1410,8 +1410,9 @@ def run():
                     row = db.get(Job, uuid.UUID(uncertain.json()["job_id"]))
                     check(row.status == "running", "принятый воркером прогон должен остаться активным")
 
-        # A 503 after the DB commit is not an accepted launch. It counts as
-        # an attempt; the same key can enqueue anew after the rate window.
+        # A 503 after the DB commit is not an accepted launch. It is not the
+        # person's fault, so the attempt comes back (owner decision 2026-11-16)
+        # and the same key enqueues anew at once.
         failed_owner = make_user("idemp-enqueue-failed@example.com")
         with TestClient(webapp.app) as invited:
             login(invited, "idemp-enqueue-failed@example.com")
@@ -1434,14 +1435,10 @@ def run():
                           "непоставленное задание должно истекать по сроку истории")
                 retried = invited.post("/api/jobs", json=payload,
                                        headers={"Idempotency-Key": key})
-                check(retried.status_code == 429,
-                      "сбой постановки должен расходовать минутный лимит")
-                ratelimit.reset(f"jobs:minute:{failed_owner}")
-                retried = invited.post("/api/jobs", json=payload,
-                                       headers={"Idempotency-Key": key})
                 check(retried.status_code == 202
                       and retried.json().get("job_id") != failed_id,
-                      "после сброса окна тот же ключ создаёт новый прогон")
+                      "сбой постановки возвращает попытку: тот же ключ сразу создаёт "
+                      f"новый прогон при лимите 1 в минуту ({retried.status_code})")
                 if retried.status_code == 202:
                     fresh_id = retried.json()["job_id"]
                     replay = invited.post("/api/jobs", json=payload,
