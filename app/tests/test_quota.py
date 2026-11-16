@@ -89,14 +89,6 @@ def run():
     queue.enqueue = lambda job_id: True
     queue.available = lambda: True
     public.missing_tools = lambda: []  # This test never runs a media pipeline.
-    # POST now verifies the source duration before accepting highlights.
-    # These synthetic VOD URLs have no provider metadata; the quota arithmetic
-    # below supplies worker durations independently.
-    public.fetch_youtube_metadata = lambda _url: {"duration": 7200}
-    import utils
-    import kick_vod
-    utils.get_vod_info = lambda _url: ("test VOD", 7200)
-    kick_vod.metadata = lambda _url: {"duration": 7200}
 
     # Этот набор проверяет арифметику старого общего тарифа 300/180/5/1080.
     # Пилотные 120/60/3/720 проверяет test_invited_pilot_flow.py. Явная
@@ -187,8 +179,8 @@ def run():
     check(quota.billable_minutes(HOUR, {"mode": "sequential", "ignore_start": 300}) == 60,
           "sequential не должен получать скидку за неиспользуемый ignore_start")
 
-    # Длительность узнаёт сервер, а не тело запроса: для всех highlights
-    # пустое окно отсекается до постановки и до расхода минут.
+    # Admission must not contact a source before enqueue: the worker checks
+    # the window once it knows the actual duration.
     with (patch.object(public.store, "create", return_value="not-enqueued") as create,
           patch.object(public, "fetch_youtube_metadata",
                        return_value={"title": "video", "duration": 600}) as youtube,
@@ -210,44 +202,55 @@ def run():
                     "ignore_end": 299,
                 })
                 detail = answer.json().get("detail", {})
-                check(answer.status_code == 400 and isinstance(detail, dict)
-                      and detail.get("code") == "source_window_empty",
-                      f"{platform}: пустое окно дошло до очереди: {answer.status_code} {detail}")
-            check(create.call_count == 0, "пустое окно не должно ставить задачу")
-            check(youtube.call_count == 1 and twitch.call_count == 1
-                  and kick.call_count == 1,
-                  "сервер должен узнать длительность каждой записи до постановки")
+                check(answer.status_code == 202,
+                      f"{platform}: постановка не должна ждать площадку: {answer.status_code} {detail}")
+            check(create.call_count == 3, "все три записи должны дойти до постановки")
+            check(youtube.call_count == 0 and twitch.call_count == 0
+                  and kick.call_count == 0,
+                  "API не должен запрашивать длительность у площадок")
             answer = client.post("/api/jobs", json={
                 "url": sources[0][1], "platform": "youtube", "mode": "sequential",
                 "top": 1, "candidate_count": 5, "ignore_start": 600,
                 "ignore_end": 600,
             })
-            check(answer.status_code == 202 and youtube.call_count == 1,
+            check(answer.status_code == 202 and youtube.call_count == 0,
                   "sequential не использует пропуски и не запрашивает длительность ради них")
 
-    # Even rejected windows and provider failures spend an attempt before
-    # yt-dlp starts. The sixth request cannot contact the source at all.
-    make_user("window-rate@example.com")
-    prior_rate = public.settings.job_starts_per_minute
-    public.settings.job_starts_per_minute = 5
+    # A service-side 503 must return the attempt; a malformed 400 must not.
+    make_user("retryable-rate@example.com")
+    make_user("invalid-rate@example.com")
+    prior_minute = public.settings.job_starts_per_minute
+    prior_hour = public.settings.job_starts_per_hour
     try:
-        with patch.object(public, "fetch_youtube_metadata", side_effect=[
-                {"duration": 600}, RuntimeError("metadata unavailable"),
-                {"duration": 600}, {"duration": 600}, {"duration": 600}]) as metadata:
-            with TestClient(webapp.app) as client:
-                client.post("/api/auth/login", json={"email": "window-rate@example.com",
-                                                     "password": "dlinnyiparol"})
-                body = {"url": "https://youtube.com/watch?v=dQw4w9WgXcQ",
-                        "platform": "youtube", "mode": "highlights", "top": 1,
-                        "candidate_count": 5, "ignore_start": 301, "ignore_end": 299}
-                answers = [client.post("/api/jobs", json=body) for _ in range(6)]
-                check([answer.status_code for answer in answers] ==
-                      [400, 502, 400, 400, 400, 429],
-                      f"отказы тратят попытку до запроса площадки: {[a.status_code for a in answers]}")
-                check(metadata.call_count == 5,
-                      "шестой запрос после лимита не обращается к YouTube")
+        public.settings.job_starts_per_minute = 1
+        public.settings.job_starts_per_hour = 2
+        from fastapi import HTTPException
+        with TestClient(webapp.app) as client:
+            client.post("/api/auth/login", json={"email": "retryable-rate@example.com",
+                                                 "password": "dlinnyiparol"})
+            body = {"url": "https://youtube.com/watch?v=dQw4w9WgXcQ",
+                    "platform": "youtube", "mode": "highlights", "top": 1,
+                    "candidate_count": 5}
+            with patch.object(public, "_require_pilot_open", side_effect=[
+                    HTTPException(503, "pilot_paused"),
+                    HTTPException(503, "pilot_paused"), None]), \
+                 patch.object(public.store, "create", return_value="accepted"):
+                codes = [client.post("/api/jobs", json=body).status_code for _ in range(3)]
+            check(codes == [503, 503, 202], f"сервисные отказы должны вернуть попытку: {codes}")
+        public.settings.job_starts_per_minute = 3
+        public.settings.job_starts_per_hour = 10
+        with TestClient(webapp.app) as client:
+            client.post("/api/auth/login", json={"email": "invalid-rate@example.com",
+                                                 "password": "dlinnyiparol"})
+            body = {"url": "https://kick.com/test_channel/videos/"
+                    "a15a5db2-1319-4c7a-a185-6b1a3968ef9a",
+                    "platform": "kick", "mode": "sequential", "top": 1,
+                    "candidate_count": 5}
+            codes = [client.post("/api/jobs", json=body).status_code for _ in range(4)]
+            check(codes == [400, 400, 400, 429], f"ошибки формы тратят попытку: {codes}")
     finally:
-        public.settings.job_starts_per_minute = prior_rate
+        public.settings.job_starts_per_minute = prior_minute
+        public.settings.job_starts_per_hour = prior_hour
 
     start = summary(free_id)
     check(start["remainingMinutes"] == 300 and start["plan"]["id"] == "free",
@@ -643,6 +646,38 @@ def run():
     finally:
         progress.bind(None, None)
         progress.reset()
+
+    # The real worker, not POST /jobs, owns the duration check. Each source
+    # reaches the same quota gate and finishes as a visible error without a
+    # minute reservation when its skip window consumes the whole recording.
+    from jobs import runner
+    from tempfile import TemporaryDirectory
+    for platform in ("youtube", "twitch", "kick"):
+        owner_id = make_user(f"empty-{platform}@example.com")
+        job_id = make_job(owner_id, status="queued")
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            job.platform = platform
+            job.params = {"platform": platform, "mode": "highlights", "ignore_start": 300}
+            db.commit()
+
+        def empty_window_pipeline(*_args):
+            progress.set_vod("Короткая запись", 300)
+            progress.check_cancelled()
+            raise AssertionError("пайплайн не должен резать пустое окно")
+
+        with TemporaryDirectory() as output_dir, \
+             patch.object(runner, "job_output_dir", return_value=output_dir), \
+             patch.object(runner, "_run_pipeline", side_effect=empty_window_pipeline), \
+             patch.object(runner, "_facts", return_value={}):
+            runner.run_job(str(job_id))
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            usage = db.execute(select(UsageEvent).where(
+                UsageEvent.job_id == job_id)).scalar_one_or_none()
+            check(job.status == "error" and job.error_kind == "SourceWindowEmpty"
+                  and "Уменьшите пропуски" in job.error and usage is None,
+                  f"{platform}: пустое окно должно дать понятную ошибку без резерва")
 
     # Сбой базы в момент резерва не должен запускать бесплатную обработку.
     failed_job = make_job(free_id)
