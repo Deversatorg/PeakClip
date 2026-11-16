@@ -30,6 +30,7 @@ import subtitles as subs
 from api.deps import (accounts_enabled, current_user, optional_user,
                       spend, verified_user)
 from api.footage_slots import capacity as footage_capacity, encode_slot as footage_encode_slot, live_owner_slot
+from api.footage_slots import UPLOAD_ENCODE_WAIT, upload_capacity as footage_upload_capacity
 from jobs import clip_versions, output_budget, rerender, store
 from obs import failures
 import sources
@@ -1250,7 +1251,24 @@ def footage_prepare(item_id: str, request: Request, user=Depends(verified_user))
     return {key: ready[key] for key in ("id", "title", "duration", "has_audio")}
 
 
-@router.post("/api/footage/upload", dependencies=[Depends(footage_capacity)])
+def _add_uploaded_footage(owner, path, title, digest, cancel_event):
+    """FFmpeg work for a received upload, under a shared encode slot."""
+    try:
+        with footage_encode_slot(wait=UPLOAD_ENCODE_WAIT, cancel_event=cancel_event):
+            return footage.add_own(owner, path, title, source_digest=digest,
+                                   cancel_event=cancel_event)
+    finally:
+        # add_own removes the body itself; a refused slot must not leave it.
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+# The body is received under the owner lease and an upload slot; the encode
+# slot is taken only for FFmpeg. A slow client then cannot hold the two
+# encode slots that preparation, links and teasers of everyone else need.
+@router.post("/api/footage/upload", dependencies=[Depends(footage_upload_capacity)])
 async def footage_upload(request: Request, user=Depends(verified_user)):
     """Загрузить своё видео. Тело запроса и есть файл, название — в заголовке
     X-Footage-Name: разбор multipart потребовал бы новой зависимости в образе.
@@ -1307,10 +1325,9 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
 
     watcher = asyncio.create_task(watch_disconnect()) if cancel_event is not None else None
     try:
-        return await run_in_threadpool(footage.add_own, owner, path,
+        return await run_in_threadpool(_add_uploaded_footage, owner, path,
                                        os.path.splitext(os.path.basename(name))[0],
-                                       source_digest=digest.hexdigest(),
-                                       cancel_event=cancel_event)
+                                       digest.hexdigest(), cancel_event)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
     finally:

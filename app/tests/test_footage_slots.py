@@ -1,6 +1,7 @@
 """Shared capacity for uploads and footage preparation across API workers."""
 import os
 import sys
+import threading
 import uuid
 from threading import BoundedSemaphore
 from types import SimpleNamespace
@@ -63,6 +64,55 @@ with patch.object(footage_slots.settings, "redis_url", ""), patch.object(
             pass
         with footage_slots.slot(), footage_slots.slot():
             refused()
+
+    # Audit 2026-11-13, item 8: a client still sending its body must not hold
+    # the encode slots that preparation, links and teasers of others need.
+    with patch.object(footage_slots, "_local_slots", BoundedSemaphore(2)), patch.object(
+            footage_slots, "_local_upload_slots", BoundedSemaphore(4)):
+        receiving = [footage_slots.upload_capacity(SimpleNamespace(id=f"slow{number}"))
+                     for number in range(4)]
+        try:
+            for lease in receiving:
+                next(lease)
+            with footage_slots.slot(), footage_slots.slot():
+                pass
+            fifth = footage_slots.upload_capacity(SimpleNamespace(id="slow4"))
+            try:
+                next(fifth)
+                raise AssertionError("a fifth unfinished upload body was admitted")
+            except HTTPException as exc:
+                assert exc.status_code == 503 and exc.detail == "footage_busy"
+        finally:
+            for lease in receiving:
+                lease.close()
+
+        # A received body waits briefly for an encode slot instead of being lost.
+        first = footage_slots.slot()
+        second = footage_slots.slot()
+        first.__enter__()
+        second.__enter__()
+        threading.Timer(0.3, lambda: first.__exit__(None, None, None)).start()
+        try:
+            with patch.object(footage_slots, "ENCODE_RETRY_SECONDS", 0.05):
+                with footage_slots.encode_slot(wait=2):
+                    pass
+                with footage_slots.slot():   # the pool is full again
+                    try:
+                        with footage_slots.encode_slot(wait=0.1):
+                            raise AssertionError("a busy encode pool admitted work")
+                    except HTTPException as exc:
+                        assert exc.status_code == 503
+        finally:
+            second.__exit__(None, None, None)
+
+from api.routers import public  # noqa: E402
+
+upload_route = next(route for route in public.router.routes
+                    if getattr(route, "path", "") == "/api/footage/upload")
+upload_dependencies = [dependency.call for dependency in upload_route.dependant.dependencies]
+assert footage_slots.upload_capacity in upload_dependencies, upload_dependencies
+assert footage_slots.capacity not in upload_dependencies, \
+    "the upload route reserves an encode slot before reading the body"
 
 with patch.object(footage_slots.settings, "redis_url", "redis://unused"):
     with patch.object(bus, "raw_client", return_value=None):
