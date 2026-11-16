@@ -36,6 +36,7 @@ set -eu
 SUBNET="172.31.240.0/24"
 CHAIN="DOCKER-USER"
 HOST_CHAIN="INPUT"
+DNS_CHAIN="PEAKCLIP-DNS"
 BRIDGE_NETFILTER="/proc/sys/net/bridge/bridge-nf-call-iptables"
 
 # Traffic between containers on one bridge may never enter the routing
@@ -105,8 +106,47 @@ rule_args() {
 	echo "-s $SUBNET -d $1 -j DROP"
 }
 
+# Docker may give containers a different resolver from the host's. Read both
+# resolver files at application time, and keep the exceptions in a separate
+# chain so a changed resolver cannot leave an old private-network permit.
+dns_resolvers() {
+	awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf
+	for container in $(docker ps --filter label=com.docker.compose.project=peakclip-prod --format '{{.ID}}'); do
+		resolver_file=$(docker inspect --format '{{.ResolvConfPath}}' "$container")
+		if [ -r "$resolver_file" ]; then
+			awk '$1 == "nameserver" { print $2 }' "$resolver_file"
+		fi
+	done
+}
+
+# This guard uses iptables for IPv4; reject malformed addresses rather than
+# interpolating arbitrary resolver-file text into a firewall command.
+dns_ipv4_resolvers() {
+	dns_resolvers | awk '
+		NF == 1 && split($1, octet, /\./) == 4 {
+			for (i = 1; i <= 4; i++)
+				if (octet[i] !~ /^[0-9]+$/ || octet[i] > 255) next
+			print $1
+		}' | sort -u
+}
+
 case "${1:-apply}" in
 --check)
+	RESOLVERS=$(dns_ipv4_resolvers)
+	if [ -z "$RESOLVERS" ]; then
+		echo "ОШИБКА: не найден IPv4-резолвер для проверки DNS" >&2
+		exit 1
+	fi
+	iptables -C "$CHAIN" -s "$SUBNET" -j "$DNS_CHAIN"
+	iptables -C "$CHAIN" -d "$SUBNET" -j "$DNS_CHAIN"
+	iptables -C "$HOST_CHAIN" -s "$SUBNET" -j "$DNS_CHAIN"
+	for resolver in $RESOLVERS; do
+		for protocol in udp tcp; do
+			iptables -C "$DNS_CHAIN" -d "$resolver" -p "$protocol" --dport 53 -j ACCEPT
+			iptables -C "$DNS_CHAIN" -s "$resolver" -d "$SUBNET" -p "$protocol" --sport 53 -m conntrack --ctstate ESTABLISHED -j ACCEPT
+		done
+	done
+	iptables -C "$DNS_CHAIN" -j RETURN
 	if iptables -C "$CHAIN" -s "$SUBNET" -d "$SUBNET" -j RETURN 2>/dev/null; then
 		echo "ОШИБКА: осталось широкое разрешение подсети $SUBNET" >&2
 		exit 1
@@ -136,9 +176,15 @@ case "${1:-apply}" in
 	done
 	iptables -L "$CHAIN" -n --line-numbers
 	iptables -L "$HOST_CHAIN" -n --line-numbers
+	iptables -L "$DNS_CHAIN" -n --line-numbers
 	exit 0
 	;;
 --remove)
+	while iptables -D "$CHAIN" -s "$SUBNET" -j "$DNS_CHAIN" 2>/dev/null; do :; done
+	while iptables -D "$CHAIN" -d "$SUBNET" -j "$DNS_CHAIN" 2>/dev/null; do :; done
+	while iptables -D "$HOST_CHAIN" -s "$SUBNET" -j "$DNS_CHAIN" 2>/dev/null; do :; done
+	iptables -F "$DNS_CHAIN" 2>/dev/null || true
+	iptables -X "$DNS_CHAIN" 2>/dev/null || true
 	while iptables -D "$CHAIN" -s "$SUBNET" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN 2>/dev/null; do :; done
 	for entry in $PERMITS; do
 		permit_parts "$entry"
@@ -163,6 +209,12 @@ esac
 # Убрать старое широкое разрешение до добавления узких исключений.
 while iptables -D "$CHAIN" -s "$SUBNET" -d "$SUBNET" -j RETURN 2>/dev/null; do :; done
 remove_legacy_permits
+
+RESOLVERS=$(dns_ipv4_resolvers)
+if [ -z "$RESOLVERS" ]; then
+	echo "ОШИБКА: не найден IPv4-резолвер в /etc/resolv.conf хоста или контейнеров" >&2
+	exit 1
+fi
 
 # FORWARD ведёт через DOCKER-USER, а пакет к шлюзу Docker идёт через INPUT.
 # Запреты на обоих путях; исключения нужны только между контейнерами.
@@ -189,7 +241,27 @@ done
 # чтобы миграция не прервала разрешённые соединения.
 while iptables -D "$CHAIN" -s "$SUBNET" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN 2>/dev/null; do :; done
 
+# The jump precedes private-network drops in both FORWARD and INPUT. Only
+# queries to the configured resolvers on port 53 are accepted; every other
+# private destination still reaches the existing drop rules.
+iptables -N "$DNS_CHAIN" 2>/dev/null || true
+iptables -F "$DNS_CHAIN"
+for resolver in $RESOLVERS; do
+	for protocol in udp tcp; do
+		iptables -A "$DNS_CHAIN" -d "$resolver" -p "$protocol" --dport 53 -j ACCEPT
+		iptables -A "$DNS_CHAIN" -s "$resolver" -d "$SUBNET" -p "$protocol" --sport 53 -m conntrack --ctstate ESTABLISHED -j ACCEPT
+	done
+done
+iptables -A "$DNS_CHAIN" -j RETURN
+iptables -C "$CHAIN" -s "$SUBNET" -j "$DNS_CHAIN" 2>/dev/null ||
+	iptables -I "$CHAIN" 1 -s "$SUBNET" -j "$DNS_CHAIN"
+iptables -C "$CHAIN" -d "$SUBNET" -j "$DNS_CHAIN" 2>/dev/null ||
+	iptables -I "$CHAIN" 1 -d "$SUBNET" -j "$DNS_CHAIN"
+iptables -C "$HOST_CHAIN" -s "$SUBNET" -j "$DNS_CHAIN" 2>/dev/null ||
+	iptables -I "$HOST_CHAIN" 1 -s "$SUBNET" -j "$DNS_CHAIN"
+
 echo "Готово. Проверить: sh $0 --check"
+echo 'Проверить DNS: pc exec worker python -c "import socket; print(socket.getaddrinfo('\''twitch.tv'\'', 443)[0][4])"'
 echo "Проверить делом — из контейнера воркера:"
 echo "  docker compose -p peakclip-prod -f docker-compose.prod.yml exec worker sh -c \\"
 echo "    'wget -T 5 -qO- http://169.254.169.254/ || echo ЗАКРЫТО'"
