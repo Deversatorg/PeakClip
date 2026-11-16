@@ -73,6 +73,9 @@ def set_favorite(job_id, user, key, favorite):
     # итоговом списке один и тот же (runner._run_pipeline).
     with _session() as db:
         job = _run(db, job_id, user, live=True)
+        from jobs import clip_visibility
+        if not clip_visibility.available(job):
+            raise ClipManageError(404, "not_found", "Нарезка не найдена")
         if find_clip((job.result or {}).get("clips") or [], key) is None:
             raise ClipManageError(404, "clip_not_found",
                                   "Клип не найден — возможно, он уже удалён")
@@ -135,6 +138,14 @@ def delete_run(job_id, user):
         bytes_pending = sum(db.scalars(select(Clip.bytes).where(Clip.job_id == job.id)))
         from jobs.deletion_tasks import schedule_run
         task_id = schedule_run(db, job, children, bytes_pending=bytes_pending)
+        if job.status == "error":
+            # Ratings/events have no Job foreign key so successful runs keep
+            # their training labels after deletion. Failed runs must not turn
+            # into unidentifiable orphan labels when their Job row is removed.
+            from sqlalchemy import delete
+            from models import ClipEvent, ClipRating
+            db.execute(delete(ClipRating).where(ClipRating.job_id == job.id))
+            db.execute(delete(ClipEvent).where(ClipEvent.job_id == job.id))
         db.delete(job)
         db.commit()
     return _purge(task_id)

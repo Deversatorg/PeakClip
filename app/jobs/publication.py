@@ -400,7 +400,7 @@ def finalize(job_id):
         if cancelled:
             status, failure = "cancelled", {"human": "Задача отменена пользователем", "kind": "", "detail": ""}
         elif outstanding and (expired or failed) and status == "done":
-            status, failure = "error", {"kind": "PublicationFailed", "human": "Не удалось сохранить все клипы. Уже доступные клипы показаны ниже. Попробуйте позже.", "detail": "publication deadline exceeded" if expired else "required local file unavailable"}
+            status, failure = "error", {"kind": "PublicationFailed", "human": "Клипы не сохранились. Минуты возвращены. Запустите снова.", "detail": "publication deadline exceeded" if expired else "required local file unavailable"}
         _cleanup_unconfirmed(db, job, items)
         job.status, job.finished_at = status, stamp
         job.error = failure.get("human", "")

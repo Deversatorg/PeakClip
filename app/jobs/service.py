@@ -246,14 +246,17 @@ def view(job_id, user, log_from=0):
             from jobs.store import retry_params
             meta["retry_params"] = retry_params(job.params)
         result = dict(job.result or {})
-        clips = [dict(clip) for clip in result.pop("clips", [])]
+        from jobs import clip_visibility
+        result.pop("clips", None)
+        clips = [dict(clip) for clip in clip_visibility.clips(job)]
         folder = str(job.id)
         status = job.status
         error = job.error
         error_kind = job.error_kind
         submitted = job.feedback_submitted
         stored_progress = job.progress
-        extension = latest_extension(db, job.id) if job.kind == "run" else None
+        extension = (latest_extension(db, job.id)
+                     if job.kind == "run" and clip_visibility.available(job) else None)
         params = dict(job.params or {})
         # Оценки беты — окно клипа показывает выбранное слово сразу.
         ratings = clip_feedback.ratings_for(db, job.user_id, [job.id]).get(job.id, {})
@@ -267,7 +270,7 @@ def view(job_id, user, log_from=0):
     # The GPU worker's Redis snapshot may still say "finished" while the
     # independent publisher is transferring files. The DB snapshot is the
     # authoritative state for this handoff.
-    live = None if status == "publishing" else bus.read_progress(job_id)
+    live = None if status in ("publishing", "error") else bus.read_progress(job_id)
     from jobs.rerender import restore_available
     for clip in clips:
         clip["restorable"] = restore_available(folder, clip)
@@ -282,9 +285,12 @@ def view(job_id, user, log_from=0):
         "error_kind": error_kind,
         "clips": clips,
         "result": result,
-        "plot_url": signed_plot if blobs.enabled() else result.get("plot_url"),
+        "plot_url": (None if status == "error" else
+                     (signed_plot if blobs.enabled() else result.get("plot_url"))),
         "feedback_submitted": bool(submitted),
-        "progress": live or stored_progress or {},
+        "progress": ({k: v for k, v in (stored_progress or {}).items()
+                      if k not in ("clips", "partial", "plot_url")}
+                     if status == "error" else live or stored_progress or {}),
         "log_lines": lines,
         "log_total": total,
         "extension": extension,
@@ -346,7 +352,8 @@ def owns_folder(folder, user):
         owner = db.get(User, user.id)
         if owner is None or owner.deleted_at is not None:
             return False
-        return _job_or_none(db, folder, user) is not None
+        from jobs import clip_visibility
+        return clip_visibility.available(_job_or_none(db, folder, user))
 
 
 def cancel(job_id, user):
@@ -471,7 +478,10 @@ def moments_for(job_id, user):
     from jobs.clip_manage import ClipManageError
     with _session() as db:
         job = _job_or_none(db, job_id, user)
-        if job is None or job.kind != "run":
+        from jobs import clip_visibility
+        if job is None or job.kind != "run" or not clip_visibility.available(job):
+            raise ClipManageError(404, "not_found", "Задача не найдена")
+        if job.status not in ACTIVE and job.status != "done":
             raise ClipManageError(404, "not_found", "Задача не найдена")
         result = dict(job.result or {})
         params = dict(job.params or {})
@@ -495,6 +505,7 @@ def delete_clip(job_id, user, key):
 def recent(user, limit=20):
     """История прогонов человека — для вкладки профиля (этап 4)."""
     from models import Job
+    from jobs import clip_visibility
     with _session() as db:
         rows = db.execute(
             select(Job).where(Job.user_id == user.id, Job.kind == "run")
@@ -507,7 +518,7 @@ def recent(user, limit=20):
             "title": row.title,
             "startedAt": (row.started_at or row.queued_at).isoformat(),
             "status": row.status,
-            "clips": (row.result or {}).get("clips", []),
+            "clips": clip_visibility.clips(row),
         } for row in rows]
 
 

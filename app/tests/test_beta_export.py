@@ -806,7 +806,10 @@ def run_command():
             db.flush()
             for job_id in RUNS:
                 fake = fake_job(job_id)
-                db.add(Job(id=job_id, user_id=fake.user_id, kind="run", status=fake.status,
+                # The pure snapshot fixtures include old failed runs. For the
+                # command's write path these two runs must be successful:
+                # failed runs no longer accept ratings or export their clips.
+                db.add(Job(id=job_id, user_id=fake.user_id, kind="run", status="done",
                            platform=fake.platform, source_url=fake.params["url"],
                            vod_id=fake.vod_id, title=f"Запись {fake.vod_id}",
                            params=fake.params, result=fake.result, facts=fake.facts,

@@ -306,6 +306,7 @@ def run():
             row = db.get(Job, uuid.UUID(other_id))
             row.status = "running"
             row.heartbeat_at = now() - timedelta(hours=1)
+            row.result = {"clips": [{"clip": "swept.mp4", "url": f"/files/{other_id}/swept.mp4"}]}
             db.commit()
         check(bus.worker_alive(other_id) is False,
               "до запуска воркера Redis не должен показывать живую аренду")
@@ -332,6 +333,13 @@ def run():
             row = db.get(Job, uuid.UUID(other_id))
             check(row.status == "error" and row.error,
                   f"брошенный прогон: статус {row.status}, причина «{row.error}»")
+        with TestClient(webapp.app) as swept_owner:
+            login(swept_owner, "second@example.com")
+            check(swept_owner.get(f"/api/jobs/{other_id}").json()["clips"] == [],
+                  "сборщик не отдаёт клипы ошибочного прогона")
+            swept_runs = swept_owner.get("/api/runs").json()["runs"]
+            check(next(item for item in swept_runs if item["runId"] == other_id)["clips"] == [],
+                  "сборщик скрывает клипы и в истории")
 
         # Место снова свободно — человек не заперт навсегда.
         recovered = two.post("/api/jobs", json=payload)
@@ -1089,16 +1097,20 @@ def run():
         release_delete.set()
         queue.render_touches = original_touches
 
-    # Сбой загрузки итогового клипа оставляет доступный результат, но задача
-    # не считается успешной и не списывает резерв минут.
+    # Сбой загрузки оставляет запись для уборки, но скрывает клип от человека.
     if recovered_id:
         from unittest.mock import patch
         from jobs import quota, runner
 
-        partial = {"clips": [{"clip": "ready.mp4", "url": "/files/ready.mp4",
+        partial = {"clips": [{"clip": "ready.mp4", "url": f"/files/{recovered_id}/ready.mp4",
                               "files": {"horizontal": "stored-ready"}}]}
         failure = runner.IncompleteUpload(partial, 1, ["missing.mp4: upload failed"])
-        rendered.append(runner.job_output_dir(recovered_id))
+        output_dir = runner.job_output_dir(recovered_id)
+        rendered.append(output_dir)
+        os.makedirs(output_dir, exist_ok=True)
+        with open(os.path.join(output_dir, "ready.mp4"), "wb") as handle:
+            handle.write(b"partial clip")
+        quota.reserve(recovered_id, second, 60, payload)
         with patch.object(runner, "_run_pipeline", side_effect=failure), \
              patch.object(runner, "_facts", return_value={}):
             runner.run_job(recovered_id)
@@ -1107,7 +1119,96 @@ def run():
             check(row.status == "error" and row.error_kind == "IncompleteUpload",
                   "частичная загрузка не должна выглядеть завершённой задачей")
             check(len((row.result or {}).get("clips") or []) == 1,
-                  "готовый клип обязан остаться в истории после ошибки загрузки")
+                  "запись клипа остаётся для штатной уборки")
+            from models import UsageEvent
+            usage = db.execute(select(UsageEvent).where(
+                UsageEvent.job_id == uuid.UUID(recovered_id))).scalars().first()
+            check(usage is not None and usage.kind == "released",
+                  "ошибка возвращает резерв минут")
+            from models import ClipEvent, ClipRating
+            media = Clip(job_id=row.id, user_id=row.user_id, kind="horizontal",
+                         storage_key=f"users/{second}/runs/{recovered_id}/ready.mp4",
+                         bytes=12, expires_at=now() + timedelta(days=1))
+            db.add(media)
+            db.flush()
+            row.result = {**row.result, "clips": [{**row.result["clips"][0],
+                           "files": {"horizontal": str(media.id)}}]}
+            db.add(ClipRating(user_id=row.user_id, job_id=row.id, clip_key="ready.mp4",
+                              grade=2, moment={"run": {"params": {}}}))
+            db.add(ClipEvent(user_id=row.user_id, job_id=row.id, clip_key="ready.mp4",
+                             kind="download", moment={"run": {"params": {}}}))
+            orphan_id = uuid.uuid4()
+            db.add(ClipRating(user_id=row.user_id, job_id=orphan_id, clip_key="archived.mp4",
+                              grade=2, moment={"run": {"params": {}}}))
+            db.commit()
+            media_id = str(media.id)
+        from jobs import beta_export, links, rerender
+        with session_factory()() as db:
+            check(not links._clip_rows(db, [media_id], second),
+                  "новую подписанную ссылку на ошибочный клип не выписать")
+        check(all(str(item["job_id"]) != recovered_id for group in beta_export.load_beta()[:2]
+                  for item in group),
+              "ошибочный клип не входит в обучение и сигналы скачивания")
+        check(any(item["job_id"] == orphan_id for item in beta_export.load_beta()[0]),
+              "оценка удалённого успешного прогона остаётся в обучении")
+        with TestClient(webapp.app) as invited:
+            login(invited, "second@example.com")
+            state = invited.get(f"/api/jobs/{recovered_id}").json()
+            check(state["status"] == "error" and state["clips"] == []
+                  and not state.get("partial"),
+                  "ошибочный прогон виден без клипов и признака частичного успеха")
+            runs = invited.get("/api/runs").json()["runs"]
+            run = next(item for item in runs if item["runId"] == recovered_id)
+            check(run["clips"] == [] and run["errorMessage"],
+                  "история сохраняет ошибку, но скрывает клипы")
+            check(invited.get(f"/api/runs/{recovered_id}").json()["clips"] == [],
+                  "один прогон истории не отдаёт клипы")
+            check(invited.get(f"/files/{recovered_id}/ready.mp4").status_code == 404,
+                  "локальный файл ошибочного прогона закрыт")
+            check(invited.delete(f"/api/jobs/{recovered_id}/clips/ready.mp4").status_code == 404,
+                  "операция над скрытым клипом отвечает как чужой")
+            check(invited.get(f"/api/jobs/{recovered_id}/moments").status_code == 404,
+                  "пул моментов ошибочного прогона закрыт")
+            check(invited.post(f"/api/jobs/{recovered_id}/clips", json={"count": 1}).status_code == 404,
+                  "дорезка ошибочного прогона закрыта")
+            check(invited.post(f"/api/jobs/{recovered_id}/clips/ready.mp4/replace",
+                               json={}).status_code == 404,
+                  "замена ошибочного клипа закрыта")
+            check(invited.get("/api/clips/source", params={
+                "clip": f"/files/{recovered_id}/ready.mp4"}).status_code == 404,
+                  "исходник ошибочного клипа закрыт")
+            check(invited.put(f"/api/runs/{recovered_id}/clips/ready.mp4/favorite",
+                              json={"favorite": True}).status_code == 404,
+                  "звезду скрытому клипу поставить нельзя")
+            check(invited.put(f"/api/runs/{recovered_id}/clips/ready.mp4/rating",
+                              json={"grade": 2}).status_code == 404,
+                  "оценка скрытого клипа недоступна")
+        try:
+            rerender._find_clip(f"/files/{recovered_id}/ready.mp4",
+                                type("UserRef", (), {"id": uuid.UUID(second)})())
+            check(False, "ошибочный клип нельзя перерисовать")
+        except rerender.RerenderError as exc:
+            check(exc.status == 404, "перерисовка скрытого клипа отвечает 404")
+        for terminal in ("done", "cancelled"):
+            with session_factory()() as db:
+                db.get(Job, uuid.UUID(recovered_id)).status = terminal
+                db.commit()
+            with TestClient(webapp.app) as invited:
+                login(invited, "second@example.com")
+                check(len(invited.get(f"/api/jobs/{recovered_id}").json()["clips"]) == 1,
+                      f"{terminal} по-прежнему показывает готовый клип")
+                check(invited.get(f"/files/{recovered_id}/ready.mp4").status_code == 200,
+                      f"{terminal} по-прежнему отдаёт файл")
+        with session_factory()() as db:
+            db.get(Job, uuid.UUID(recovered_id)).status = "error"
+            db.commit()
+        with TestClient(webapp.app) as invited:
+            login(invited, "second@example.com")
+            check(invited.delete(f"/api/runs/{recovered_id}").status_code == 204,
+                  "ошибочный прогон можно удалить из истории")
+        check(all(str(item["job_id"]) != recovered_id for group in beta_export.load_beta()[:2]
+                  for item in group),
+              "после удаления ошибочного прогона его оценки не становятся сиротами обучения")
 
         # Pipeline может закончиться без единого файла: пустые кандидаты и
         # несработавшая нарезка — два разных объяснения для пользователя.

@@ -21,7 +21,7 @@ from sqlalchemy.orm import sessionmaker
 
 from auth.sessions import now
 from db import Base
-from jobs import publication, runner, uploads
+from jobs import output_budget, publication, runner, uploads
 from models import Clip, DeletionTask, Job, PublicationItem, UploadIntent, UsageEvent, User
 
 TABLES = ("plans", "users", "jobs", "publication_items", "clips", "usage_events", "deletion_tasks", "upload_intents")
@@ -173,6 +173,7 @@ with tempfile.TemporaryDirectory() as root, \
         job = db.get(Job, identity)
         assert job.status == "error" and job.result["clips"] == []
         assert job.error_kind == "PublicationFailed" and root not in job.error
+        assert "Клипы не сохранились" in job.error and "Минуты возвращены" in job.error
 
     # Worker death retains staged output, private render failure and GPU duration.
     identity, folder = make_job(root)
@@ -268,5 +269,26 @@ with tempfile.TemporaryDirectory() as root, \
             pass
         else:
             raise AssertionError("unsafe filename accepted")
+
+    # A failed run retains its Clip rows for cleanup, but invisible media must
+    # not consume the owner's output budget. Done/cancelled remain billable.
+    identity, _folder = make_job(root)
+    commit_clip(identity)
+    with factory() as db:
+        job = db.get(Job, identity)
+        assert output_budget.charged_bytes(db, job.user_id) == 5
+        job.status = "cancelled"
+        db.commit()
+        assert output_budget.charged_bytes(db, job.user_id) == 5
+        job.status = "error"
+        db.commit()
+        assert output_budget.charged_bytes(db, job.user_id) == 0
+
+    # Both storage failure paths must no longer promise partial clips below.
+    for budget_exhausted in (False, True):
+        message = str(runner.IncompleteUpload({}, 1, [], budget_exhausted))
+        assert "Клипы не сохранились" in message
+        assert "Минуты возвращены" in message
+        assert "показаны ниже" not in message
 
 print("durable publication: staging, GPU release, early visibility, order, crashes, retries, deadline, worker loss and filenames passed")

@@ -159,7 +159,8 @@ def delete_clip(job_id, user, key):
                                   "Клип сейчас переключает версию — попробуйте позже")
         lock_owner(db, user)
         job = locked_job(db, job_id, user)
-        if job is None or job.kind != "run":
+        from jobs import clip_visibility
+        if job is None or job.kind != "run" or not clip_visibility.available(job):
             raise ClipManageError(404, "not_found", "Задача не найдена")
         if job.retention_state != "live":
             raise ClipManageError(404, "clip_not_found", "Файлы клипа уже удалены")
