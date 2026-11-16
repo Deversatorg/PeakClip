@@ -140,7 +140,7 @@ services:
     user: *peakclip-user
     ports:
       # Host port can be changed here alone, e.g. "9090:8420".
-      - "8420:8420"
+      - "127.0.0.1:8420:8420"
     volumes: *peakclip-volumes
     develop: *peakclip-develop
     depends_on:
@@ -243,11 +243,14 @@ services:
     deploy: *gpu
     restart: unless-stopped
     ports:
-      - "8420:8420"
+      - "127.0.0.1:8420:8420"
     volumes: *peakclip-volumes
     develop: *peakclip-develop
     environment:
       - PYTHONUNBUFFERED=1
+      # The published port is loopback-only on the host; inside the container
+      # uvicorn must listen on its network interface for Docker forwarding.
+      - PEAKCLIP_LISTEN_HOST=0.0.0.0
       # Инструменты разработки: обучение, слепые сравнения, лор.
       # Умолчание — выключено, см. app/settings.py.
       - PEAKCLIP_LAB=true
@@ -485,7 +488,7 @@ services:
     image: ollama/ollama:latest
     container_name: peakclip_ollama
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_storage:/root/.ollama
     restart: unless-stopped

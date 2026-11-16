@@ -54,6 +54,10 @@ class Settings(BaseSettings):
 
     port: int = 8420
     reload: bool = True
+    # The no-account tool binds loopback unless explicitly opened to a network.
+    # A public bind also needs PEAKCLIP_LOCAL_ALLOWED_HOSTS for its public name.
+    listen_host: str = ""
+    local_allowed_hosts: str = ""
 
     # Адрес продуктовой базы, например:
     #   postgresql+psycopg://peakclip:...@postgres:5432/peakclip
@@ -323,6 +327,10 @@ class Settings(BaseSettings):
             if parsed.scheme != "https" or not parsed.hostname:
                 return False
         return True
+
+    @property
+    def bind_host(self) -> str:
+        return self.listen_host.strip() or ("0.0.0.0" if self.database_url else "127.0.0.1")
 
     def service_problems(self) -> list[str]:
         """Настройки, с которыми сервис с аккаунтами поднимать нельзя.

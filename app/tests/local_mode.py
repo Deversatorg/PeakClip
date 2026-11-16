@@ -20,8 +20,12 @@ import os
 def enable():
     """Убрать адрес базы из окружения: приложение станет локальным инструментом."""
     os.environ.pop("PEAKCLIP_DATABASE_URL", None)
+    # TestClient uses Host: testserver. Permit that synthetic host explicitly
+    # in tests; the application default still accepts only loopback names.
+    os.environ["PEAKCLIP_LOCAL_ALLOWED_HOSTS"] = "testserver"
     try:
         from settings import settings
         settings.database_url = ""
+        settings.local_allowed_hosts = "testserver"
     except Exception:
         pass

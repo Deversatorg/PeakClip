@@ -21,6 +21,7 @@ import sys
 import contextlib
 import threading
 import uuid
+from urllib.parse import urlsplit
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SRC_DIR = os.path.join(BASE_DIR, "src")
@@ -101,6 +102,22 @@ app.add_middleware(
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
+def _local_host_allowed(request: Request) -> bool:
+    raw = request.headers.get("host", "")
+    if not raw or any(char in raw for char in "/\\@"):
+        return False
+    try:
+        parsed = urlsplit("//" + raw)
+        host = parsed.hostname
+        _ = parsed.port  # Reject malformed ports as well as malformed IPv6.
+    except ValueError:
+        return False
+    allowed = {"localhost", "127.0.0.1", "::1"}
+    allowed.update(part.strip().lower() for part in
+                   settings.local_allowed_hosts.split(",") if part.strip())
+    return host in allowed
+
+
 def _allowed_origins(request: Request) -> set[str]:
     listed = {origin.rstrip("/") for origin in settings.cors_origins if origin != "*"}
     # Свой же адрес разрешён всегда: интерфейс раздаётся с него, и запрещать
@@ -110,6 +127,10 @@ def _allowed_origins(request: Request) -> set[str]:
 
 @app.middleware("http")
 async def check_origin(request: Request, call_next):
+    # Without accounts, Origin alone is insufficient: a rebound DNS name can
+    # be both Host and Origin while pointing at the local API.
+    if not settings.database_url and not _local_host_allowed(request):
+        return JSONResponse({"detail": "Недопустимый адрес сервиса"}, status_code=403)
     if request.method not in _SAFE_METHODS:
         origin = request.headers.get("origin")
         if origin and origin.rstrip("/") not in _allowed_origins(request):
@@ -226,7 +247,7 @@ if __name__ == "__main__":
     if settings.reload:
         uvicorn.run(
             "app:app",
-            host="0.0.0.0",
+            host=settings.bind_host,
             port=PORT,
             reload=True,
             reload_dirs=[BASE_DIR, SRC_DIR, os.path.join(BASE_DIR, "api")],
@@ -239,4 +260,4 @@ if __name__ == "__main__":
                              "*.pyc", "__pycache__/*", "*.log"],
         )
     else:
-        uvicorn.run(app, host="0.0.0.0", port=PORT)
+        uvicorn.run(app, host=settings.bind_host, port=PORT)
