@@ -99,6 +99,12 @@ def run():
     from settings import settings
     from sqlalchemy import select
 
+    def reset_login_budget(address):
+        digest = hashlib.sha256(address.encode("utf-8")).hexdigest()
+        ratelimit.reset("login:ip:None")
+        ratelimit.reset(f"login:email-ip:{digest}:None")
+        ratelimit.reset(f"login:email-soft:{digest}")
+
     # Письма никуда не уходят: перехватываем и забираем токен из ссылки.
     sent = []
     mail._send_log = lambda to, subject, text_body: sent.append((to, subject, text_body))
@@ -116,9 +122,9 @@ def run():
     # this test's fixed rate-limit identities so an earlier run cannot suppress
     # the reset email while still returning the intentionally opaque 204.
     for key in ("signup:ip:None", "signup:invite-probe:ip:None",
-                "forgot:ip:None", "login:ip:None",
-                f"login:email:{email}"):
+                "forgot:ip:None"):
         ratelimit.reset(key)
+    reset_login_budget(email)
     for address in (email, "никого@example.com"):
         digest = hashlib.sha256(address.encode("utf-8")).hexdigest()
         for key in (f"signup:email:{digest}",
@@ -400,6 +406,7 @@ def run():
                   and sessions.COOKIE_NAME not in renewed_session_cookie,
                   f"session-cookie renewal must not overwrite a newer login: {renewed_session_cookie}")
 
+        reset_login_budget(email)
         logged = client.post("/api/auth/login", json={"email": email, "password": password})
         check(logged.status_code == 200, f"вход: {logged.status_code} {logged.text}")
         active_token = client.cookies.get(sessions.COOKIE_NAME)
@@ -541,6 +548,7 @@ def run():
                   "reset link must verify the address")
 
         # --- лимит попыток ---------------------------------------------------
+        reset_login_budget(email)
         codes = [client.post("/api/auth/login",
                              json={"email": email, "password": "мимо"}).status_code
                  for _ in range(8)]
@@ -553,8 +561,7 @@ def run():
     # Предыдущий блок нарочно упёрся в лимит попыток входа, и он общий на
     # процесс: без сброса войти здесь уже нельзя.
     from auth import ratelimit
-    ratelimit.reset(f"login:email:{email}")
-    ratelimit.reset("login:ip:None")
+    reset_login_budget(email)
 
     with TestClient(webapp.app) as guest, TestClient(webapp.app) as owner:
         # 1. Готовые клипы больше не раздаются кому попало.
@@ -630,8 +637,7 @@ def run():
               "использованные токены писем должны быть погашены")
     # --- смена пароля и удаление аккаунта ------------------------------------
     with TestClient(webapp.app) as client:
-        ratelimit.reset(f"login:email:{email}")
-        ratelimit.reset("login:ip:None")
+        reset_login_budget(email)
         client.post("/api/auth/login", json={"email": email, "password": new_password})
 
         with session_factory()() as db:
