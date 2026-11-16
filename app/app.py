@@ -31,6 +31,7 @@ for _p in (BASE_DIR, SRC_DIR):
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from api.routers import account, auth, metrics, public, spa
 from config import missing_tools
@@ -71,6 +72,13 @@ app = FastAPI(
     lifespan=_lifespan,
     openapi_url=None if settings.database_url else "/openapi.json",
 )
+
+
+@app.exception_handler(PoolTimeout)
+async def database_pool_busy(_request: Request, _exc: PoolTimeout):
+    """A saturated API pool is retryable and must not surface as a 500."""
+    return JSONResponse({"detail": "database_busy"}, status_code=503,
+                        headers={"Retry-After": "2"})
 
 app.add_middleware(
     CORSMiddleware,

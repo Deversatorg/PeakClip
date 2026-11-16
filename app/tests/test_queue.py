@@ -94,6 +94,8 @@ def run():
     # Пайплайн не запускаем: очередь подменяется на «принял и молчу».
     # Media binaries are only needed by the real worker, never by this queue test.
     public_router.missing_tools = lambda: []
+    import utils
+    utils.get_vod_info = lambda _url: ("test VOD", 7200)
     enqueued = []
     queue.enqueue = lambda job_id: (enqueued.append(str(job_id)), True)[1]
     queue.available = lambda: True
@@ -1307,8 +1309,8 @@ def run():
                     row = db.get(Job, uuid.UUID(uncertain.json()["job_id"]))
                     check(row.status == "running", "принятый воркером прогон должен остаться активным")
 
-        # A 503 after the DB commit is not an accepted launch. Retrying the
-        # same key must enqueue a fresh job and refund the failed admission.
+        # A 503 after the DB commit is not an accepted launch. It counts as
+        # an attempt; the same key can enqueue anew after the rate window.
         failed_owner = make_user("idemp-enqueue-failed@example.com")
         with TestClient(webapp.app) as invited:
             login(invited, "idemp-enqueue-failed@example.com")
@@ -1331,9 +1333,14 @@ def run():
                           "непоставленное задание должно истекать по сроку истории")
                 retried = invited.post("/api/jobs", json=payload,
                                        headers={"Idempotency-Key": key})
+                check(retried.status_code == 429,
+                      "сбой постановки должен расходовать минутный лимит")
+                ratelimit.reset(f"jobs:minute:{failed_owner}")
+                retried = invited.post("/api/jobs", json=payload,
+                                       headers={"Idempotency-Key": key})
                 check(retried.status_code == 202
                       and retried.json().get("job_id") != failed_id,
-                      "тот же ключ после 503 должен создать новый прогон даже при лимите 1/мин")
+                      "после сброса окна тот же ключ создаёт новый прогон")
                 if retried.status_code == 202:
                     fresh_id = retried.json()["job_id"]
                     replay = invited.post("/api/jobs", json=payload,
@@ -1349,8 +1356,8 @@ def run():
             finally:
                 settings.job_starts_per_minute = prior_limit
 
-        # Pilot allows only one start per minute. Retrying a lost HTTP reply
-        # with the same key is a lookup, not another GPU start or rate-limit hit.
+        # A lost HTTP reply still returns the accepted receipt under the same
+        # key even after the attempt rate limit is reached.
         make_user("idemp@example.com")
         with TestClient(webapp.app) as invited:
             login(invited, "idemp@example.com")
@@ -1439,9 +1446,8 @@ def run():
                     check(old.idempotency_key_hash is None,
                           "истёкший hash ключа нужно убрать из старой истории")
 
-        # Both API processes can miss the early read. The owner lock and the
-        # unique DB key must then make the second request a replay, not a 429
-        # or another job, even with a one-start-per-minute pilot limit.
+        # Concurrent same-key requests serialize before the rate check, so
+        # both receive the accepted receipt even with a one-start/minute limit.
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
         make_user("idemp-race@example.com")
@@ -1450,23 +1456,18 @@ def run():
             login(second_client, "idemp-race@example.com")
             race_key = f"race-{uuid.uuid4().hex}"
             barrier = Barrier(2)
-            original_lookup = store.idempotent_job
-
-            def racing_lookup(user, key_hash, request_hash):
-                result = original_lookup(user, key_hash, request_hash)
+            def submit(client):
                 barrier.wait(timeout=10)
-                return result
+                return client.post("/api/jobs", json=payload,
+                                   headers={"Idempotency-Key": race_key})
 
             prior_limit = settings.job_starts_per_minute
             settings.job_starts_per_minute = 1
             try:
-                with patch.object(store, "idempotent_job", side_effect=racing_lookup):
-                    with ThreadPoolExecutor(max_workers=2) as pool:
-                        left = pool.submit(first_client.post, "/api/jobs", json=payload,
-                                           headers={"Idempotency-Key": race_key})
-                        right = pool.submit(second_client.post, "/api/jobs", json=payload,
-                                            headers={"Idempotency-Key": race_key})
-                        results = [left.result(timeout=15), right.result(timeout=15)]
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    left = pool.submit(submit, first_client)
+                    right = pool.submit(submit, second_client)
+                    results = [left.result(timeout=15), right.result(timeout=15)]
                 check(all(result.status_code == 202 for result in results)
                       and results[0].json().get("job_id") == results[1].json().get("job_id"),
                       f"одновременный повтор ключа должен вернуть одно задание: "

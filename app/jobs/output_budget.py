@@ -42,10 +42,13 @@ def require_room(db, user_id, incoming):
         raise OutputBudgetExceeded(used, incoming, limit)
 
 
-def require_admission(user_id):
+def require_admission(user_id, db=None):
     """Cheap early refusal; the locked upload preflight remains authoritative."""
     if not limit_bytes():
         return
-    from db import session_factory
-    with session_factory()() as db:
+    if db is not None:
         require_room(db, user_id, 1)
+    else:
+        from db import session_factory
+        with session_factory()() as session:
+            require_room(session, user_id, 1)

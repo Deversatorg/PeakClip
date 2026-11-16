@@ -453,6 +453,7 @@ class LocalMlOutputTests(unittest.TestCase):
             created.append(req)
             return "job-1"
         with mock.patch.object(local_ml_output, "ready_model", ready), \
+                mock.patch("utils.get_vod_info", return_value=("synthetic VOD", 3600)), \
                 mock.patch.object(public, "missing_tools", return_value=[]), \
                 mock.patch.object(jobs_store, "create",
                                   side_effect=accept):

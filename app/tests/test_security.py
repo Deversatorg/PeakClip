@@ -336,7 +336,8 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
         admin_status = client.get("/api/model/status")
         check(admin_status.status_code == 200 and private_path in admin_status.text,
               "администратор потерял подробную диагностику модели")
-        with patch("jobs.queue.available", return_value=True), \
+        with patch("utils.get_vod_info", return_value=("synthetic VOD", 3600)), \
+             patch("jobs.queue.available", return_value=True), \
              patch("local_ml_output.ready_model", side_effect=ValueError(missing_model["reason"])):
             refused = invited_browser.post("/api/jobs", json={
                 "url": "https://www.twitch.tv/videos/123", "platform": "twitch",
