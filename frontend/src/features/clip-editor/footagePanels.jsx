@@ -10,8 +10,7 @@ import { footageSelectionStore } from './footageSelectionStore';
    вшитом в .clip__foot-state; теперь панель рисует сама карточка из
    footageSelectionStore и каталога страницы. Что значит щелчок (подготовить
    ролик, запомнить выбор, собрать кадр поверх плеера) — у страницы, через port.
-   Кадр с роликом поверх плеера (FootageComposite) пока ставит legacy.js: он
-   часть плеера и переезжает вместе с ним.
+   Кадр с роликом поверх плеера рисует ClipMedia через FootageCanvas.
 
    @typedef {import('./clipCardModel').FootagePort} FootagePort */
 
@@ -47,6 +46,7 @@ function CardFootageCatalog({ domKey, port }) {
   port.catalog.ensure(domKey);
   useEffect(() => () => port.release(domKey), [port, domKey]);
   return <ConnectedFootageCatalog controller={port.catalog} selectionStore={footageSelectionStore} domKey={domKey}
+    pageSignal={port.signal}
     onAdded={item => port.added(domKey, item)}
     onPick={id => port.pick(domKey, id)}
     onDelete={id => port.remove(domKey, id)} />;

@@ -103,22 +103,54 @@ export function quotaHint(quota, durationSeconds, ignore = {}, t = fallbackT, la
   };
 }
 
+/* Значение для подстановки в текст; нет значения — null. Качество приходит
+   строкой («720p»), поэтому здесь годится любая непустая строка. */
+function shown(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : null;
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  return null;
+}
+
+/* Число клипов для подстановки; не число — null (как limitOf в clipRefusals). */
+function count(value) {
+  const text = shown(value);
+  return text !== null && Number.isFinite(Number(text)) ? text : null;
+}
+
 /* Текст отказа 402. Сервер присылает код и числа; незнакомый код — общий
-   текст, а не пустая полоса ошибки. */
+   текст, а не пустая полоса ошибки. Нет числа в отказе — текст без него, а не
+   «до undefined клипов». */
 export function quotaErrorText(detail, t = fallbackT, lang = 'ru') {
   if (!detail || typeof detail !== 'object') return String(detail || '');
   const date = resetLabel(detail.resetsAt, lang);
+  const generic = () => t('quota_err_generic', 'Тариф не покрывает этот запуск.');
   switch (detail.code) {
-    case 'plan_clips':
+    case 'plan_clips': {
+      const allowed = count(detail.allowed);
+      const requested = count(detail.requested);
+      if (allowed === null) return generic();
+      if (requested === null) {
+        return t('js_ops_err_plan_clips', 'По тарифу в прогоне может быть до {n} клипов.').replace('{n}', allowed);
+      }
       return t('quota_err_clips', 'Тариф нарезает до {n} клипов за прогон, а выбрано {req}.')
-        .replace('{n}', detail.allowed).replace('{req}', detail.requested);
-    case 'plan_clip_ops':
+        .replace('{n}', allowed).replace('{req}', requested);
+    }
+    case 'plan_clip_ops': {
       // Дорезка и замена клипов готового прогона (jobs/quota.check_clip_ops).
+      const allowed = count(detail.allowed);
+      if (allowed === null) {
+        return t('js_ops_err_plan_ops_any', 'Замены и добавления по тарифу в этом прогоне закончились.');
+      }
       return t('js_ops_err_plan_ops', 'По тарифу в прогоне до {n} замен и добавлений — они закончились.')
-        .replace('{n}', detail.allowed);
-    case 'plan_resolution':
+        .replace('{n}', allowed);
+    }
+    case 'plan_resolution': {
+      const allowed = shown(detail.allowed);
+      const requested = shown(detail.requested);
+      if (allowed === null || requested === null) return generic();
       return t('quota_err_res', 'Качество {req} — в платном тарифе. Сейчас доступно до {n}.')
-        .replace('{req}', detail.requested).replace('{n}', detail.allowed);
+        .replace('{req}', requested).replace('{n}', allowed);
+    }
     case 'quota_exhausted':
       return t('quota_empty', 'Минуты на этот месяц закончились. Остаток обновится {date}.')
         .replace('{date}', date);
@@ -126,6 +158,6 @@ export function quotaErrorText(detail, t = fallbackT, lang = 'ru') {
       return t('quota_storage_empty',
         'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.');
     default:
-      return t('quota_err_generic', 'Тариф не покрывает этот запуск.');
+      return generic();
   }
 }

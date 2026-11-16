@@ -20,12 +20,13 @@ PAGES = {
     # карточки клипа (оценка, слой заголовка, вердикт), которые React взял
     # у legacy.js. Старая форма запуска (RunTool.jsx, formVersion.ts) удалена в
     # 5.3: умолчания формы — formModel.ts. Модель карточки, ключи колоды,
-    # оценка ушли из legacy.js в модули (этап 5).
-    "main": ["components/ClipStage.jsx", "legacy.js",
+    # оценка и прогон страницы ушли из legacy.js в модули (этапы 5–6), сам
+    # legacy.js удалён в 6.6г-г2: раскладка ответа прогона — renderResults.ts.
+    "main": ["components/ClipStage.jsx", "features/clip-editor/renderResults.ts",
              "features/run/RunForm.tsx", "features/run/SourceCard.tsx",
              "features/run/YoutubePreview.tsx", "features/run/ParamsCard.tsx",
              "features/run/MethodCard.tsx", "features/run/SeqTimeline.tsx",
-             "features/run/formModel.ts",
+             "features/run/formModel.ts", "features/run/runResults.ts",
              "clipGrades.js",
              "features/clips/deckModel.ts",
              "features/clip-editor/clipCardModel.ts",

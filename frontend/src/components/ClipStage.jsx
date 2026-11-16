@@ -1,20 +1,24 @@
 
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useI18n } from '../useI18n';
+import { EMPTY_STAGE_MANAGE } from '../features/clip-editor/stageManageStore';
 
 /** @type {import('../features/clip-editor/editorProvider').StageCommands} */
-const NOOP_COMMANDS = { close() {}, step(_delta) {}, release() {} };
+const NOOP_COMMANDS = { open(_key) {}, close() {}, step(_delta) {}, release() {} };
+/** @type {Pick<import('../features/clip-editor/editorProvider').ManageCommands, 'removeOpen' | 'replaceOpen'>} */
+const NOOP_MANAGE = { removeOpen() {}, replaceOpen() {} };
 
 /* Окно правки клипа. Одно на два места: главная (RunForm — сразу после
    нарезки) и вкладка истории в профиле (ClipHistoryTab). React выводит счётчик
-   и доступность листания из editorSession; карточки и остальные действия пока
-   остаются в legacy.js. Поэтому окну всё равно, на какой странице оно стоит.
+   и доступность листания из editorSession; действия подключает editorProvider.
+   Поэтому окну всё равно, на какой странице оно стоит.
 
    Нативный <dialog>: ловушка фокуса, Esc, inert для фона и возврат фокуса на
    то, откуда открыли, — всё это браузер делает сам. В окне входа тот же
    минимум пришлось писать руками (components/auth/AuthModal.jsx), и
    повторять это второй раз незачем. */
-export default function ClipStage({ session, commands = NOOP_COMMANDS }) {
+export default function ClipStage({ session, commands = NOOP_COMMANDS, manage = NOOP_MANAGE,
+                                    controls = EMPTY_STAGE_MANAGE }) {
   const { t } = useI18n();
   const dialogRef = useRef(null);
   useEffect(() => {
@@ -26,6 +30,8 @@ export default function ClipStage({ session, commands = NOOP_COMMANDS }) {
   }, [commands, session]);
   const { clipKeys, selectedKey } = useSyncExternalStore(
     session.subscribe, session.getSnapshot, session.getSnapshot);
+  const { removeVisible, replaceVisible, busy } = useSyncExternalStore(
+    controls.subscribe, controls.getSnapshot, controls.getSnapshot);
   const index = selectedKey === null ? -1 : clipKeys.indexOf(selectedKey);
   const count = index < 0 ? '' : t('js_stage_count', '{i} из {n}')
     .replace('{i}', String(index + 1)).replace('{n}', String(clipKeys.length));
@@ -62,11 +68,13 @@ export default function ClipStage({ session, commands = NOOP_COMMANDS }) {
         <div className="clipstage__nav">
           {/* Удалить открытый клип. Скрыта, пока удалять нельзя: идёт нарезка,
                слепое сравнение, локальный инструмент или окно открыто из
-               истории (legacy.js: syncManage). Стоит через зазор от стрелок —
+               истории (stageManageStore). Стоит через зазор от стрелок —
                промахнуться мимо «дальше» и удалить клип нельзя. */}
           {/* Заменить открытый клип другим моментом. Скрыта там же, где
                «Удалить», и ещё в «подряд» и в режиме двух топов. */}
-          <button type="button" className="clipstage__replace" id="clipStageReplace" hidden
+          <button type="button" className="clipstage__replace" id="clipStageReplace"
+                  hidden={!replaceVisible} disabled={busy}
+                  onClick={() => manage.replaceOpen()}
                   data-i18n-aria="js_clip_replace" aria-label="Заменить клип">
             <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path d="M4 7.5h10.5M12 4.5l3 3-3 3M16 12.5H5.5M8 9.5l-3 3 3 3"
@@ -74,7 +82,9 @@ export default function ClipStage({ session, commands = NOOP_COMMANDS }) {
                     strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
           </button>
-          <button type="button" className="clipstage__delete" id="clipStageDelete" hidden
+          <button type="button" className="clipstage__delete" id="clipStageDelete"
+                  hidden={!removeVisible} disabled={busy}
+                  onClick={() => manage.removeOpen()}
                   data-i18n-aria="js_clip_delete" aria-label="Удалить клип">
             <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path d="M3.5 5.5h13M8 5.5V3.8h4v1.7M5.2 5.5l.9 11h7.8l.9-11M8.4 8.5v5.5M11.6 8.5v5.5"

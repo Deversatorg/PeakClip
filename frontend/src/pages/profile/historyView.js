@@ -237,7 +237,7 @@ export function countText(t, lang, count, base, forms) {
     .replace('{n}', Number(count).toLocaleString(locale));
 }
 
-/* Ключи localStorage, которые legacy.js заводит на клип прогона: выбранная
+/* Ключи localStorage, которые редактор заводит на клип прогона: выбранная
    музыка и вставка (peakclip:music|footage:<прогон>:<кандидат>). Удалённой
    нарезке они не нужны, а копились бы в браузере навсегда. */
 export function storedKeysFor(keys, runId, candidateId = '') {

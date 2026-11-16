@@ -57,6 +57,25 @@ const view = page => page.evaluate(() => {
   };
 });
 
+const EXPECTED_STAGE_BUTTONS = {
+  idle: { remove: { hidden: false, disabled: false }, replace: { hidden: false, disabled: false } },
+  replacing: { remove: { hidden: false, disabled: true }, replace: { hidden: false, disabled: true } },
+  replaced: { remove: { hidden: false, disabled: false }, replace: { hidden: false, disabled: false } },
+};
+const stageButtonRecord = {};
+const checkStageButtons = async (page, name) => {
+  const actual = await page.evaluate(() => {
+    const remove = document.querySelector('#clipStageDelete');
+    const replace = document.querySelector('#clipStageReplace');
+    return {
+      remove: { hidden: remove.hidden, disabled: remove.disabled },
+      replace: { hidden: replace.hidden, disabled: replace.disabled },
+    };
+  });
+  if (process.env.DUMP_STAGE_BUTTONS) stageButtonRecord[name] = actual;
+  else assert.deepEqual(actual, EXPECTED_STAGE_BUTTONS[name], `stage buttons: ${name}`);
+};
+
 // Каждое появившееся сообщение внизу экрана, по порядку и по разу: контейнер
 // переезжает между окном клипа и страницей, и его узлы приходят снова.
 const watchToasts = () => {
@@ -126,16 +145,19 @@ test('clip extension: replace from the window follows the new clip, add reports 
     // Замена из окна: пометка «Заменяю…» и выключенные кнопки — у плитки и в окне.
     await page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]').click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    await checkStageButtons(page, 'idle');
     await page.locator('#clipStageReplace').click();
     await page.waitForFunction(() => document.querySelector('#clipDeck .cliptile--replacing[data-server-key="uid-c2"]')
       && document.querySelector('#clipStageReplace')?.disabled, null, { timeout: 10_000 });
     check('replacing', await view(page));
+    await checkStageButtons(page, 'replacing');
 
     // Замена готова: окно переходит на новый клип, а не закрывается.
     phase = 'replaced';
     await page.waitForFunction(() => document.querySelector('#clipDeck .cliptile[data-server-key="uid-c4"]')
       && document.querySelector('#clipStage .clip:not([hidden])')?.dataset.serverKey === 'uid-c4', null, { timeout: 10_000 });
     check('replaced', await view(page));
+    await checkStageButtons(page, 'replaced');
 
     await page.locator('#clipStageClose').click();
     await page.waitForFunction(() => !document.querySelector('#clipStage')?.open);
@@ -161,6 +183,8 @@ test('clip extension: replace from the window follows the new clip, add reports 
     assert.equal(state.seen.filter(r => r.method === 'POST' && r.path === '/api/jobs/ext-job/clips').length, 1);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
+    if (process.env.DUMP_STAGE_BUTTONS) fs.writeFileSync(process.env.DUMP_STAGE_BUTTONS,
+      JSON.stringify(stageButtonRecord, null, 2) + '\n');
   } finally {
     await closeBrowserSite(browser, site);
   }

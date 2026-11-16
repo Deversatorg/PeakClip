@@ -339,6 +339,8 @@ translations['ru'] = {
   "js_ops_err": "Не получилось — попробуйте ещё раз.",
   "js_ops_err_plan_clips": "По тарифу в прогоне может быть до {n} клипов.",
   "js_ops_err_plan_ops": "По тарифу в прогоне до {n} замен и добавлений — они закончились.",
+  "js_ops_err_plan_clips_any": "По тарифу в этот прогон больше клипов не добавить.",
+  "js_ops_err_plan_ops_any": "Замены и добавления по тарифу в этом прогоне закончились.",
   "js_ops_err_rate": "Слишком часто — попробуйте через несколько минут.",
   "js_ops_err_run_active": "Дождитесь конца нарезки — потом можно дорезать.",
   "js_ops_err_busy": "Сейчас идёт другая нарезка — дорежем, когда она закончится.",
@@ -822,6 +824,8 @@ translations['en'] = {
   "js_ops_err": "That didn't work — please try again.",
   "js_ops_err_plan_clips": "Your plan allows up to {n} clips per run.",
   "js_ops_err_plan_ops": "Your plan allows up to {n} replacements and additions per run — none left.",
+  "js_ops_err_plan_clips_any": "Your plan doesn't allow more clips in this run.",
+  "js_ops_err_plan_ops_any": "Your plan's replacements and additions for this run are used up.",
   "js_ops_err_rate": "Too often — try again in a few minutes.",
   "js_ops_err_run_active": "Wait for the run to finish — then you can add clips.",
   "js_ops_err_busy": "Another run is in progress — try again when it finishes.",
@@ -1184,6 +1188,8 @@ translations['pl'] = {
   "js_ops_err": "Nie udało się — spróbuj ponownie.",
   "js_ops_err_plan_clips": "Twój plan pozwala na maks. {n} klipów w przebiegu.",
   "js_ops_err_plan_ops": "Twój plan pozwala na {n} zamian i dodań w przebiegu — limit wyczerpany.",
+  "js_ops_err_plan_clips_any": "Twój plan nie pozwala dodać więcej klipów w tym przebiegu.",
+  "js_ops_err_plan_ops_any": "Zamiany i dodania z Twojego planu w tym przebiegu się wyczerpały.",
   "js_ops_err_rate": "Zbyt często — spróbuj za kilka minut.",
   "js_ops_err_run_active": "Poczekaj na koniec cięcia — potem możesz dociąć.",
   "js_ops_err_busy": "Trwa inne cięcie — spróbuj, gdy się skończy.",
@@ -1672,6 +1678,8 @@ translations['uk'] = {
   "js_ops_err": "Не вийшло — спробуйте ще раз.",
   "js_ops_err_plan_clips": "За тарифом у прогоні може бути до {n} кліпів.",
   "js_ops_err_plan_ops": "За тарифом у прогоні до {n} замін і додавань — їх вичерпано.",
+  "js_ops_err_plan_clips_any": "За тарифом у цей прогін більше кліпів не додати.",
+  "js_ops_err_plan_ops_any": "Заміни й додавання за тарифом у цьому прогоні вичерпано.",
   "js_ops_err_rate": "Занадто часто — спробуйте за кілька хвилин.",
   "js_ops_err_run_active": "Дочекайтеся кінця нарізки — потім можна додати.",
   "js_ops_err_busy": "Зараз іде інша нарізка — спробуйте, коли вона закінчиться.",
@@ -2061,6 +2069,8 @@ translations['de'] = {
   "js_ops_err": "Hat nicht geklappt — versuche es noch einmal.",
   "js_ops_err_plan_clips": "Dein Tarif erlaubt bis zu {n} Clips pro Lauf.",
   "js_ops_err_plan_ops": "Dein Tarif erlaubt {n} Ersetzungen und Ergänzungen pro Lauf — aufgebraucht.",
+  "js_ops_err_plan_clips_any": "Dein Tarif erlaubt in diesem Lauf keine weiteren Clips.",
+  "js_ops_err_plan_ops_any": "Die Ersetzungen und Ergänzungen deines Tarifs für diesen Lauf sind aufgebraucht.",
   "js_ops_err_rate": "Zu oft — versuche es in ein paar Minuten.",
   "js_ops_err_run_active": "Warte, bis der Lauf fertig ist — dann kannst du ergänzen.",
   "js_ops_err_busy": "Ein anderer Lauf ist aktiv — versuche es danach.",
@@ -2428,6 +2438,8 @@ translations['es'] = {
   "js_ops_err": "No funcionó — inténtalo de nuevo.",
   "js_ops_err_plan_clips": "Tu plan permite hasta {n} clips por ejecución.",
   "js_ops_err_plan_ops": "Tu plan permite {n} reemplazos y adiciones por ejecución — agotados.",
+  "js_ops_err_plan_clips_any": "Tu plan no permite más clips en esta ejecución.",
+  "js_ops_err_plan_ops_any": "Se agotaron los reemplazos y adiciones de tu plan en esta ejecución.",
   "js_ops_err_rate": "Demasiado seguido — inténtalo en unos minutos.",
   "js_ops_err_run_active": "Espera a que termine — luego podrás añadir.",
   "js_ops_err_busy": "Hay otro corte en curso — inténtalo cuando termine.",
@@ -2801,6 +2813,8 @@ translations['fr'] = {
   "js_ops_err": "Échec — réessayez.",
   "js_ops_err_plan_clips": "Votre offre permet jusqu’à {n} clips par passage.",
   "js_ops_err_plan_ops": "Votre offre permet {n} remplacements et ajouts par passage — épuisés.",
+  "js_ops_err_plan_clips_any": "Votre offre ne permet pas plus de clips dans ce passage.",
+  "js_ops_err_plan_ops_any": "Les remplacements et ajouts de votre offre pour ce passage sont épuisés.",
   "js_ops_err_rate": "Trop fréquent — réessayez dans quelques minutes.",
   "js_ops_err_run_active": "Attendez la fin du découpage — ensuite vous pourrez ajouter.",
   "js_ops_err_busy": "Un autre découpage est en cours — réessayez après.",
@@ -3833,8 +3847,7 @@ Object.assign(translations['pl'], {
 
 
 /* Окно клипа: вкладки инспектора, подгруппы ручек, короткие пояснения и
-   режимы кадрирования. Режимов в словаре не было вовсе — на всех языках они
-   показывались по-русски из запасного текста в legacy.js. */
+   режимы кадрирования. Подписи режимов есть в словаре всех семи языков. */
 Object.assign(translations['ru'], {
   "js_title_label": "Название",
   "js_tabs_label": "Настроить клип",
@@ -6196,7 +6209,7 @@ window.setLanguage = setLanguage;
 // файле никогда не было, строка падала с ReferenceError, и всё после неё не
 // выполнялось — в том числе обработчик ниже, который применяет сохранённый
 // язык при загрузке. Словарь и так доступен как window.translations, им
-// пользуются useI18n.js и legacy.js.
+// пользуются useI18n.js и editorPageContext.ts.
 
 /* Готовый Twitch Clip: режим формы «один клип по ссылке на клип». */
 Object.assign(translations['ru'], {

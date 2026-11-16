@@ -4,7 +4,7 @@ import { ConnectedFootageGrid } from './ConnectedFootageSelection'
 import FootageUpload from './FootageUpload'
 
 export default function ConnectedFootageCatalog({ controller, selectionStore, domKey,
-  onPick, onDelete, onAdded }) {
+  onPick, onDelete, onAdded, pageSignal = null }) {
   const subscribe = useCallback(listener => controller.subscribe(domKey, listener), [controller, domKey])
   const getSnapshot = useCallback(() => controller.getSnapshot(domKey), [controller, domKey])
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
@@ -16,7 +16,7 @@ export default function ConnectedFootageCatalog({ controller, selectionStore, do
         controller.setCategory(domKey, category)
         if (state.error) controller.load(domKey)
       }} />
-    <FootageUpload domKey={domKey} visible={state.category === 'own' && !!state.data}
+    <FootageUpload domKey={domKey} pageSignal={pageSignal} visible={state.category === 'own' && !!state.data}
       linksAllowed={!!state.data?.links} uploadMb={Number(state.data?.upload_mb) || 500}
       ownLimit={Number(state.data?.own_limit) || 30} ownRetentionDays={Number(state.data?.own_retention_days) || 10}
       expanded={state.uploadOpen} status={state.uploadStatus}

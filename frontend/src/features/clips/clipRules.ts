@@ -2,7 +2,7 @@
    дорезки.
 
    Только чистые функции — без DOM и глобалов. Состояние страницы (прогон,
-   списки удаляемых клипов, дорезка) читает legacy.js: clipHidden, manageAllowed,
+   списки удаляемых клипов, дорезка) читает editorPageManage: clipHidden, manageAllowed,
    extendAllowed, replaceAllowed, extensionBusy и pendingTiles там — тонкие
    обёртки с прежними именами. Что читается лишь по ходу дела, сюда приходит
    функцией: колода на странице, список незаконченных операций, перевод,
@@ -73,9 +73,9 @@ export interface PendingTile {
 
 /** Что нужно заготовкам от страницы. */
 export interface PendingTileReaders {
-  /** Незаконченные операции дорезки (openOps в legacy.js). */
+  /** Незаконченные операции дорезки (openOps в editorPageManage). */
   openOps(): readonly ExtensionOp[]
-  /** Клип снят вертикально (isNativeVertical в legacy.js). */
+  /** Клип снят вертикально (isNativeVertical в clipCardModel). */
   isNativeVertical(clip: ClipKeys): boolean
   /** Подпись заготовки: режется сейчас или ждёт очереди. */
   label(working: boolean): string

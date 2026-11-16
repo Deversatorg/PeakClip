@@ -1,5 +1,5 @@
 /** Title text of each clip card, the one that goes into the file. The title
- * input renders it; legacy.js reads and writes it here instead of input.value. */
+ * input renders it; editorPageCards reads and writes it here instead of input.value. */
 export class ClipTitleStore {
   private readonly titles = new Map<string, string>()
   private readonly listeners = new Map<string, Set<() => void>>()

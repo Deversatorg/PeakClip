@@ -38,6 +38,7 @@ export function createBatchBurnStore(timers: BatchBurnTimers = realTimers) {
   let state = IDLE
   let port: BatchBurnPort | null = null
   let flash: unknown = null
+  let stateOwner: object | null = null
   const listeners = new Set<() => void>()
   const put = (next: Partial<BatchBurnSnapshot>) => {
     state = Object.freeze({ ...state, ...next })
@@ -59,6 +60,8 @@ export function createBatchBurnStore(timers: BatchBurnTimers = realTimers) {
       return () => { listeners.delete(listener) }
     },
     setPort(next: BatchBurnPort | null) { port = next },
+    /** Снятая страница отпускает свой порт. Порт следующей страницы остаётся. */
+    releasePort(owner: BatchBurnPort) { if (port === owner) port = null },
     /** Первый щелчок: спросить «точно?». Висящий итог уступает вопросу. */
     arm() {
       if (state.running || state.armed) return
@@ -74,17 +77,27 @@ export function createBatchBurnStore(timers: BatchBurnTimers = realTimers) {
       put({ armed: false })
       port?.burnAll()
     },
-    start(text: string) {
+    start(text: string, owner?: object) {
+      stateOwner = owner ?? null
       unflash()
       put({ armed: false, running: true, text, success: false })
     },
-    progress(text: string) {
+    progress(text: string, owner?: object) {
+      if (owner && stateOwner !== owner) return
       if (state.running) put({ text })
     },
-    finish(text: string, success: boolean) { show(text, success, RESULT_MS) },
-    nothing(text: string) { show(text, false, NOTHING_MS) },
+    finish(text: string, success: boolean, owner?: object) {
+      if (owner && stateOwner !== owner) return
+      show(text, success, RESULT_MS)
+    },
+    nothing(text: string, owner?: object) {
+      stateOwner = owner ?? null
+      show(text, false, NOTHING_MS)
+    },
     /** Новый прогон: пакет прошлого прогона больше ничего не держит. */
-    reset() {
+    reset(owner?: object) {
+      if (owner && stateOwner !== owner) return
+      stateOwner = null
       unflash()
       if (state !== IDLE) { state = IDLE; listeners.forEach(listener => listener()) }
     },

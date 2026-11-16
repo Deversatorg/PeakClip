@@ -178,7 +178,7 @@ export function PeaksIsland({ store = peakChartStore }: { store?: PeakChartStore
   const showPin = (i: number) => { hideCursor(); setHover(i) }
 
   return <div className="reveal" id="statusReveal">
-    {/* Своя вкладка: делегированный обработчик legacy.js её не трогает. */}
+    {/* Своя вкладка: клик и состояние раскрытия принадлежат PeaksIsland. */}
     <button type="button" className="reveal__tab" id="tabPeaks" aria-expanded={open} aria-controls="panePeaks"
       onClick={event => { event.stopPropagation(); setOpen(value => !value); setHover(null) }}>
       <span className="reveal__tab-name">{t('summary_peaks', 'График вовлечённости')}</span>

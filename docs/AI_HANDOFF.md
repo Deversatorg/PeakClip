@@ -1,7 +1,7 @@
 # Передача контекста AI-агенту: с чего начать
 
-Читайте этот файл первым. Он короткий и ведёт в остальные документы. Снимок:
-**2026-10-25**, `main` = `958679f`. Состояние веток быстро устаревает —
+Читайте этот файл первым. Он короткий и ведёт в остальные документы. Устройство
+редактора сверено на `bf0e556` (2026-11-13). Состояние веток быстро устаревает —
 перепроверяйте командами из [BRANCHES.md](BRANCHES.md).
 
 ## Что это за проект
@@ -28,7 +28,7 @@ S3-хранилище). Подробнее — [architecture/backend-service.md]
 | Какие ветки живы, что в какой, где что не трогать | [BRANCHES.md](BRANCHES.md) |
 | Серверная часть: API, очередь, аккаунты, версии клипов | [architecture/backend-service.md](architecture/backend-service.md) |
 | Медиа-пайплайн: источники, нарезка, субтитры, вертикаль | [architecture/pipeline.md](architecture/pipeline.md) |
-| Интерфейс и миграция `legacy.js` на React | [architecture/frontend.md](architecture/frontend.md) |
+| Интерфейс, редактор и владение состоянием | [architecture/frontend.md](architecture/frontend.md) |
 | ML, разметка, обучение | [architecture/ml.md](architecture/ml.md) |
 | Выкат и что отложено | [DEPLOY.md](DEPLOY.md), [PRE_DEPLOY_CHECKLIST.md](PRE_DEPLOY_CHECKLIST.md) |
 | Аудиты и ревью (пока не закоммичены) | `docs/audits/` |
@@ -39,8 +39,10 @@ S3-хранилище). Подробнее — [architecture/backend-service.md]
 
 - `app/` — бэкенд: `app.py` (FastAPI), `api/`, `jobs/`, `auth/`, `models/`,
   `migrations/`, `src/` (ядро пайплайна и ML), `tests/`, `docs/`.
-- `frontend/` — React 19 + Vite; `src/legacy.js` (~10,7 тыс. строк) — императивный
-  редактор клипов, который постепенно переносят в React.
+- `frontend/` — React 19 + Vite; `features/run/` владеет формой и опросом,
+  `features/clips/` — колодой, `features/clip-editor/` — страницей редактора.
+  `startEditorPage` собирает контекст, проводку и эффекты; `dispose` освобождает
+  ресурсы своей страницы. Подробности — [architecture/frontend.md](architecture/frontend.md).
 - `docs/` — документация верхнего уровня; `.agents/` — правила и навыки для
   AI-инструментов; `.worktrees/` и `.claude/worktrees/` — рабочие деревья веток
   (в Git не входят).
@@ -61,11 +63,11 @@ S3-хранилище). Подробнее — [architecture/backend-service.md]
    [DEVELOPMENT.md](DEVELOPMENT.md).
 5. **Dev-стек монтирует основной checkout** (`C:\projects\PeakClip\app`), поэтому
    правки там меняют работающий стек. Новые alembic-ревизии требуют сервиса `migrate`.
-6. **Миграция `legacy.js`:** эквивалентность проверяется воспроизводимой командой
-   (старый `legacy.js` берётся из git по коммиту); `legacySlice` — временный мост, не
-   расширять; модули возвращают данные, не HTML; HTTP-модули переносят после
-   фикстур API; перед релизом — браузерный сценарий «удаление → отмена»,
-   «удлинить/заменить», «reframe → заголовок → скачать». Подробности —
+6. **Редактор клипов:** `legacy.js` и переходный стенд удалены. Поведение
+   проверяют Vitest и браузерные сценарии: «удаление → отмена»,
+   «удлинить/заменить», «кадр → заголовок → скачать», а также уход со страницы
+   при долгой операции. API-ответы сверяют с эталонами; ручная приёмка с
+   настоящим MP4 остаётся отдельной. Подробности —
    [architecture/frontend.md](architecture/frontend.md).
 7. **ML:** активная модель — `early` (media), на главной используется baseline;
    graded v3 не прошла числовой gate. `app/docs/PROJECT_STATUS.md` — снимок от

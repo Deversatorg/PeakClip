@@ -103,6 +103,24 @@ it('while it burns: the clock, a locked field, one request per clip; then the ou
   }
 })
 
+it('leaving the page stops its burn clock while the accepted server work finishes', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+  try {
+    const card = cards.get('k1')!
+    const done = burn.burn(card, {})
+    await until()
+    expect(status(card).textContent).toBe('Вшиваю… 0:00')
+    burn.dispose()
+    vi.advanceTimersByTime(4000)
+    expect(status(card).textContent).toBe('Вшиваю… 0:00')
+    reply.resolve({})
+    expect(await done).toMatchObject({ ok: false })
+    expect(calls.some(call => call.startsWith('apply'))).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it.each([
   [{ music: 1, footage: 1 }, '✓ Вшито в видео с треком и вставкой'],
   [{ footage: 1 }, '✓ Вшито в видео вместе со вставкой'],

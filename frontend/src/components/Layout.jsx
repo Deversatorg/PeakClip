@@ -36,8 +36,7 @@ export default function Layout() {
   // нет: по адресу /login оно открывалось и упиралось в «сервер не ответил»
   // — база не настроена, входить некуда. /login и /signup там — просто главная.
   const authMode = authEnabled === false ? null : (openedMode || routeMode);
-  // «Чтобы нарезать, войдите»: его зовёт форма запуска (legacy.js) событием,
-  // потому что сама она живёт вне React.
+  // «Чтобы нарезать, войдите»: форму входа вызывает React-форма запуска.
   const [gateReason, setGateReason] = useState(null);
   useEffect(() => {
     const open = (event) => setGateReason(event?.detail?.reason === 'download' ? 'download' : 'launch');
@@ -88,10 +87,8 @@ export default function Layout() {
   }, []);
 
   useEffect(() => {
-    // Перевод разметки после перехода. Обёрнуто в try: setLanguage уходит в
-    // legacy.js, а тот большой и ходит по DOM формы запуска. Ошибка внутри
-    // прилетала бы сюда, в эффект React, и роняла всё приложение — вместо
-    // непереведённой надписи человек получал чёрный экран.
+    // Перевод разметки после перехода. Ошибка глобального setLanguage
+    // не должна ронять эффект React и всё приложение.
     if (typeof window !== 'undefined' && window.setLanguage) {
       const savedLang = localStorage.getItem('ui_lang') || 'ru';
       try {

@@ -21,6 +21,7 @@ export class ExportUiStore {
   private readonly listeners = new Map<string, Set<Listener>>()
   private readonly details = new Map<string, ExportDetails>()
   private batchBusyValue = false
+  private batchOwner: object | null = null
 
   get batchBusy(): boolean {
     return this.batchBusyValue
@@ -89,7 +90,10 @@ export class ExportUiStore {
     this.replace(key, snapshot(current.href, current.fmt, busy ? false : current.open, busy, this.batchBusyValue))
   }
 
-  setBatchBusy(busy: boolean): void {
+  setBatchBusy(busy: boolean, owner?: object): void {
+    if (!busy && owner && this.batchOwner !== owner) return
+    if (busy && owner) this.batchOwner = owner
+    if (!busy) this.batchOwner = null
     if (this.batchBusyValue === busy) return
     this.batchBusyValue = busy
     for (const [key, current] of this.values) {
@@ -105,10 +109,12 @@ export class ExportUiStore {
   }
 
   clearAll(): void {
+    const wasBatchBusy = this.batchBusyValue
     const keys = [...this.values.keys()]
     this.values.clear()
     this.details.clear()
     this.batchBusyValue = false
+    if (!wasBatchBusy) this.batchOwner = null
     for (const key of keys) this.notify(key)
   }
 

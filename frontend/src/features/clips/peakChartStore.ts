@@ -1,13 +1,13 @@
 import type { Moment } from './peakChart'
 
 /* Данные графика пиков (этап 5, порция 5.4б). Снимок задания приносит
-   моменты, кривую и длину записи; legacy.js кладёт их сюда (пока результаты
-   идут через него), а рисует PeaksIsland. Выбранный момент живёт здесь же:
+   моменты, кривую и длину записи; renderResults кладёт их сюда,
+   а рисует PeaksIsland. Выбранный момент живёт здесь же:
    его переживает перерисовка, а новый прогон сбрасывает. */
 
 export interface PeakSignal { duration: number; values: number[] }
 
-/** Карточки клипов пока у legacy.js: есть ли клип момента и как его открыть. */
+/** Порт editorPageWiring: есть ли клип момента и как его открыть. */
 export interface PeakClipPort {
   hasClip(moment: Moment): boolean
   openClip(moment: Moment): void
@@ -79,6 +79,12 @@ export function createPeakChartStore() {
     clipsChanged() { set({ clips: state.clips + 1 }) },
     setPort(next: PeakClipPort | null) {
       port = next
+      set({ clips: state.clips + 1 })
+    },
+    /** Снятая страница отпускает свой порт. Порт следующей страницы остаётся. */
+    releasePort(owner: PeakClipPort) {
+      if (port !== owner) return
+      port = null
       set({ clips: state.clips + 1 })
     },
     hasClip(index: number) {

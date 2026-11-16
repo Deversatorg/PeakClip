@@ -124,18 +124,54 @@ browserTest('M03: leaving history while «burn and download» opens a clip sends
 browserTest('the same clip opens from history with its server file after leaving the main page', async (page, base) => {
   const runId = 'hist-same-clip';
   const reply = jobReply(runId, 'Fresh history clip');
+  const running = structuredClone(reply);
+  running.status = 'running';
+  running.progress.percent = 72;
+  let currentReply = running;
+  let resumeOnHome = false;
+  const activeJob = JSON.parse(JSON.stringify(fixture('GET /api/jobs/active', 'running').response.body)
+    .replaceAll('<uuid:1>', runId).replaceAll('<ts>', '2026-10-21T19:00:00Z'));
   const state = await mockHome(page, base, {
     'POST /api/jobs': { status: 202, body: { job_id: runId } },
-    [`GET /api/jobs/${runId}`]: { status: 200, body: reply },
+    [`GET /api/jobs/${runId}`]: () => ({ status: 200, body: currentReply }),
+    'GET /api/jobs/active': () => ({ status: 200,
+      body: resumeOnHome ? activeJob : fixture('GET /api/jobs/active', 'none').response.body }),
     'GET /api/runs': { status: 200, body: { runs: [historyRun(runId, 'History clip')], total: 1, active: null } },
     'GET /api/account/storage': { status: 200, body: { outputBytes: 0, cacheBytes: 0, freeBytes: 0 } },
     'GET /api/auth/legal': { status: 200, body: { published: false } },
   });
   await page.route('**/old-live.mp4', route => route.fulfill({ status: 200,
     contentType: 'video/mp4', body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+  await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+    body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
   await startRun(page, base, state, { url: 'https://www.twitch.tv/example/clip/TestClip',
     looks: [['resolution', '720p'], ['vertical', 'off']] });
   await page.locator('#clipsList .clip[data-server-key="uid-c1"]').waitFor({ state: 'attached' });
+  await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
+  const homeCard = page.locator('#clipStage .clip:not([hidden])');
+  await homeCard.locator('.clip__title-input').fill('Local snapshot title');
+  await homeCard.locator('.clip__player').evaluate(video => {
+    // Synthetic position: the fixture response does not support byte-range seeking.
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 3 });
+    video.dataset.snapshotVideo = 'same';
+  });
+  currentReply = structuredClone(reply);
+  currentReply.clips[0].duration_s = 21;
+  await page.evaluate(async () => {
+    const { runStore } = await import('/src/features/run/runStore.ts');
+    await runStore.tick();
+  });
+  const afterSnapshot = await homeCard.evaluate(card => ({
+    title: card.querySelector('.clip__title-input').value,
+    duration: card.querySelector('.clip__music')?.dataset.duration,
+    time: Math.round(card.querySelector('.clip__player').currentTime),
+    videoKept: card.querySelector('.clip__player').dataset.snapshotVideo === 'same',
+  }));
+  assert.equal(afterSnapshot.title, 'Local snapshot title');
+  assert.equal(afterSnapshot.duration, '21');
+  assert.equal(afterSnapshot.time, 3);
+  assert.equal(afterSnapshot.videoKept, true);
+  await page.locator('#clipStageClose').click();
   await page.evaluate(async () => {
     const key = document.querySelector('#clipsList .clip[data-server-key="uid-c1"]').dataset.clipKey;
     const { clipMediaStore } = await import('/src/features/clip-editor/clipMediaStore.ts');
@@ -162,6 +198,41 @@ browserTest('the same clip opens from history with its server file after leaving
   assert.equal(new URL(await card.locator('.clip__player').getAttribute('src'), base).pathname,
     new URL(reply.clips[0].url, base).pathname);
   assert.equal(await card.locator('.clip__preview-box').evaluate(box => box.classList.contains('has-footage')), false);
+  const recorded = { afterSnapshot, historyTitle: await card.locator('.clip__title-input').inputValue(),
+    historyFile: new URL(await card.locator('.clip__player').getAttribute('src'), base).pathname };
+  assert.equal(recorded.historyTitle, 'Fresh history clip');
+  assert.equal(recorded.historyFile, new URL(reply.clips[0].url, base).pathname);
+  await page.locator('#clipStageClose').click();
+  currentReply = running;
+  resumeOnHome = true;
+  // Duplicate polling is an extra timer, so the timers of the resumed run must
+  // be created under the test clock: install it before the run is resumed.
+  await page.clock.install();
+  await page.evaluate(async () => {
+    const { runStore } = await import('/src/features/run/runStore.ts');
+    await runStore.discover();
+  });
+  await page.locator('a[href="/"]').first().click();
+  await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
+  await page.clock.pauseAt(Date.now() + 60_000);
+  if (process.env.SNAPSHOT_EXTRA_POLLER) await page.evaluate(id => {
+    // Control: a second poller must turn this scenario red.
+    setInterval(() => { void fetch(`/api/jobs/${id}`) }, 1200);
+  }, runId);
+  const jobGets = () => state.seen.filter(request => request.path === `/api/jobs/${runId}`).length;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 400));
+  await settle();
+  const polls = [];
+  for (let i = 0; i < 3; i++) {
+    const before = jobGets();
+    await page.clock.runFor(1200);
+    await settle();
+    polls.push(jobGets() - before);
+  }
+  assert.deepEqual(polls, [1, 1, 1], 'one poll interval after history must issue exactly one job GET');
+  recorded.pollsAfterReturn = polls;
+  if (process.env.DUMP_RUN_SNAPSHOT) fs.writeFileSync(process.env.DUMP_RUN_SNAPSHOT,
+    JSON.stringify(recorded, null, 2) + '\n');
   assert.deepEqual(state.errors, []);
   assert.deepEqual(state.unexpected, []);
 });

@@ -5,7 +5,7 @@
    перезагрузки предпросмотр лёг бы поверх готового сплита.
 
    Здесь — ключ записи и её чтение из памяти браузера. Запись в память
-   (storeFootage) пока остаётся в legacy.js; состояние страницы хранит
+   делает storeFootage в editorPageCards. Состояние страницы хранит
    FootageSelectionStore. Память сюда передаётся аргументом, глобалов тут нет. */
 
 import { FOOTAGE_DEFAULTS, type FootagePick } from '../media/footage'

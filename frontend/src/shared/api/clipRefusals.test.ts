@@ -50,3 +50,18 @@ it('строка-код: текст формы входа, а если форм�
   )
   expect(clipOpsRefusal(409, { code: 'busy' }, known)).toMatch(/другая нарезка/)
 })
+
+it('отказ по тарифу без числа — тот же смысл без числа, а не «до undefined клипов»', () => {
+  for (const allowed of [undefined, null, '', 'много', Number.NaN]) {
+    const clips = clipOpsRefusal(402, { code: 'plan_clips', allowed: allowed as number }, texts())
+    const ops = clipOpsRefusal(402, { code: 'plan_clip_ops', allowed: allowed as number }, texts())
+    expect(clips, String(allowed)).toBe('По тарифу в этот прогон больше клипов не добавить.')
+    expect(ops, String(allowed)).toBe('Замены и добавления по тарифу в этом прогоне закончились.')
+  }
+  // Число строкой и ноль — это число.
+  expect(clipOpsRefusal(402, { code: 'plan_clips', allowed: '4' as unknown as number }, texts())).toMatch(/до 4 клипов/)
+  expect(clipOpsRefusal(402, { code: 'plan_clip_ops', allowed: 0 }, texts())).toMatch(/до 0 замен/)
+  const dictionary: Record<string, string> = { js_ops_err_plan_ops_any: 'Перевод' }
+  const translated: Say = (key, fallback) => dictionary[key] ?? fallback
+  expect(clipOpsRefusal(402, { code: 'plan_clip_ops' }, texts({ say: translated }))).toBe('Перевод')
+})

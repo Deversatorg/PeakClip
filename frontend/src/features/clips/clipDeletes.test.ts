@@ -4,7 +4,7 @@ import type { ClipDeleteReply } from '../../shared/api/clipOps'
 import { createClipDeletes, type ClipDeletes } from './clipDeletes'
 
 // Ожидание, запрос и ответ удаления. Проводка к странице и сценарии с колодой —
-// legacy.clips.test.ts (вырезка legacy.js) и браузерные сценарии; здесь то,
+// editorPageManage.scenarios.test.ts и браузерные сценарии; здесь то,
 // что про человека и прогон: кто нажал, где нажали, что видно после.
 
 interface Timer { fn: () => unknown; ms: number; cleared: boolean }
@@ -124,6 +124,37 @@ it('the owner is unknown until the account loads: the first one is not a change'
   deletes.start('u1')
   expect(deletes.setOwner('anna')).toBe(false)
   expect(deletes.pending.size).toBe(1)
+})
+
+it('leaving the page sends unsent deletion once and keeps the reply silent', async () => {
+  deletes.start('waiting')
+  deletes.dispose()
+  expect(timers[0]!.cleared).toBe(true)
+  expect(toasts[0]!.removed).toBe(true)
+  expect(calls).toEqual(['rerender', 'delete job-1 waiting'])
+  await fire()
+  expect(calls).toEqual(['rerender', 'delete job-1 waiting'])
+
+  let answer!: (value: ClipDeleteReply) => void
+  reply = () => new Promise(resolve => { answer = resolve })
+  // A separate page already sent its request before it was released.
+  const next = createClipDeletes({
+    job: () => job, delay: 0,
+    setTimer: (fn, ms) => timers.push({ fn, ms, cleared: false }) - 1,
+    clearTimer: id => { timers[id as number]!.cleared = true },
+    deleteClip: async () => reply(),
+    toast: () => ({ remove() {} }), text: (_key, fallback) => fallback,
+    refusal: () => 'refused', rerender: () => calls.push('late rerender'),
+    drop: () => calls.push('late drop'), signIn: () => calls.push('late signin'),
+  })
+  next.start('sent')
+  const beforeReply = calls.length
+  const sent = timers.at(-1)!.fn() as Promise<void>
+  next.dispose()
+  answer({ kind: 'signin' })
+  await sent
+  expect(calls).not.toContain('late signin')
+  expect(calls).toHaveLength(beforeReply)
 })
 
 it('a reply that lands after another person signed in stays silent', async () => {

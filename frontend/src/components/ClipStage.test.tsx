@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { EditorSession } from '../features/clip-editor/editorSession'
+import { createStageManageStore } from '../features/clip-editor/stageManageStore'
 import ClipStage from './ClipStage'
 
 it('renders the selected position and navigation from the editor session', () => {
@@ -31,6 +32,7 @@ function setupCommands() {
   const session = new EditorSession(['first', 'second'])
   session.open('first')
   const commands = {
+    open: vi.fn(),
     close: vi.fn(),
     step: vi.fn(),
     release: vi.fn(),
@@ -115,4 +117,32 @@ it('releases after close was requested even if the route unmounts before the clo
   dialog.removeAttribute('open')
   view.unmount()
   expect(commands.release).toHaveBeenCalledOnce()
+})
+
+it('the window delete and replace buttons act on the open clip through the page', () => {
+  const session = new EditorSession(['first'])
+  session.open('first')
+  const manage = { removeOpen: vi.fn(), replaceOpen: vi.fn() }
+  const controls = createStageManageStore()
+  render(<ClipStage session={session} manage={manage} controls={controls} />)
+  const remove = document.querySelector<HTMLButtonElement>('#clipStageDelete')!
+  const replace = document.querySelector<HTMLButtonElement>('#clipStageReplace')!
+  expect(remove.hidden).toBe(true)
+  expect(replace.hidden).toBe(true)
+  act(() => controls.setVisibility(true, true))
+  expect(remove.hidden).toBe(false)
+  expect(replace.hidden).toBe(false)
+  remove.click()
+  replace.click()
+  expect(manage.removeOpen).toHaveBeenCalledOnce()
+  expect(manage.replaceOpen).toHaveBeenCalledOnce()
+  act(() => controls.setBusy(true))
+  expect(remove).toBeDisabled()
+  expect(replace).toBeDisabled()
+  act(() => controls.setBusy(false))
+  expect(remove).toBeEnabled()
+  expect(replace).toBeEnabled()
+  act(() => controls.setVisibility(false, false))
+  expect(remove.hidden).toBe(true)
+  expect(replace.hidden).toBe(true)
 })

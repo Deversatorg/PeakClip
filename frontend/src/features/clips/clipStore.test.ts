@@ -13,7 +13,7 @@ import {
 import { clipDomKey } from './clipRules'
 
 // Хранилище клипов страницы. Ход через карточку (recoverClipUrl и storeClipData
-// в legacy.js) проверен в legacy.framing.test.ts, здесь — сами функции модуля.
+// в editorPageCardResults) проверен в editorPageCardResults.test.ts; здесь — функции модуля.
 // Изоляцию по прогону раньше проверял app/tests/test_framing_burn_regression.cjs.
 
 const plain = (url: string): string => url

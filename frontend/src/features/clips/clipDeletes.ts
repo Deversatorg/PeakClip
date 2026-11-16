@@ -4,8 +4,8 @@
    Сервер удаляет навсегда (DELETE /api/jobs/{id}/clips/{ключ}); «передумать»
    живёт здесь: клип исчезает из колоды сразу, а запрос уходит через delay
    после нажатия. «Отменить» в эти секунды не шлёт его вовсе — поэтому и
-   закрытая до срока вкладка ничего не удаляет. Удаление принадлежит тому, кто
-   нажал: сменился человек — запрос не уходит, а ответ на ушедший молчит.
+   уход со страницы до срока досылает удаление сразу. Удаление принадлежит тому,
+   кто нажал: сменился человек — запрос не уходит, а ответ на ушедший молчит.
 
    Ключ клипа — серверный (uid, у старых прогонов — имя файла), а здесь перед
    ним стоит прогон: имя файла у двух прогонов одной записи совпадает.
@@ -33,20 +33,32 @@ export interface ClipDeleteDeps {
   signIn(): void
 }
 
-interface PendingDelete { timer: unknown; toast: ClipToastHandle }
+interface PendingDelete {
+  timer: unknown
+  toast: ClipToastHandle
+  jobId: string
+  serverKey: string
+  sent: boolean
+}
 
 export function createClipDeletes(deps: ClipDeleteDeps) {
   const pending = new Map<string, PendingDelete>()  // «прогон:ключ» → таймер и «Отменить»
   const gone = new Set<string>()                     // «прогон:ключ» удалённых на сервере
   let owner: string | undefined                      // отпечаток вошедшего (ownerTag); undefined — ещё не известен
+  let disposed = false
 
   async function commit(pkey: string, jobId: string, serverKey: string) {
     const waiting = pending.get(pkey)
-    if (!waiting) return   // успели отменить
+    if (!waiting || waiting.sent) return   // успели отменить или запрос уже ушёл
+    waiting.sent = true
     const by = owner
     const reply = await deps.deleteClip(jobId, serverKey)
     pending.delete(pkey)
     waiting.toast.remove()
+    if (disposed) {
+      if (reply.kind === 'gone') gone.add(pkey)
+      return
+    }
     // Пока шёл запрос, вошёл другой человек: отказ про чужой клип и окно входа
     // ему ни к чему.
     if (by !== owner) {
@@ -69,7 +81,8 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
     // Не удалён — клип возвращается на место, а причина — в сообщении.
     if (here) deps.rerender()
     if (reply.kind === 'signin') { deps.signIn(); return }
-    deps.toast(deps.refusal(await reply.readCode()), { error: true })
+    const code = await reply.readCode()
+    if (!disposed) deps.toast(deps.refusal(code), { error: true })
   }
 
   return {
@@ -84,11 +97,12 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
     },
     /** Клип скрыт сразу, «Отменить» на delay, затем запрос. */
     start(serverKey: string) {
+      if (disposed) return
       const jobId = deps.job()
       const pkey = jobId + ':' + serverKey
       const toast = deps.toast(deps.text('js_clip_deleted', 'Клип удалён'), { undoKey: pkey })
       const timer = deps.setTimer(() => commit(pkey, jobId as string, serverKey), deps.delay)
-      pending.set(pkey, { timer, toast })
+      pending.set(pkey, { timer, toast, jobId: jobId as string, serverKey, sent: false })
       deps.rerender()
     },
     /** «Отменить»: клип возвращается. Ответ — ключ клипа, если он в этом прогоне; иначе ''. */
@@ -120,6 +134,17 @@ export function createClipDeletes(deps: ClipDeleteDeps) {
       }
       pending.clear()
       return true
+    },
+    /** Leaving the page ends the undo window and sends unsent deletes once. */
+    dispose(): void {
+      if (disposed) return
+      disposed = true
+      for (const waiting of pending.values()) {
+        deps.clearTimer(waiting.timer)
+        waiting.toast.remove()
+        if (!waiting.sent) void commit(`${waiting.jobId}:${waiting.serverKey}`, waiting.jobId, waiting.serverKey)
+      }
+      pending.clear()
     },
   }
 }

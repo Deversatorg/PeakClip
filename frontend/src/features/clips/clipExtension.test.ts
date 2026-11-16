@@ -6,7 +6,7 @@ import { createClipExtension, openOpsOf, type ClipExtension, type ExtensionOp } 
 
 // Дорезка, какой её видит страница: операции, удержание принятых, что
 // закончилось, опрос и замены в пути. Проводка к странице и сценарии с колодой
-// — legacy.clips.test.ts, срез 15 стенда и test_clip_extension_browser.cjs.
+// — editorPageManage.scenarios.test.ts и test_clip_extension_browser.cjs.
 
 const op = (id: string, kind: string, state: string, extra: Partial<ExtensionOp> = {}): ExtensionOp =>
   ({ id, op: kind, state, target: null, ...extra })
@@ -178,4 +178,31 @@ it('a poll answer that arrives after the run changed is not applied', async () =
   answer({ kind: 'snapshot', data: { clips: [] } as never })
   await poll
   expect(calls.filter(c => c.startsWith('apply'))).toEqual([])
+})
+
+it('a released page ignores late send and poll replies', async () => {
+  posts.push({ kind: 'signin' })
+  const send = ext.send('/clips', { count: 1 })
+  ext.dispose()
+  expect(await send).toBeNull()
+  expect(calls).toEqual(['send job-1 /clips'])
+
+  let answer!: (reply: StateReply) => void
+  gets.push(new Promise(resolve => { answer = resolve }))
+  const other = createClipExtension({
+    job: () => job, now: () => clock, holdMs: 15000, pollMs: 2000,
+    setInterval: fn => intervals.push({ fn, cleared: false }),
+    clearInterval: id => { intervals[(id as number) - 1]!.cleared = true },
+    send: async () => accepted(),
+    fetch: async () => { calls.push('fetch'); return gets.shift()! },
+    apply: () => calls.push('apply'), rerender: () => calls.push('rerender'),
+    signIn: () => calls.push('signin'), refused: () => calls.push('refused'),
+  })
+  other.watch()
+  const poll = other.poll('job-1')
+  other.dispose()
+  answer({ kind: 'signin' })
+  await poll
+  expect(calls).toEqual(['send job-1 /clips', 'fetch'])
+  expect(intervals.at(-1)!.cleared).toBe(true)
 })

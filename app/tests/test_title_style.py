@@ -120,7 +120,7 @@ for case in cases:
 # пишет свой toUpperCase.
 main_ui = ui_sources.page_source("main")
 check("formatTitleForOverlay" in main_ui,
-      "legacy.js: превью заголовка не использует общую раскладку formatTitleForOverlay")
+      "редактор: превью заголовка не использует общую раскладку formatTitleForOverlay")
 
 # --- 4. сетка холста читается из файла ----------------------------------------
 sys.path.insert(0, APP)

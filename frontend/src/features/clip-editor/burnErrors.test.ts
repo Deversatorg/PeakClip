@@ -20,6 +20,8 @@ it.each([
   [503, '', 'disk_space_low', 'js_disk_space_low'],
   [401, '', 'x', 'auth_err_session_expired'],
   [404, '', 'x', 'js_burn_err_gone'],
+  // 404 без «busy» — файла нет, а не потерянный результат очереди (до 6.6г-г2 — только срез 16).
+  [404, 'render-failed', 'x', 'js_burn_err_gone'],
   [500, '', 'x', 'js_burn_err_encode'],
   [0, '', 'x', 'js_burn_err_net'],
 ] as const)('burn error %i/%s/%s uses %s', (status, errorType, message, expected) => {

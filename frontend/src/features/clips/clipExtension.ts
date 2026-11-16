@@ -7,7 +7,7 @@
    прогон, пока у его дорезки есть несделанные операции. Здесь — дорезка, какой
    её видит страница, последние виденные состояния операций (о том, что
    закончилось, говорится сообщением), опрос и замены, ответа на которые ещё
-   нет. Что рисовать и что сказать человеку — на странице (legacy.js). */
+   нет. Что рисовать и что сказать человеку — в editorPageManage. */
 
 import type { ClipOpsAccepted, ClipOpsDetail, ClipOpsReply } from '../../shared/api/clipOps'
 import type { StateReply } from '../../shared/api/jobs'
@@ -65,6 +65,7 @@ export function createClipExtension(deps: ClipExtensionDeps) {
   let seen = ''                             // подпись последнего применённого ответа опроса
   let poller: unknown = null
   let polling = false
+  let disposed = false
   // Замены, ответа на которые ещё нет: о них узнаёт только ответ, и второй
   // быстрый клик ушёл бы вторым запросом (сервер ответил бы 409 «уже заменяется»).
   const sending = new Set<string>()
@@ -119,8 +120,10 @@ export function createClipExtension(deps: ClipExtensionDeps) {
 
     /* Отправить операцию. Возвращает ответ 202 или null — отказ уже объяснён. */
     async send(path: string, body: unknown): Promise<ClipOpsAccepted | null> {
+      if (disposed) return null
       const jobId = deps.job()
       const reply = await deps.send(jobId, path, body)
+      if (disposed) return null
       if (reply.kind === 'signin') { deps.signIn(); return null }
       if (reply.kind === 'refused') {
         deps.refused(reply.status, reply.detail)
@@ -159,6 +162,7 @@ export function createClipExtension(deps: ClipExtensionDeps) {
     },
 
     watch() {
+      if (disposed) return
       const jobId = deps.job()
       if (poller || !jobId) return
       poller = deps.setInterval(() => api.poll(jobId), deps.pollMs)
@@ -169,7 +173,13 @@ export function createClipExtension(deps: ClipExtensionDeps) {
       poller = null
     },
 
+    dispose() {
+      disposed = true
+      api.stop()
+    },
+
     async poll(jobId: string) {
+      if (disposed) return
       if (jobId !== deps.job()) { api.stop(); return }
       // Медленный ответ не обгоняется следующим: старый набор поверх нового
       // вернул бы заменённый клип на секунду.
@@ -177,6 +187,7 @@ export function createClipExtension(deps: ClipExtensionDeps) {
       polling = true
       try {
         const reply = await deps.fetch(jobId)
+        if (disposed) return
         if (reply.kind === 'signin') { api.stop(); deps.signIn(); return }
         if (reply.kind === 'gone') { api.stop(); return }
         if (reply.kind === 'failed') return   // одиночный сбой — следующий опрос

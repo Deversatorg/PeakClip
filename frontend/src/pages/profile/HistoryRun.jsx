@@ -280,7 +280,7 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
   /* Ссылка из списка подписана при его загрузке и живёт 15 минут, а историю
      держат открытой дольше. Раньше «Скачать» после этого открывал вкладку с
      XML «Request has expired». Перед скачиванием берётся свежая ссылка на тот
-     же файл (как на главной, freshDownloadUrl в legacy.js); не вышло — об
+     же файл (как на главной, exportActions); не вышло — об
      этом пишется у кнопки, а не молча. Ссылку даёт POST /api/clips/{id}/download:
      сервер заодно отмечает, что клип взяли (сигнал беты). */
   const ids = clip.clipIds || {};
@@ -386,7 +386,7 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
             ) : null}
             {/* Правка — в том же окне, что сразу после нарезки, и
                 прямо здесь: открывает прогон с этим клипом в окне
-                (openRunForEditing в legacy.js). Пока файлов нет
+                (editorPageHistory). Пока файлов нет
                 (срок хранения вышел), править нечего. */}
             {mainUrl && !live ? (
               <button
@@ -743,7 +743,7 @@ function HistoryRun({
           {isLive ? (
             <div className="hbar" role="group" aria-label={t('prof_run_actions', 'Действия с нарезкой')}>
               {/* Главная по этому адресу сама вернётся к идущему прогону
-                  (resumeRun в legacy.js): тот же экран, что был до ухода. */}
+                  (useRunController): тот же экран, что был до ухода. */}
               <Link className="hbtn hbtn--open" to="/#run">
                 <svg className="hicon" width="14" height="14" viewBox="0 0 24 24" fill="none"
                      stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"

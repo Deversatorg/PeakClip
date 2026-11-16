@@ -6,10 +6,10 @@ const FILE_ACCEPT = 'video/mp4,video/quicktime,video/webm,video/x-matroska,image
 let accountEpoch = 0
 if (typeof window !== 'undefined') window.addEventListener('peakclip:account', () => { accountEpoch += 1 })
 
-/** @param {{domKey: string, visible?: boolean, linksAllowed?: boolean, uploadMb?: number, ownLimit?: number, ownRetentionDays?: number, expanded?: boolean, onExpandedChange?: (expanded: boolean) => void, status?: {text?: string, kind?: string} | null, onStatus?: (text: string, kind: string) => void, onAdded?: (item: any) => Promise<void> | void}} props */
+/** @param {{domKey: string, visible?: boolean, linksAllowed?: boolean, uploadMb?: number, ownLimit?: number, ownRetentionDays?: number, expanded?: boolean, pageSignal?: AbortSignal, onExpandedChange?: (expanded: boolean) => void, status?: {text?: string, kind?: string} | null, onStatus?: (text: string, kind: string) => void, onAdded?: (item: any) => Promise<void> | void}} props */
 export default function FootageUpload({
   domKey, visible = true, linksAllowed = false, uploadMb = 500, ownLimit = 30, ownRetentionDays = 10, expanded = false,
-  onExpandedChange, status, onStatus, onAdded,
+  pageSignal, onExpandedChange, status, onStatus, onAdded,
 }) {
   const { t } = useI18n()
   const [url, setUrl] = useState('')
@@ -23,7 +23,7 @@ export default function FootageUpload({
   }, [])
 
   const report = (text, kind) => {
-    onStatus?.(text, kind)
+    if (!pageSignal?.aborted) onStatus?.(text, kind)
   }
   const fail = detail => report(workRefusalMessage(detail, t, t('js_foot_add_err', 'Не удалось добавить файл.')), 'error')
 
@@ -53,7 +53,7 @@ export default function FootageUpload({
     xhr.onload = async () => {
       if (xhrRef.current !== xhr) return
       xhrRef.current = null
-      if (requestEpoch !== accountEpoch) return
+      if (requestEpoch !== accountEpoch || pageSignal?.aborted) return
       let data = {}
       try { data = JSON.parse(xhr.responseText) } catch { /* use the translated fallback */ }
       if (xhr.status < 200 || xhr.status >= 300) {
@@ -62,9 +62,9 @@ export default function FootageUpload({
       }
       try {
         await onAdded?.(data)
-        if (requestEpoch === accountEpoch) report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
+        if (requestEpoch === accountEpoch && !pageSignal?.aborted) report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
       } catch (error) {
-        if (requestEpoch === accountEpoch) fail(error?.message || '')
+        if (requestEpoch === accountEpoch && !pageSignal?.aborted) fail(error?.message || '')
       }
     }
     xhr.onerror = () => {
@@ -95,13 +95,13 @@ export default function FootageUpload({
         signal: controller.signal,
       })
       const data = await response.json().catch(() => ({}))
-      if (requestEpoch !== accountEpoch || controller.signal.aborted) return
+      if (requestEpoch !== accountEpoch || controller.signal.aborted || pageSignal?.aborted) return
       if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '')
       await onAdded?.(data)
       if (alive.current) setUrl('')
-      if (requestEpoch === accountEpoch) report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
+      if (requestEpoch === accountEpoch && !pageSignal?.aborted) report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
     } catch (error) {
-      if (requestEpoch === accountEpoch && error?.name !== 'AbortError') {
+      if (requestEpoch === accountEpoch && !pageSignal?.aborted && error?.name !== 'AbortError') {
         report(workRefusalMessage(error?.message, t, t('js_foot_add_err', 'Не удалось добавить видео.')), 'error')
       }
     } finally {

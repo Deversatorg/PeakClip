@@ -195,11 +195,12 @@ jobs:
       # P's compatible Node contracts stay required during the React port.
       - run: node --test tests/test_account_loader.cjs tests/test_account_ui.cjs tests/test_color_grade_ui.cjs tests/test_invite_link.cjs tests/test_retry_run.cjs tests/test_subtitle_cache.cjs tests/test_subtitle_fallback_ui.cjs tests/test_title_overlay.cjs tests/test_training_preview.cjs
         working-directory: app
-      # Three P Node contracts stay off: test_job_request_retry.cjs and
+      # Two P Node contracts stay off: test_job_request_retry.cjs and
       # test_render_request_retry.cjs call production module APIs replaced by
       # shared/api/jobs.ts and renderRequest.ts (their Vitest suites cover each
-      # scenario); test_subtitle_composite_ui.cjs reads removed legacy source
-      # (now subtitlePreview.test.ts). See 92-merge-log.md.
+      # scenario). test_subtitle_composite_ui.cjs read legacy.js source and was
+      # removed with it in stage 6.6g (now subtitlePreview.test.ts). See
+      # 92-merge-log.md.
       - if: ${{ false }}
         run: node --test tests/test_*.cjs
         working-directory: app

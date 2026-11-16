@@ -56,6 +56,9 @@ it('colour names the moved knobs; music and footage name the pick', () => {
   expect(tabSummaryOf('footage', { ...none, footage: { title: 'Лес', position: 'top', share: 0.4 } as never }, plain))
     .toEqual({ value: 'Лес · сверху 40%', style: '', on: true })
   expect(tabSummaryOf('footage', none, plain)).toEqual({ value: '', style: '', on: false })
+  // Положение вставки — словом выбранного языка (до 6.6г-г2 — только срез 2).
+  expect(tabSummaryOf('footage', { ...none, footage: { title: 'Лес', position: 'top', share: 0.4 } as never }, say).value)
+    .toBe('Лес · [js_foot_top] 40%')
 })
 
 it('frame names the mode, then the template that ran, then auto', () => {

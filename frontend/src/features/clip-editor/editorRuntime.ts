@@ -7,7 +7,7 @@ export interface EditorRuntime {
   dispose?(): void
 }
 
-/** The lazy module still contains the page adapter until stage 6. */
+/** Лениво загружаемый вход редактора страницы (editorPage, 6.6г-а). */
 export interface EditorModule {
-  initLegacy(provider: EditorProvider): EditorRuntime
+  startEditorPage(provider: EditorProvider): EditorRuntime
 }

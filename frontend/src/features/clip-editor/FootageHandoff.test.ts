@@ -1,38 +1,53 @@
 import { describe, expect, it, vi } from 'vitest'
-import { sliceLegacy } from '../../test/legacySlice'
+import { FootageSelectionStore } from './footageSelectionStore'
+import { createFootagePickActions } from './footagePickActions'
 
-type Card = { dataset: { clipKey: string } }
-type Scope = {
-  footageAdded: (cardOrKey: Card | string, item: { id: string }) => Promise<void>
-  setFootageAddStatus: (cardOrKey: Card | string, text: string, kind: string) => void
+/* С 6.5б «свой ролик» — footagePickActions; раньше сценарий вырезал
+   footageAdded и setFootageAddStatus из legacy.js. */
+
+/** Карточка с библиотекой вставки: она есть, пока карточка в списке. */
+function card(): HTMLElement {
+  const node = document.createElement('div')
+  node.dataset.clipKey = 'same-clip'
+  node.innerHTML = '<div class="clip__footpanel" data-vertical="1"><div class="clip__foot-catalog-mount"></div></div>'
+  document.body.appendChild(node)
+  return node
 }
 
 describe('footage upload handoff', () => {
   it('refreshes and selects on the replacement card when the old card disappears during loading', async () => {
-    const oldCard: Card = { dataset: { clipKey: 'same-clip' } }
-    const newCard: Card = { dataset: { clipKey: 'same-clip' } }
+    const oldCard = card()
+    const newCard = card()
     let current = oldCard
-    // С 5.6.5г библиотеку рисует сама карточка: она есть, пока карточка в списке.
-    const shown = vi.fn((card: Card | null) => !!card)
-    const controller = { setCategory: vi.fn(), setUploadStatus: vi.fn() }
-    const fill = vi.fn(async (card: Card) => { if (card === oldCard) current = newCard })
-    const pick = vi.fn()
-    const scope = sliceLegacy<Scope>(['footageAdded', 'setFootageAddStatus'], {
-      stageCard: () => current,
-      footageCatalogShown: shown,
-      footageCatalogController: controller,
-      loadFootageCatalog: vi.fn(),
-      fillFootageGrid: fill,
-      pickFootage: pick,
+    const loads: HTMLElement[] = []
+    const catalog = {
+      setCategory: vi.fn(),
+      setUploadStatus: vi.fn(),
+      load: vi.fn(async () => {
+        loads.push(current)
+        if (current === oldCard) current = newCard
+      }),
+    }
+    const store = new FootageSelectionStore()
+    const prepare = vi.fn()
+    const actions = createFootagePickActions({
+      store, catalog,
+      state: key => store.ensure(key),
+      loadCatalog: async () => ({ items: [{ id: 'new-footage', title: 'Своё' }] }),
+      openCard: () => current,
+      save: () => undefined, syncCta: () => undefined, preview: () => undefined,
+      prepare,
     })
 
-    await scope.footageAdded('same-clip', { id: 'new-footage' })
-    expect(fill.mock.calls.map(([card]) => card)).toEqual([oldCard, newCard])
-    expect(pick).toHaveBeenCalledWith(newCard, 'new-footage')
-    expect(controller.setCategory).toHaveBeenCalledWith('same-clip', 'own')
+    await actions.added('same-clip', { id: 'new-footage' })
+    await new Promise(resolve => setTimeout(resolve))
+    expect(loads).toEqual([oldCard, newCard])
+    expect(prepare).toHaveBeenCalledWith(newCard)
+    expect(store.get('same-clip').pick?.id).toBe('new-footage')
+    expect(catalog.setCategory).toHaveBeenCalledWith('same-clip', 'own')
 
-    scope.setFootageAddStatus('same-clip', 'Добавлено', 'success')
-    expect(controller.setUploadStatus).toHaveBeenCalledWith('same-clip', { text: 'Добавлено', kind: 'success' })
-    expect(shown).toHaveBeenLastCalledWith(newCard)
+    actions.setAddStatus('same-clip', 'Добавлено', 'success')
+    expect(catalog.setUploadStatus).toHaveBeenCalledWith('same-clip', { text: 'Добавлено', kind: 'success' })
+    document.body.innerHTML = ''
   })
 })

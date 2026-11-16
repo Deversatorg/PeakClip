@@ -14,6 +14,8 @@ import { useEditorHost } from '../clip-editor/editorHost'
 import RunActions from './RunActions'
 import { StatusPanel } from './StatusPanel'
 import { PeaksIsland } from './PeaksIsland'
+import ClipsCount from '../clips/ClipsCount'
+import ClipsVerdict from '../clips/ClipsVerdict'
 import ClipDeck from '../clips/ClipDeck'
 import BurnAllButton from '../clip-editor/BurnAllButton'
 import type { SourceInfo } from '../../shared/api/sourceInfo'
@@ -119,25 +121,27 @@ export default function RunForm() {
       <div id="clips-section" className="panel hidden">
         <div className="panel__head clipshead">
           <div className="clipshead__main">
-            <h2 className="clipshead__title">{t('panel_clips', 'Готовые клипы')} <span className="clipshead__count" id="clipsCount" /></h2>
-            <div className="verdict" id="clipsVerdict" />
+            <h2 className="clipshead__title">{t('panel_clips', 'Готовые клипы')} <ClipsCount /></h2>
+            <ClipsVerdict />
           </div>
           <div className="panel__title-group clipshead__acts">
             <BurnAllButton />
           </div>
         </div>
         <div className="clipbar" id="clipManageBar" hidden>
-          <button type="button" className="clipbar__add" id="clipAddBtn">{t('js_clip_add', '+ Ещё клип')}</button>
+          <button type="button" className="clipbar__add" id="clipAddBtn"
+            onClick={e => editor.manage.add(e.currentTarget)}>{t('js_clip_add', '+ Ещё клип')}</button>
           <select className="clipbar__count" id="clipAddCount" aria-label={t('js_clip_add_count', 'Сколько клипов дорезать')}>
             {[1, 2, 3, 5].map(count => <option key={count} value={count}>{count}</option>)}
           </select>
-          <button type="button" className="clipbar__pick" id="clipPickBtn" aria-expanded="false" aria-controls="clipMoments">
+          <button type="button" className="clipbar__pick" id="clipPickBtn" aria-expanded="false" aria-controls="clipMoments"
+            onClick={() => editor.manage.toggleMoments()}>
             {t('js_clip_pick', 'Выбрать момент…')}
           </button>
         </div>
         <div className="clipmoments" id="clipMoments" hidden />
-        <ClipDeck />
-        <ClipStage session={editor.session} commands={editor.commands} />
+        <ClipDeck commands={editor.commands} manage={editor.manage} />
+        <ClipStage session={editor.session} commands={editor.commands} manage={editor.manage} controls={editor.stageManage} />
       </div>
       <div id="plot-section" className="panel hidden dev-only">
         <div className="panel__head"><span className="panel__title">{t('panel_plot', 'График вовлечённости')}</span></div>

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it } from 'vitest'
 import type { FootagePick } from '../../shared/media/footage'
-import { footageLayoutKey } from './footageLayout'
+import { footageForBurn, footageLayoutKey } from './footageLayout'
 
 // Вкладка «Вставка» (features/clip-editor/footageLayout.ts): раскладка одной
 // строкой — по ней видно, совпадает ли выбор с тем, что уже вшито в файл.
@@ -36,4 +36,10 @@ it('раскладка в одну строку различает всё, чт�
     footageLayoutKey({ ...pick, title: 'Другое имя', ready: true }),
     'название и готовность файл не меняют',
   ).toBe(key)
+})
+
+// До 6.6г-г2 держал только срез 2 стенда compare:legacy (ловушка M16).
+it('громкость вставки без числа уходит в прожиг нулём, а не NaN', () => {
+  const burn = footageForBurn({ id: 'a', title: 'A', position: 'bottom', share: 0.4, focus: 0.5, start: 0, volume: undefined as never }, () => true)
+  expect(burn?.volume).toBe(0)
 })

@@ -12,10 +12,16 @@ import ProfilePage from './ProfilePage'
 // карточка не должна навсегда застыть на «Останавливаю…», пока прогон идёт дальше.
 // Страница настоящая — ProfilePage, ClipHistoryTab, HistoryRun; подменены fetch
 // (test/fakeApi.ts, ответы отмены — эталоны frontend/test/fixtures/api/m/jobs/) и
-// legacy.js, который ClipHistoryTab зовёт ради окна правки (с остановкой он не связан
+// editorPage, который ClipHistoryTab зовёт ради окна правки (с остановкой он не связан
 // и страницу целиком в тесте не поднять).
 
-vi.mock('../legacy', () => ({ initLegacy: () => ({ openRunForEditing: () => undefined }) }))
+vi.mock('../features/clip-editor/editorPage', () => ({ startEditorPage: () => ({ openRunForEditing: () => undefined }) }))
+
+// Первый случай файла ещё и поднимает страницу с ленивыми вкладками, а поиск
+// кнопки сам ждёт до 5 с — столько же, сколько тест по умолчанию. Под нагрузкой
+// полного прогона этого не хватало (2026-11-12: 4 отказа из 6 прогонов, отдельно
+// случай идёт за 1,9 с). Запас — у всего файла.
+vi.setConfig({ testTimeout: 15_000 })
 
 const CANCEL = 'POST /api/jobs/{job_id}/cancel'
 const JOB = 'job-1'

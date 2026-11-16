@@ -582,12 +582,19 @@ test('история: ход идущего прогона — этап, «кл�
 test('идущий прогон: тексты главной, истории и шапки есть на ru и en', () => {
   const fs = require('node:fs');
   const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
-  const code = ['legacy.js', 'pages/profile/HistoryRun.jsx', 'pages/profile/historyView.js',
-                'components/header/TopNav.jsx', 'components/auth/AccountChip.jsx']
+  const code = ['features/run/StatusPanel.tsx', 'pages/profile/HistoryRun.jsx',
+                'pages/profile/historyView.js', 'components/header/TopNav.jsx', 'components/auth/AccountChip.jsx']
     .map(read).join('\n');
   const dict = fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8');
   const keys = new Set([...code.matchAll(/'((?:run_note|hist_live|nav_run)_[a-z_]+|status_queued)'/g)]
     .map((m) => m[1]));
+  // Строку под полосой прогона рисует React StatusPanel (с 5.3; старый
+  // setRunNote в legacy.js удалён в 6.6в): ключ собирается шаблоном
+  // run_note_${note}, виды строки — ключи записи noteFallback.
+  const panel = read('features/run/StatusPanel.tsx');
+  const notes = panel.match(/noteFallback[^{]*\{([\s\S]*?)\n {2}\}/);
+  assert.ok(notes && panel.includes('`run_note_${note}`'), 'StatusPanel собирает ключ строки под полосой из run_note_${note}');
+  for (const m of notes[1].matchAll(/^\s+([a-z]+):/gm)) keys.add(`run_note_${m[1]}`);
   assert.ok(keys.size >= 15, `ключей нашлось ${keys.size}`);
   for (const key of keys) {
     const count = dict.split(`"${key}":`).length - 1;
@@ -654,7 +661,7 @@ test('у каждого английского текста есть русск�
 });
 
 /* Оценка клипа в бете: общий модуль frontend/src/clipRating.js, строка
-   клипа в истории (ClipVote.jsx) и окно клипа (clipVote в legacy.js). */
+   клипа в истории (ClipVote.jsx) и окно клипа (features/clip-editor/ClipVoteController.ts). */
 function dictionaries() {
   const vm = require('node:vm');
   const fs = require('node:fs');

@@ -1,5 +1,5 @@
-/* Колода клипов на главной (этап 5, порция 5.5б). legacy.js собирает модели
-   плиток (renderClips) и кладёт их сюда; рисует ClipDeck. Поверх модели с
+/* Колода клипов на главной (этап 5, порция 5.5б). renderResults собирает модели
+   плиток и кладёт их сюда; рисует ClipDeck. Поверх модели с
    сервера лежит то, что раньше legacy.js писал прямо в DOM плитки: имя после
    правки, отметки «вшито» и «заменяю», открытая плитка, подсветка после
    закрытия окна, куда вернуть фокус. Правило «тронутую плитку не
@@ -7,7 +7,7 @@
 
 export interface TileMark { text: string; kind?: string; title?: string }
 
-/** Модель плитки — clipTileModel в legacy.js. */
+/** Модель плитки — clipTileModel в features/clips/clipTileModel.ts. */
 export interface TileModel {
   domKey: string
   serverKey: string

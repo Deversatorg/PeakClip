@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-// Тот же ключ читает legacy.js (storedDevMode), чтобы форма запуска открылась
+// Тот же ключ читает React-форма запуска, чтобы она открылась
 // в том же режиме, в каком её оставили.
 export const DEV_MODE_KEY = 'peakclip_dev_mode';
 

@@ -18,6 +18,8 @@ export default function ClipTile({
   secondsLabel, sourceName, marks = /** @type {Array<{text: string, kind?: string, title?: string}>} */ ([]),
   openLabel, replaceLabel, deleteLabel,
   replaceTitle, deleteTitle, actionsDisabled = false,
+  onReplace = /** @type {(() => void) | undefined} */ (undefined),
+  onDelete = /** @type {(() => void) | undefined} */ (undefined),
 }) {
   const [video, setVideo] = useState(/** @type {HTMLVideoElement | null} */ (null))
   useEffect(() => {
@@ -56,11 +58,11 @@ export default function ClipTile({
     </button>
     <div className="cliptile__actions">
       <button type="button" className="cliptile__act cliptile__act--replace" aria-label={replaceLabel} title={replaceTitle}
-        disabled={actionsDisabled}>
+        disabled={actionsDisabled} onClick={onReplace}>
         {SWAP_ICON}
       </button>
       <button type="button" className="cliptile__act cliptile__act--delete" aria-label={deleteLabel} title={deleteTitle}
-        disabled={actionsDisabled}>
+        disabled={actionsDisabled} onClick={onDelete}>
         {TRASH_ICON}
       </button>
     </div>

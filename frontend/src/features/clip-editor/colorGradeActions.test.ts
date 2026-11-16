@@ -72,6 +72,13 @@ describe('color grade actions', () => {
     expect(log).toEqual(['touch ml', 'twin ml'])
   })
 
+  it('does not write a grade for a twin without a key', () => {
+    const store = new ColorGradeStore()
+    copyColorToTwins(store, { key: 'chat', twins: [{ key: '' }] }, { brightness: 0.1 }, effects([]))
+    expect(store.get('')).toBeUndefined()
+    expect(store.get('undefined')).toBeUndefined()
+  })
+
   it('names the knobs that moved past the threshold', () => {
     const names = { brightness: 'B', contrast: 'C', saturation: 'S', gamma: 'G' }
     expect(colorTabSummary(neutral, names)).toMatchObject({ value: '', on: false })

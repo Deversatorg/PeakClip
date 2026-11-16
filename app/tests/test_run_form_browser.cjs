@@ -24,7 +24,8 @@ for (const mode of ['react']) {
       const page = await browser.newPage({ serviceWorkers: 'block' });
       const editorLoads = [];
       page.on('request', request => {
-        if (/\/src\/legacy\.js(?:\?|$)/.test(request.url())) editorLoads.push(request.url());
+        // Вход редактора — features/clip-editor/editorPage (legacy.js удалён в 6.6г-г2).
+        if (/\/src\/features\/clip-editor\/editorPage\.ts(?:\?|$)/.test(request.url())) editorLoads.push(request.url());
       });
       const materialize = record => ({ status: record.response.status,
         body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
@@ -95,6 +96,37 @@ test('старой формы нет: любой ?runForm и старый фла
       await page.locator('#react-run-shell').waitFor();
       assert.equal(await page.locator('#form-section').count(), 0, query);
       assert.equal(await page.evaluate(() => typeof window.startJob), 'undefined', query);
+    }
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await closeBrowserSite(browser, site);
+  }
+});
+
+test('разделы главной видны гостю без задания: редактор для этого не нужен', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const state = await mockHome(page, site.base);
+    await page.goto(`${site.base}/`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#react-run-shell').waitFor();
+    // Блоки .reveal прозрачны, пока им не поставят класс in. Его ставил код
+    // редактора, а редактор на главной грузится только с заданием: гость
+    // видел на месте «Как это работает» и «Видео на выходе» пустой экран.
+    for (const selector of ['.steps-grid.reveal', '.factcard.reveal', '.shorts__art.reveal']) {
+      const block = page.locator(selector).first();
+      await block.scrollIntoViewIfNeeded();
+      try {
+        await page.waitForFunction(sel => getComputedStyle(document.querySelector(sel)).opacity === '1',
+          selector, { timeout: 5_000 });
+      } catch {
+        assert.fail(`${selector} остался прозрачным: ${await block.evaluate(el => `${el.className} / ${getComputedStyle(el).opacity}`)}`);
+      }
     }
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);

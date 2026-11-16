@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const legacy = vi.hoisted(() => {
-  type Module = { initLegacy: () => { openRunForEditing: (...args: unknown[]) => void } }
+  type Module = { startEditorPage: () => { openRunForEditing: (...args: unknown[]) => void } }
   let resolveImport!: (module: Module) => void
   let importPromise: Promise<Module>
   const resetImport = () => {
@@ -10,11 +10,11 @@ const legacy = vi.hoisted(() => {
   }
   resetImport()
   const openRunForEditing = vi.fn()
-  const initLegacy = vi.fn(() => ({ openRunForEditing }))
-  return { getImportPromise: () => importPromise, resetImport, resolveImport: (module: Module) => resolveImport(module), openRunForEditing, initLegacy }
+  const startEditorPage = vi.fn(() => ({ openRunForEditing }))
+  return { getImportPromise: () => importPromise, resetImport, resolveImport: (module: Module) => resolveImport(module), openRunForEditing, startEditorPage }
 })
 
-vi.mock('../../legacy', () => legacy.getImportPromise())
+vi.mock('../../features/clip-editor/editorPage', () => legacy.getImportPromise())
 vi.mock('../../components/ClipStage', () => ({ default: () => <div id="clipStage" /> }))
 vi.mock('./HistoryRun', () => ({
   default: ({ run, onEdit }: { run: { runId: string; clips: { candidateId: string }[] }; onEdit: (run: { runId: string }, clip: { candidateId: string }, intent: string) => void }) => (
@@ -41,7 +41,7 @@ function renderTab() {
 
 async function resolveLegacyImport() {
   await act(async () => {
-    legacy.resolveImport({ initLegacy: legacy.initLegacy })
+    legacy.resolveImport({ startEditorPage: legacy.startEditorPage })
     await legacy.getImportPromise()
   })
 }
@@ -51,21 +51,21 @@ describe('ClipHistoryTab lazy legacy editor', () => {
     vi.resetModules()
     legacy.resetImport()
     ClipHistoryTab = (await import('./ClipHistoryTab')).default
-    legacy.initLegacy.mockClear()
+    legacy.startEditorPage.mockClear()
     legacy.openRunForEditing.mockClear()
   })
 
   it('initializes one legacy editor on the first edit and reuses it', async () => {
     renderTab()
-    expect(legacy.initLegacy).not.toHaveBeenCalled()
+    expect(legacy.startEditorPage).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit run-a' }))
     await resolveLegacyImport()
-    expect(legacy.initLegacy).toHaveBeenCalledTimes(1)
+    expect(legacy.startEditorPage).toHaveBeenCalledTimes(1)
     expect(legacy.openRunForEditing).toHaveBeenCalledWith('run-a', 'clip-a', 'edit')
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit run-b' }))
-    expect(legacy.initLegacy).toHaveBeenCalledTimes(1)
+    expect(legacy.startEditorPage).toHaveBeenCalledTimes(1)
     expect(legacy.openRunForEditing).toHaveBeenLastCalledWith('run-b', 'clip-b', 'edit')
   })
 
@@ -76,7 +76,7 @@ describe('ClipHistoryTab lazy legacy editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit run-b' }))
     await resolveLegacyImport()
 
-    expect(legacy.initLegacy).toHaveBeenCalledTimes(1)
+    expect(legacy.startEditorPage).toHaveBeenCalledTimes(1)
     expect(legacy.openRunForEditing).toHaveBeenCalledTimes(1)
     expect(legacy.openRunForEditing).toHaveBeenCalledWith('run-b', 'clip-b', 'edit')
   })
@@ -87,7 +87,7 @@ describe('ClipHistoryTab lazy legacy editor', () => {
     unmount()
     await resolveLegacyImport()
 
-    expect(legacy.initLegacy).not.toHaveBeenCalled()
+    expect(legacy.startEditorPage).not.toHaveBeenCalled()
     expect(legacy.openRunForEditing).not.toHaveBeenCalled()
   })
 })

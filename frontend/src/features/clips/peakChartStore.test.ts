@@ -60,3 +60,21 @@ it('pin lanes: close numbers climb a row, at most three rows', () => {
   // Fourth number with every row taken goes where the neighbour is furthest.
   expect(pinLanes([0, 5, 10, 15]).lanes[3]).toBe(0)
 })
+
+it('a page lets go only of its own port; letting go asks the button to look again', () => {
+  const store = createPeakChartStore()
+  const next = { hasClip: vi.fn(() => true), openClip: vi.fn() }
+  const gone = { hasClip: vi.fn(() => true), openClip: vi.fn() }
+  store.setMoments(moments)
+  store.setPort(next)
+  const clips = store.getSnapshot().clips
+  store.releasePort(gone)
+  expect(store.getSnapshot().clips, 'not its port — nothing changed').toBe(clips)
+  expect(store.hasClip(0)).toBe(true)
+  store.releasePort(next)
+  expect(store.getSnapshot().clips).toBe(clips + 1)
+  expect(store.hasClip(0)).toBe(false)
+  store.openClip(0)
+  expect(next.openClip).not.toHaveBeenCalled()
+  expect(gone.hasClip).not.toHaveBeenCalled()
+})
