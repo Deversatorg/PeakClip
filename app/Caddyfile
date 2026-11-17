@@ -7,6 +7,13 @@
 	# Видео сюда не ходит — оно идёт из хранилища по подписанной ссылке. Здесь
 	# интерфейс и API: текст и JSON, которые сжимаются в разы.
 	encode zstd gzip
+	# HSTS belongs to the public HTTPS site only. Keep local HTTP and
+	# localhost rehearsal free of a persistent browser policy.
+	@public_https {
+		protocol https
+		not host localhost 127.0.0.1 ::1
+	}
+	header @public_https Strict-Transport-Security "max-age=31536000"
 
 	header {
 		# Браузер не угадывает тип файла по содержимому.
@@ -37,9 +44,6 @@
 		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.dzcdn.net; media-src 'self' blob: https://*.dzcdn.net {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; connect-src 'self' {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 		# Заголовок сервера ничего не должен рассказывать о версиях.
 		-Server
-		# HSTS («только https, запомни на год») — на этапе 10, вместе с
-		# настоящим доменом: на localhost он запомнился бы браузером и мешал
-		# потом открыть по http что-нибудь другое.
 	}
 
 	# Потолок размера запроса (8.5 плана). Почти сюда не грузят файлы: самое

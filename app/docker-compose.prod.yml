@@ -84,7 +84,7 @@ x-app-env: &app-env
     # прогона собирается из журналов API и воркера: у записей общий job_id.
     PEAKCLIP_LOG_FORMAT: "json"
     PEAKCLIP_DATABASE_URL: postgresql+psycopg://peakclip:${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в .env.prod}@postgres:5432/peakclip
-    PEAKCLIP_REDIS_URL: redis://redis:6379/0
+    PEAKCLIP_REDIS_URL: redis://:${PEAKCLIP_REDIS_PASSWORD:?задайте PEAKCLIP_REDIS_PASSWORD в .env.prod}@redis:6379/0
 
 services:
   caddy:
@@ -329,6 +329,8 @@ services:
 
   redis:
     image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    environment:
+      PEAKCLIP_REDIS_PASSWORD: ${PEAKCLIP_REDIS_PASSWORD:?задайте PEAKCLIP_REDIS_PASSWORD в .env.prod}
     networks:
       default:
         ipv4_address: 172.31.240.12
@@ -337,12 +339,11 @@ services:
     # Ожидающие RQ-задания существуют только здесь. AOF и отдельный том
     # сохраняют их при пересоздании контейнера; fsync раз в секунду ограничивает
     # окно потери при внезапном отключении питания.
-    command: ["redis-server", "--save", "", "--appendonly", "yes",
-              "--appendfsync", "everysec"]
+    command: ["sh", "-ec", "exec redis-server --save '' --appendonly yes --appendfsync everysec --requirepass \"$$PEAKCLIP_REDIS_PASSWORD\""]
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$PEAKCLIP_REDIS_PASSWORD\" redis-cli ping | grep -qx PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
