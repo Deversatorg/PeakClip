@@ -1931,6 +1931,112 @@
           }
         }
       }
+    },
+    "twitch_probe": {
+      "platform": "twitch",
+      "probe_seconds": 600,
+      "environment": "developer_machine",
+      "hls": {
+        "playlists": 218,
+        "dated_ranges_max": 42,
+        "ad_ranges_max": 6,
+        "segment_errors": 2,
+        "first_sequence": 0,
+        "last_sequence": 305,
+        "segments": 306,
+        "bytes": 231274470,
+        "peak_disk_bytes": 143649495,
+        "media_duration_s": 599.6450000000001,
+        "discontinuities": 9,
+        "container_fmp4": 306,
+        "container_ts": 0,
+        "segments_with_pdt": 306,
+        "elapsed_s": 600.0,
+        "init_maps": 2,
+        "variant_bitrate": 3322199,
+        "variant_height": 720,
+        "variant_fps": 60.0,
+        "variant_codecs": "avc1.4D401F,mp4a.40.2",
+        "master_variants": [
+          {
+            "height": 1080,
+            "fps": 60.0,
+            "bitrate": 8042999,
+            "codecs": "avc1.4D401F,mp4a.40.2",
+            "selected": false
+          },
+          {
+            "height": 720,
+            "fps": 60.0,
+            "bitrate": 3322199,
+            "codecs": "avc1.4D401F,mp4a.40.2",
+            "selected": true
+          },
+          {
+            "height": 480,
+            "fps": 30.0,
+            "bitrate": 1327200,
+            "codecs": "avc1.4D401F,mp4a.40.2",
+            "selected": false
+          },
+          {
+            "height": 360,
+            "fps": 30.0,
+            "bitrate": 627900,
+            "codecs": "avc1.4D401F,mp4a.40.2",
+            "selected": false
+          },
+          {
+            "height": 160,
+            "fps": 30.0,
+            "bitrate": 216299,
+            "codecs": "avc1.4D401F,mp4a.40.2",
+            "selected": false
+          }
+        ],
+        "ads": {
+          "closed_ranges": 7,
+          "unresolved_ranges": 0,
+          "segment_counts": {
+            "both": 112,
+            "daterange_only": 0,
+            "extinf_only": 0,
+            "neither": 194,
+            "unknown_pdt": 0
+          },
+          "segment_seconds": {
+            "both": 211.645,
+            "daterange_only": 0.0,
+            "extinf_only": 0.0,
+            "neither": 388.0,
+            "unknown_pdt": 0.0
+          },
+          "daterange_overlap_seconds": 211.645,
+          "extinf_marked_seconds": 211.645,
+          "daterange_seconds_per_observed_hour": 1270.622,
+          "extinf_seconds_per_observed_hour": 1270.622
+        },
+        "observed_bitrate": 3085485,
+        "observed_pdt_span_s": 599.645
+      },
+      "chat": {
+        "oauth_configured": 0,
+        "tls_connections": 1,
+        "welcome": 1,
+        "join": 2,
+        "messages": 1373,
+        "has_timestamp": 1373,
+        "has_user_id": 1373,
+        "has_message_id": 1373,
+        "ping": 2
+      },
+      "source": "available",
+      "temporary_spool_removed": true
+    },
+    "tests": {
+      "experiment_test_cases": 24,
+      "targeted_pytest_modules_passed": 7,
+      "redis_used": false
     }
   }
 }

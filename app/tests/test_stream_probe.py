@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from stream_calibrate import discontinuity_stats, pair_messages
-from stream_probe import ProbeError, checked_url, media_playlist, variants
+from stream_probe import AdMeasurement, ProbeError, checked_url, media_playlist, variants
 from stream_replay import match_count
 
 
@@ -16,11 +16,12 @@ class StreamProbeTests(unittest.TestCase):
     def test_variant_codec_argument_keeps_both_codecs(self):
         result = list(variants(
             '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8200000,RESOLUTION=1920x1080,'
-            'CODECS="avc1.64002A,mp4a.40.2"\nindex.m3u8\n',
+            'FRAME-RATE=59.940,CODECS="avc1.64002A,mp4a.40.2"\nindex.m3u8\n',
             "https://usher.ttvnw.net/master.m3u8",
         ))
         self.assertEqual(result[0]["codecs"], "avc1.64002A,mp4a.40.2")
         self.assertEqual(result[0]["bitrate"], 8_200_000)
+        self.assertEqual(result[0]["fps"], 59.94)
         self.assertEqual(result[0]["url"], "https://usher.ttvnw.net/index.m3u8")
 
     def test_playlist_pdt_is_extrapolated_only_within_continuity(self):
@@ -45,6 +46,36 @@ class StreamProbeTests(unittest.TestCase):
                                 '#EXTINF:4,\n#EXT-X-BYTERANGE:1024@128\nmedia\n',
                                 "https://usher.ttvnw.net/index.m3u8")
         self.assertEqual(result["unsupported"], {"map_byterange", "encrypted", "byterange"})
+
+    def test_ad_overlap_uses_union_and_compares_title_independently(self):
+        source = '#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:2026-11-19T12:00:00Z\n'
+        source += '#EXT-X-DATERANGE:ID="a",CLASS="twitch-stitched-ad",'
+        source += 'START-DATE="2026-11-19T12:00:01Z",DURATION=4\n'
+        source += '#EXT-X-DATERANGE:ID="b",CLASS="twitch-stitched-ad",'
+        source += 'START-DATE="2026-11-19T12:00:03Z",DURATION=3\n'
+        source += "#EXTINF:4,Amazon ad\na.ts\n#EXTINF:4,live\nb.ts\n"
+        source += "#EXTINF:4,advertisement\nc.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nd.ts\n"
+        playlist = media_playlist(source, "https://usher.ttvnw.net/index.m3u8")
+        measurement = AdMeasurement()
+        measurement.update(playlist["ad_tags"])
+        measurement.update(playlist["ad_tags"])  # tags reappear as the playlist slides
+        for segment in playlist["segments"]:
+            measurement.record(segment)
+        result = measurement.summary()
+        self.assertEqual(result["closed_ranges"], 2)
+        self.assertEqual(result["daterange_overlap_seconds"], 5)
+        self.assertEqual(result["extinf_marked_seconds"], 8)
+        self.assertEqual(result["segment_counts"], {
+            "both": 1, "daterange_only": 1, "extinf_only": 1, "neither": 0, "unknown_pdt": 1,
+        })
+
+    def test_planned_ad_duration_requires_an_observed_end(self):
+        measurement = AdMeasurement()
+        stamp = "2026-11-19T12:00:00Z"
+        measurement.update([{"ID": "ad", "START-DATE": stamp, "PLANNED-DURATION": "20"}])
+        self.assertEqual(measurement.summary()["unresolved_ranges"], 1)
+        measurement.update([{"ID": "ad", "END-DATE": "2026-11-19T12:00:15Z"}])
+        self.assertEqual(measurement.summary()["closed_ranges"], 1)
 
     def test_nested_hls_hosts_are_restricted(self):
         self.assertEqual(checked_url("https://usher.ttvnw.net/a", ("ttvnw.net",)),

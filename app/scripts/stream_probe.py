@@ -77,7 +77,8 @@ def variants(text, base):
             except (ValueError, KeyError, IndexError):
                 pending = None
                 continue
-            yield {"url": urljoin(base, line), "bitrate": bandwidth, "height": height,
+            fps = positive_number(pending.get("FRAME-RATE"))
+            yield {"url": urljoin(base, line), "bitrate": bandwidth, "height": height, "fps": fps,
                    "codecs": pending.get("CODECS", "")}
             pending = None
 
@@ -90,10 +91,19 @@ def epoch(value):
         return None
 
 
+def positive_number(value):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) and number > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def media_playlist(text, base):
     playlist = {"sequence": 0, "target": 5.0, "segments": [], "end": False,
-                "dated_ranges": 0, "ad_ranges": 0, "unsupported": set()}
+                "dated_ranges": 0, "ad_ranges": 0, "ad_tags": [], "unsupported": set()}
     seq, duration, pdt, init, discontinuity = 0, None, None, None, False
+    ad_title = False
     for line in text.splitlines():
         line = line.strip()
         tag, _, value = line.partition(":")
@@ -104,7 +114,10 @@ def media_playlist(text, base):
         elif tag == "#EXT-X-PROGRAM-DATE-TIME":
             pdt = epoch(value)
         elif tag == "#EXTINF":
-            duration = float(value.split(",", 1)[0])
+            length, _, title = value.partition(",")
+            duration = float(length)
+            ad_title = bool(re.search(r"\b(?:amazon|advertisement|stitched-ad)\b",
+                                      title, re.IGNORECASE))
         elif tag == "#EXT-X-MAP":
             meta = attributes(value)
             init = urljoin(base, meta["URI"])
@@ -115,8 +128,11 @@ def media_playlist(text, base):
             pdt = None
         elif tag == "#EXT-X-DATERANGE":
             playlist["dated_ranges"] += 1
-            if "ad" in attributes(value).get("CLASS", "").lower():
+            meta = attributes(value)
+            if (meta.get("CLASS") in ("twitch-stitched-ad", "live-video-net-stitched-ad")
+                    or meta.get("ID", "").startswith("stitched-ad-")):
                 playlist["ad_ranges"] += 1
+                playlist["ad_tags"].append(meta)
         elif tag == "#EXT-X-ENDLIST":
             playlist["end"] = True
         elif tag == "#EXT-X-BYTERANGE":
@@ -128,12 +144,78 @@ def media_playlist(text, base):
                 raise ProbeError("invalid_segment_duration")
             playlist["segments"].append({
                 "seq": seq, "duration": duration, "pdt": pdt, "init": init,
-                "discontinuity": discontinuity, "url": urljoin(base, line),
+                "discontinuity": discontinuity, "url": urljoin(base, line), "ad_title": ad_title,
             })
             seq += 1
             pdt = pdt + duration if pdt is not None else None
             duration, discontinuity = None, False
     return playlist
+
+
+class AdMeasurement:
+    """Compare HLS ad markers on unique downloaded segments, including late range updates."""
+
+    def __init__(self):
+        self.tags = {}
+        self.segments = []
+
+    def update(self, tags):
+        for tag in tags:
+            key = tag.get("ID")
+            if key:
+                self.tags.setdefault(key, {}).update(tag)
+
+    def record(self, segment):
+        self.segments.append((segment["pdt"], segment["duration"], segment["ad_title"]))
+
+    def summary(self):
+        spans = []
+        unknown_ranges = 0
+        for tag in self.tags.values():
+            start = epoch(tag.get("START-DATE"))
+            end = epoch(tag.get("END-DATE"))
+            duration = positive_number(tag.get("DURATION"))
+            if start is not None and end is None and duration is not None:
+                end = start + duration
+            if start is not None and end is not None and end > start:
+                spans.append((start, end))
+            else:
+                unknown_ranges += 1
+        # Multiple ads/ranges can overlap. Count their union only once.
+        merged = []
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = merged[-1][0], max(merged[-1][1], end)
+            else:
+                merged.append((start, end))
+        counts = dict.fromkeys(("both", "daterange_only", "extinf_only", "neither", "unknown_pdt"), 0)
+        seconds = dict.fromkeys(counts, 0.0)
+        range_seconds = title_seconds = observed = 0.0
+        for stamp, duration, title in self.segments:
+            observed += duration
+            if title:
+                title_seconds += duration
+            if stamp is None:
+                key = "unknown_pdt"
+            else:
+                overlap = sum(max(0.0, min(stamp + duration, end) - max(stamp, start))
+                              for start, end in merged)
+                range_seconds += overlap
+                key = ("both" if title else "daterange_only") if overlap > 0.001 else (
+                    "extinf_only" if title else "neither")
+            counts[key] += 1
+            seconds[key] += duration
+        return {
+            "closed_ranges": len(spans), "unresolved_ranges": unknown_ranges,
+            "segment_counts": counts,
+            "segment_seconds": {key: round(value, 3) for key, value in seconds.items()},
+            "daterange_overlap_seconds": round(range_seconds, 3),
+            "extinf_marked_seconds": round(title_seconds, 3),
+            "daterange_seconds_per_observed_hour": round(3600 * range_seconds / observed, 3)
+            if observed else None,
+            "extinf_seconds_per_observed_hour": round(3600 * title_seconds / observed, 3)
+            if observed else None,
+        }
 
 
 def gql(session, query, variables):
@@ -413,6 +495,7 @@ def capture(session, url, platform, seconds, bitrate, directory, max_spool, trac
         raise ProbeError("no_h264_variant_under_cap")
     playlist_url = checked_url(selected["url"] if selected else url, hosts)
     stats = Counter()
+    ads = AdMeasurement()
     segments = deque()
     init = set()
     disk = generation = 0
@@ -434,6 +517,7 @@ def capture(session, url, platform, seconds, bitrate, directory, max_spool, trac
                 time.sleep(min(3, max(0, seconds - (time.monotonic() - started))))
                 continue
         playlist = media_playlist(text, playlist_url)
+        ads.update(playlist["ad_tags"])
         stats["playlists"] += 1
         stats["dated_ranges_max"] = max(stats["dated_ranges_max"], playlist["dated_ranges"])
         stats["ad_ranges_max"] = max(stats["ad_ranges_max"], playlist["ad_ranges"])
@@ -476,6 +560,7 @@ def capture(session, url, platform, seconds, bitrate, directory, max_spool, trac
             stats.setdefault("first_sequence", seq)
             stats["last_sequence"] = seq
             stats["segments"] += 1
+            ads.record(segment)
             stats["bytes"] += len(body)
             stats["peak_disk_bytes"] = max(stats["peak_disk_bytes"], disk)
             stats["media_duration_s"] += segment["duration"]
@@ -499,7 +584,11 @@ def capture(session, url, platform, seconds, bitrate, directory, max_spool, trac
     return {**stats, "elapsed_s": round(elapsed, 3), "init_maps": len(init),
             "variant_bitrate": selected["bitrate"] if selected else None,
             "variant_height": selected["height"] if selected else None,
+            "variant_fps": selected["fps"] if selected else None,
             "variant_codecs": selected["codecs"] if selected else None,
+            "master_variants": [{key: v[key] for key in ("height", "fps", "bitrate", "codecs")}
+                                | {"selected": v is selected} for v in choices],
+            "ads": ads.summary(),
             "observed_bitrate": round(stats["bytes"] * 8 / stats["media_duration_s"])
             if stats["media_duration_s"] else None,
             "first_pdt": first_stamp, "last_pdt_end": last_stamp}
