@@ -2037,6 +2037,217 @@
       "experiment_test_cases": 24,
       "targeted_pytest_modules_passed": 7,
       "redis_used": false
+    },
+    "fullhd": {
+      "dates_local": [
+        "2026-11-19",
+        "2026-11-20"
+      ],
+      "max_declared_bitrate": 10000000,
+      "platforms": {
+        "twitch": {
+          "platform": "twitch",
+          "probe_seconds": 600,
+          "environment": "developer_machine",
+          "hls": {
+            "playlists": 215,
+            "dated_ranges_max": 11,
+            "ad_ranges_max": 1,
+            "segment_errors": 1,
+            "first_sequence": 0,
+            "last_sequence": 300,
+            "segments": 301,
+            "bytes": 567201488,
+            "peak_disk_bytes": 347711535,
+            "media_duration_s": 600.235,
+            "discontinuities": 2,
+            "container_fmp4": 301,
+            "container_ts": 0,
+            "segments_with_pdt": 301,
+            "elapsed_s": 600.015,
+            "init_maps": 2,
+            "variant_bitrate": 8042999,
+            "variant_height": 1080,
+            "variant_fps": 60.0,
+            "variant_codecs": "avc1.4D401F,mp4a.40.2",
+            "master_variants": [
+              {
+                "height": 1080,
+                "fps": 60.0,
+                "bitrate": 8042999,
+                "codecs": "avc1.4D401F,mp4a.40.2",
+                "selected": true
+              },
+              {
+                "height": 720,
+                "fps": 60.0,
+                "bitrate": 3322199,
+                "codecs": "avc1.4D401F,mp4a.40.2",
+                "selected": false
+              },
+              {
+                "height": 480,
+                "fps": 30.0,
+                "bitrate": 1327200,
+                "codecs": "avc1.4D401F,mp4a.40.2",
+                "selected": false
+              },
+              {
+                "height": 360,
+                "fps": 30.0,
+                "bitrate": 627900,
+                "codecs": "avc1.4D401F,mp4a.40.2",
+                "selected": false
+              },
+              {
+                "height": 160,
+                "fps": 30.0,
+                "bitrate": 216299,
+                "codecs": "avc1.4D401F,mp4a.40.2",
+                "selected": false
+              }
+            ],
+            "ads": {
+              "closed_ranges": 1,
+              "unresolved_ranges": 0,
+              "segment_counts": {
+                "both": 16,
+                "daterange_only": 0,
+                "extinf_only": 0,
+                "neither": 285,
+                "unknown_pdt": 0
+              },
+              "segment_seconds": {
+                "both": 30.235,
+                "daterange_only": 0.0,
+                "extinf_only": 0.0,
+                "neither": 570.0,
+                "unknown_pdt": 0.0
+              },
+              "daterange_overlap_seconds": 30.235,
+              "extinf_marked_seconds": 30.235,
+              "daterange_seconds_per_observed_hour": 181.339,
+              "extinf_seconds_per_observed_hour": 181.339
+            },
+            "observed_bitrate": 7559726,
+            "observed_pdt_span_s": 600.235,
+            "selected_declared_resolution": "1920x1080"
+          },
+          "chat": {
+            "oauth_configured": 0,
+            "tls_connections": 1,
+            "welcome": 1,
+            "join": 2,
+            "messages": 1106,
+            "has_timestamp": 1106,
+            "has_user_id": 1106,
+            "has_message_id": 1106,
+            "ping": 2
+          },
+          "source": "available",
+          "temporary_spool_removed": true
+        },
+        "kick": {
+          "platform": "kick",
+          "probe_seconds": 600,
+          "environment": "developer_machine",
+          "hls": {
+            "playlists": 178,
+            "dated_ranges_max": 3,
+            "ad_ranges_max": 0,
+            "segment_errors": 2,
+            "first_sequence": 3312,
+            "last_sequence": 3620,
+            "segments": 309,
+            "bytes": 651026140,
+            "peak_disk_bytes": 379884456,
+            "media_duration_s": 618.0,
+            "discontinuities": 0,
+            "container_fmp4": 0,
+            "container_ts": 309,
+            "segments_with_pdt": 309,
+            "elapsed_s": 600.0,
+            "init_maps": 0,
+            "variant_bitrate": 8927793,
+            "variant_height": 1080,
+            "variant_fps": 60.0,
+            "variant_codecs": "avc1.64002A,mp4a.40.2",
+            "master_variants": [
+              {
+                "height": 1080,
+                "fps": 60.0,
+                "bitrate": 8927793,
+                "codecs": "avc1.64002A,mp4a.40.2",
+                "selected": true
+              },
+              {
+                "height": 720,
+                "fps": 60.0,
+                "bitrate": 3422999,
+                "codecs": "avc1.4D401F,mp4a.40.2",
+                "selected": false
+              },
+              {
+                "height": 480,
+                "fps": 30.0,
+                "bitrate": 1427999,
+                "codecs": "avc1.4D401F,mp4a.40.2",
+                "selected": false
+              },
+              {
+                "height": 360,
+                "fps": 30.0,
+                "bitrate": 630000,
+                "codecs": "avc1.4D401F,mp4a.40.2",
+                "selected": false
+              },
+              {
+                "height": 160,
+                "fps": 30.0,
+                "bitrate": 230000,
+                "codecs": "avc1.4D401F,mp4a.40.2",
+                "selected": false
+              }
+            ],
+            "ads": {
+              "closed_ranges": 0,
+              "unresolved_ranges": 0,
+              "segment_counts": {
+                "both": 0,
+                "daterange_only": 0,
+                "extinf_only": 0,
+                "neither": 309,
+                "unknown_pdt": 0
+              },
+              "segment_seconds": {
+                "both": 0.0,
+                "daterange_only": 0.0,
+                "extinf_only": 0.0,
+                "neither": 618.0,
+                "unknown_pdt": 0.0
+              },
+              "daterange_overlap_seconds": 0.0,
+              "extinf_marked_seconds": 0.0,
+              "daterange_seconds_per_observed_hour": 0.0,
+              "extinf_seconds_per_observed_hour": 0.0
+            },
+            "observed_bitrate": 8427523,
+            "observed_pdt_span_s": 618.0,
+            "selected_declared_resolution": "1920x1080"
+          },
+          "chat": {
+            "centrifugo_connected": 1,
+            "subscribed": 1,
+            "messages": 991,
+            "has_timestamp": 991,
+            "has_user_id": 991,
+            "has_message_id": 991,
+            "ping": 24
+          },
+          "source": "available",
+          "temporary_spool_removed": true
+        }
+      }
     }
   }
 }
