@@ -1,0 +1,556 @@
+{
+  "base_commit": "ee832cb",
+  "experiment_commit": "be4977f756cc8440b6c40f55a493f1507026667a",
+  "date": "2026-11-19",
+  "environment": {
+    "kind": "developer_machine",
+    "gpu": "Intel Iris Xe",
+    "cuda_devices": 0,
+    "production_egress_tested": false
+  },
+  "replay": {
+    "default_120s": {
+      "min_coverage": 0.95,
+      "max_peak_seconds": 120,
+      "examined": {
+        "twitch": 106,
+        "kick": 5
+      },
+      "duplicate_cache_files": {
+        "twitch": 1,
+        "kick": 0
+      },
+      "exclusions": {
+        "twitch:partial_coverage": 39
+      },
+      "by_platform_density": {
+        "twitch:2": {
+          "cases": 67,
+          "live": 487,
+          "reference": 487,
+          "matched": 80,
+          "target_reference": 557,
+          "target_matched": 86,
+          "hours": 263.2536,
+          "recall": 0.16427,
+          "extra_fraction": 0.83573,
+          "target_recall": 0.1544,
+          "clips_per_hour": 1.84993,
+          "event_to_confirmation_s": {
+            "p50": 87.0,
+            "p95": 137
+          },
+          "peak_to_confirmation_s": {
+            "p50": 72.0,
+            "p95": 122
+          }
+        },
+        "twitch:5": {
+          "cases": 67,
+          "live": 1054,
+          "reference": 1054,
+          "matched": 309,
+          "target_reference": 1350,
+          "target_matched": 357,
+          "hours": 263.2536,
+          "recall": 0.29317,
+          "extra_fraction": 0.70683,
+          "target_recall": 0.26444,
+          "clips_per_hour": 4.00374,
+          "event_to_confirmation_s": {
+            "p50": 82.0,
+            "p95": 137
+          },
+          "peak_to_confirmation_s": {
+            "p50": 67.0,
+            "p95": 122
+          }
+        },
+        "twitch:10": {
+          "cases": 67,
+          "live": 1772,
+          "reference": 1772,
+          "matched": 779,
+          "target_reference": 2656,
+          "target_matched": 947,
+          "hours": 263.2536,
+          "recall": 0.43962,
+          "extra_fraction": 0.56038,
+          "target_recall": 0.35655,
+          "clips_per_hour": 6.73115,
+          "event_to_confirmation_s": {
+            "p50": 82,
+            "p95": 137
+          },
+          "peak_to_confirmation_s": {
+            "p50": 67,
+            "p95": 122
+          }
+        },
+        "kick:2": {
+          "cases": 5,
+          "live": 4,
+          "reference": 4,
+          "matched": 3,
+          "target_reference": 4,
+          "target_matched": 3,
+          "hours": 9.0256,
+          "recall": 0.75,
+          "extra_fraction": 0.25,
+          "target_recall": 0.75,
+          "clips_per_hour": 0.44319,
+          "event_to_confirmation_s": {
+            "p50": 57.0,
+            "p95": 77
+          },
+          "peak_to_confirmation_s": {
+            "p50": 42.0,
+            "p95": 62
+          }
+        },
+        "kick:5": {
+          "cases": 5,
+          "live": 6,
+          "reference": 6,
+          "matched": 4,
+          "target_reference": 6,
+          "target_matched": 4,
+          "hours": 9.0256,
+          "recall": 0.66667,
+          "extra_fraction": 0.33333,
+          "target_recall": 0.66667,
+          "clips_per_hour": 0.66478,
+          "event_to_confirmation_s": {
+            "p50": 57.0,
+            "p95": 87.0
+          },
+          "peak_to_confirmation_s": {
+            "p50": 42.0,
+            "p95": 72.0
+          }
+        },
+        "kick:10": {
+          "cases": 5,
+          "live": 9,
+          "reference": 9,
+          "matched": 4,
+          "target_reference": 9,
+          "target_matched": 4,
+          "hours": 9.0256,
+          "recall": 0.44444,
+          "extra_fraction": 0.55556,
+          "target_recall": 0.44444,
+          "clips_per_hour": 0.99717,
+          "event_to_confirmation_s": {
+            "p50": 57.0,
+            "p95": 117.0
+          },
+          "peak_to_confirmation_s": {
+            "p50": 42.0,
+            "p95": 102.0
+          }
+        }
+      }
+    },
+    "shorter_60s": {
+      "min_coverage": 0.95,
+      "max_peak_seconds": 60,
+      "examined": {
+        "twitch": 106,
+        "kick": 5
+      },
+      "duplicate_cache_files": {
+        "twitch": 1,
+        "kick": 0
+      },
+      "exclusions": {
+        "twitch:partial_coverage": 39
+      },
+      "by_platform_density": {
+        "twitch:2": {
+          "cases": 67,
+          "live": 486,
+          "reference": 486,
+          "matched": 75,
+          "target_reference": 557,
+          "target_matched": 81,
+          "hours": 263.2536,
+          "recall": 0.15432,
+          "extra_fraction": 0.84568,
+          "target_recall": 0.14542,
+          "clips_per_hour": 1.84613,
+          "event_to_confirmation_s": {
+            "p50": 77,
+            "p95": 77
+          },
+          "peak_to_confirmation_s": {
+            "p50": 62,
+            "p95": 62
+          }
+        },
+        "twitch:5": {
+          "cases": 67,
+          "live": 1059,
+          "reference": 1059,
+          "matched": 292,
+          "target_reference": 1350,
+          "target_matched": 333,
+          "hours": 263.2536,
+          "recall": 0.27573,
+          "extra_fraction": 0.72427,
+          "target_recall": 0.24667,
+          "clips_per_hour": 4.02274,
+          "event_to_confirmation_s": {
+            "p50": 72.0,
+            "p95": 77
+          },
+          "peak_to_confirmation_s": {
+            "p50": 57.0,
+            "p95": 62
+          }
+        },
+        "twitch:10": {
+          "cases": 67,
+          "live": 1793,
+          "reference": 1793,
+          "matched": 745,
+          "target_reference": 2656,
+          "target_matched": 890,
+          "hours": 263.2536,
+          "recall": 0.4155,
+          "extra_fraction": 0.5845,
+          "target_recall": 0.33509,
+          "clips_per_hour": 6.81092,
+          "event_to_confirmation_s": {
+            "p50": 72,
+            "p95": 77
+          },
+          "peak_to_confirmation_s": {
+            "p50": 57,
+            "p95": 62
+          }
+        },
+        "kick:2": {
+          "cases": 5,
+          "live": 4,
+          "reference": 4,
+          "matched": 2,
+          "target_reference": 4,
+          "target_matched": 2,
+          "hours": 9.0256,
+          "recall": 0.5,
+          "extra_fraction": 0.5,
+          "target_recall": 0.5,
+          "clips_per_hour": 0.44319,
+          "event_to_confirmation_s": {
+            "p50": 62,
+            "p95": 77
+          },
+          "peak_to_confirmation_s": {
+            "p50": 47,
+            "p95": 62
+          }
+        },
+        "kick:5": {
+          "cases": 5,
+          "live": 6,
+          "reference": 6,
+          "matched": 4,
+          "target_reference": 6,
+          "target_matched": 4,
+          "hours": 9.0256,
+          "recall": 0.66667,
+          "extra_fraction": 0.33333,
+          "target_recall": 0.66667,
+          "clips_per_hour": 0.66478,
+          "event_to_confirmation_s": {
+            "p50": 57.0,
+            "p95": 77
+          },
+          "peak_to_confirmation_s": {
+            "p50": 42.0,
+            "p95": 62
+          }
+        },
+        "kick:10": {
+          "cases": 5,
+          "live": 9,
+          "reference": 9,
+          "matched": 4,
+          "target_reference": 9,
+          "target_matched": 4,
+          "hours": 9.0256,
+          "recall": 0.44444,
+          "extra_fraction": 0.55556,
+          "target_recall": 0.44444,
+          "clips_per_hour": 0.99717,
+          "event_to_confirmation_s": {
+            "p50": 62.0,
+            "p95": 77.0
+          },
+          "peak_to_confirmation_s": {
+            "p50": 47.0,
+            "p95": 62.0
+          }
+        }
+      }
+    }
+  },
+  "live": {
+    "twitch_hour": {
+      "platform": "twitch",
+      "probe_seconds": 3600,
+      "environment": "developer_machine",
+      "hls": {
+        "playlists": 1308,
+        "dated_ranges_max": 43,
+        "ad_ranges_max": 36,
+        "segment_errors": 1,
+        "segments": 1812,
+        "bytes": 1433590084,
+        "peak_disk_bytes": 146390246,
+        "media_duration_s": 3601.0550000000007,
+        "discontinuities": 16,
+        "container_fmp4": 1812,
+        "container_ts": 0,
+        "segments_with_pdt": 1812,
+        "elapsed_s": 3600.0,
+        "init_maps": 5,
+        "variant_bitrate": 3322199,
+        "variant_height": 720,
+        "variant_codecs": "avc1.4D401F,mp4a.40.2",
+        "observed_bitrate": 3184822,
+        "observed_pdt_span_s": 3601.055
+      },
+      "chat": {
+        "oauth_configured": 0,
+        "tls_connections": 1,
+        "welcome": 1,
+        "join": 2,
+        "messages": 11411,
+        "has_timestamp": 11411,
+        "has_user_id": 11411,
+        "has_message_id": 11411,
+        "ping": 12
+      },
+      "source": "available",
+      "temporary_spool_removed": true
+    },
+    "twitch_short": {
+      "platform": "twitch",
+      "probe_seconds": 75,
+      "environment": "developer_machine",
+      "hls": {
+        "playlists": 26,
+        "dated_ranges_max": 11,
+        "ad_ranges_max": 6,
+        "first_sequence": 0,
+        "last_sequence": 38,
+        "segments": 39,
+        "bytes": 29225754,
+        "peak_disk_bytes": 29225754,
+        "media_duration_s": 76.235,
+        "discontinuities": 2,
+        "container_fmp4": 39,
+        "container_ts": 0,
+        "segments_with_pdt": 39,
+        "elapsed_s": 75.0,
+        "init_maps": 2,
+        "variant_bitrate": 3322199,
+        "variant_height": 720,
+        "variant_codecs": "avc1.4D401F,mp4a.40.2",
+        "observed_bitrate": 3066912,
+        "observed_pdt_span_s": 76.235
+      },
+      "chat": {
+        "oauth_configured": 0,
+        "tls_connections": 1,
+        "welcome": 1,
+        "join": 2,
+        "messages": 217,
+        "has_timestamp": 217,
+        "has_user_id": 217,
+        "has_message_id": 217
+      },
+      "source": "available",
+      "temporary_spool_removed": true
+    },
+    "kick_300s": {
+      "platform": "kick",
+      "probe_seconds": 300,
+      "environment": "developer_machine",
+      "hls": {
+        "playlists": 92,
+        "dated_ranges_max": 2,
+        "ad_ranges_max": 0,
+        "first_sequence": 1065,
+        "last_sequence": 1228,
+        "segments": 164,
+        "bytes": 140784928,
+        "peak_disk_bytes": 140784928,
+        "media_duration_s": 328.0,
+        "discontinuities": 0,
+        "container_fmp4": 0,
+        "container_ts": 164,
+        "segments_with_pdt": 164,
+        "elapsed_s": 300.031,
+        "init_maps": 0,
+        "variant_bitrate": 3422999,
+        "variant_height": 720,
+        "variant_codecs": "avc1.4D401F,mp4a.40.2",
+        "observed_bitrate": 3433779,
+        "observed_pdt_span_s": 328.0
+      },
+      "chat": {
+        "centrifugo_connected": 1,
+        "subscribed": 1,
+        "messages": 524,
+        "has_timestamp": 524,
+        "has_user_id": 524,
+        "has_message_id": 524,
+        "ping": 12
+      },
+      "source": "available",
+      "temporary_spool_removed": true
+    },
+    "kick_legacy_pusher": {
+      "error_code": 4001,
+      "subscribed": false
+    }
+  },
+  "calibration": {
+    "twitch_hour_sample": {
+      "environment": "developer_machine",
+      "archive_offset_vs_broadcast_start_s": 4.0,
+      "observed_media_span_s": 3601.055,
+      "archive_sample": {
+        "rows": 9037,
+        "coverage": 0.88918,
+        "request_stride_s": 16,
+        "request_failures": 0
+      },
+      "server_chat_minus_archive_created_and_content_offset_s": {
+        "id": {
+          "pairs": 8989,
+          "p50": 2.195,
+          "p95_absolute": 2.648
+        },
+        "timestamp": {
+          "pairs": 1,
+          "p50": 1.944,
+          "p95_absolute": 1.944
+        }
+      },
+      "pdt": {
+        "adjacent_pairs": 1796,
+        "clock_discontinuity_s": {
+          "p50": 0.0,
+          "p95_absolute": 0.0
+        }
+      },
+      "live_peak_comparison": {
+        "status": "measured_on_id_matched_chat",
+        "live": 5,
+        "reference": 5,
+        "matched": 1,
+        "recall": 0.2
+      },
+      "reaction_delay_compensation_s": null
+    },
+    "twitch_short_sample": {
+      "environment": "developer_machine",
+      "archive_offset_vs_broadcast_start_s": 4.0,
+      "observed_media_span_s": 76.235,
+      "archive_sample": {
+        "rows": 213,
+        "coverage": 0.99692,
+        "request_stride_s": 10,
+        "request_failures": 0
+      },
+      "server_chat_minus_archive_created_and_content_offset_s": {
+        "id": {
+          "pairs": 208,
+          "p50": 2.22,
+          "p95_absolute": 2.67
+        },
+        "timestamp": {
+          "pairs": 0,
+          "p50": null,
+          "p95_absolute": null
+        }
+      },
+      "pdt": {
+        "adjacent_pairs": 37,
+        "clock_discontinuity_s": {
+          "p50": 0.0,
+          "p95_absolute": 0.0
+        }
+      },
+      "live_peak_comparison": {
+        "status": "insufficient_id_matched_chat"
+      },
+      "reaction_delay_compensation_s": null
+    },
+    "manual_anchor": {
+      "checked_subclips": 4,
+      "unambiguous_anchors": 1,
+      "vod_offset_reaction_peak_range_s": [
+        4,
+        9
+      ],
+      "new_delay_compensation_validated": false
+    }
+  },
+  "render": {
+    "gpu_measurement": {
+      "status": "unavailable_no_cuda_or_nvenc"
+    },
+    "cpu_control": {
+      "input_width": 1920,
+      "input_height": 1080,
+      "input_fps": "60/1",
+      "input_duration_s": 60.0,
+      "clip_duration_s": 45,
+      "time_seconds": {
+        "cold_model_lookup_s": 29.613,
+        "warm_model_lookup_s": 1.5e-05
+      },
+      "model_reused": true,
+      "asr_model": "large-v3-turbo",
+      "asr_device": "cpu",
+      "encoder": "libx264",
+      "cuda_visible": false,
+      "cut_with_warm_model": {
+        "wall_s": 96.406,
+        "sampled_peak_bytes": 148058744,
+        "final_bytes": 142668125,
+        "timings": {
+          "stages": {
+            "download": [
+              1.007382346000668,
+              1
+            ],
+            "asr": [
+              37.72235458599971,
+              1
+            ],
+            "framing": [
+              11.328269188001286,
+              1
+            ],
+            "render": [
+              45.97174498299864,
+              1
+            ]
+          },
+          "elapsed": 96.40684654300276
+        }
+      }
+    }
+  },
+  "tests": {
+    "new_test_cases": 17,
+    "targeted_pytest_modules_passed": 7,
+    "redis_used": false
+  }
+}
