@@ -552,5 +552,1385 @@
     "new_test_cases": 17,
     "targeted_pytest_modules_passed": 7,
     "redis_used": false
+  },
+  "followup": {
+    "detector": {
+      "peak_limit_120s": {
+        "min_coverage": 0.95,
+        "max_peak_seconds": 120,
+        "ablation": true,
+        "examined": {
+          "twitch": 106
+        },
+        "duplicate_cache_files": {
+          "twitch": 1
+        },
+        "exclusions": {
+          "twitch:partial_coverage": 39
+        },
+        "by_platform_density": {
+          "twitch:5s:5:a": {
+            "cases": 67,
+            "live": 1144,
+            "reference": 1144,
+            "matched": 559,
+            "target_reference": 1350,
+            "target_matched": 597,
+            "candidates": 2752,
+            "pool_target_matched": 811,
+            "hours": 263.2536,
+            "recall": 0.48864,
+            "extra_fraction": 0.51136,
+            "target_recall": 0.44222,
+            "pool_target_recall": 0.60074,
+            "clips_per_hour": 4.34562,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:5s:5:b": {
+            "cases": 67,
+            "live": 1144,
+            "reference": 1144,
+            "matched": 560,
+            "target_reference": 1350,
+            "target_matched": 598,
+            "candidates": 2707,
+            "pool_target_matched": 811,
+            "hours": 263.2536,
+            "recall": 0.48951,
+            "extra_fraction": 0.51049,
+            "target_recall": 0.44296,
+            "pool_target_recall": 0.60074,
+            "clips_per_hour": 4.34562,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:5s:5:c": {
+            "cases": 67,
+            "live": 1054,
+            "reference": 1054,
+            "matched": 309,
+            "target_reference": 1350,
+            "target_matched": 357,
+            "candidates": 1054,
+            "pool_target_matched": 357,
+            "hours": 263.2536,
+            "recall": 0.29317,
+            "extra_fraction": 0.70683,
+            "target_recall": 0.26444,
+            "pool_target_recall": 0.26444,
+            "clips_per_hour": 4.00374,
+            "event_to_confirmation_s": {
+              "p50": 82,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 67,
+              "p95": 122
+            }
+          },
+          "twitch:5s:5:peak_percentile": {
+            "cases": 67,
+            "live": 508,
+            "reference": 508,
+            "matched": 176,
+            "target_reference": 1350,
+            "target_matched": 306,
+            "candidates": 508,
+            "pool_target_matched": 306,
+            "hours": 263.2536,
+            "recall": 0.34646,
+            "extra_fraction": 0.65354,
+            "target_recall": 0.22667,
+            "pool_target_recall": 0.22667,
+            "clips_per_hour": 1.9297,
+            "event_to_confirmation_s": {
+              "p50": 72,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 57,
+              "p95": 122
+            }
+          },
+          "twitch:5s:5:bucket_3": {
+            "cases": 67,
+            "live": 1080,
+            "reference": 1080,
+            "matched": 318,
+            "target_reference": 1350,
+            "target_matched": 367,
+            "candidates": 1080,
+            "pool_target_matched": 367,
+            "hours": 263.2536,
+            "recall": 0.29444,
+            "extra_fraction": 0.70556,
+            "target_recall": 0.27185,
+            "pool_target_recall": 0.27185,
+            "clips_per_hour": 4.10251,
+            "event_to_confirmation_s": {
+              "p50": 82,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 67,
+              "p95": 122
+            }
+          },
+          "twitch:5s:5:bucket_4": {
+            "cases": 67,
+            "live": 1089,
+            "reference": 1089,
+            "matched": 326,
+            "target_reference": 1350,
+            "target_matched": 375,
+            "candidates": 1089,
+            "pool_target_matched": 375,
+            "hours": 263.2536,
+            "recall": 0.29936,
+            "extra_fraction": 0.70064,
+            "target_recall": 0.27778,
+            "pool_target_recall": 0.27778,
+            "clips_per_hour": 4.1367,
+            "event_to_confirmation_s": {
+              "p50": 82,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 67,
+              "p95": 122
+            }
+          },
+          "twitch:5s:5:history_20m": {
+            "cases": 67,
+            "live": 1034,
+            "reference": 1034,
+            "matched": 313,
+            "target_reference": 1350,
+            "target_matched": 368,
+            "candidates": 1034,
+            "pool_target_matched": 368,
+            "hours": 263.2536,
+            "recall": 0.30271,
+            "extra_fraction": 0.69729,
+            "target_recall": 0.27259,
+            "pool_target_recall": 0.27259,
+            "clips_per_hour": 3.92777,
+            "event_to_confirmation_s": {
+              "p50": 82,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 67,
+              "p95": 122
+            }
+          },
+          "twitch:5s:10:a": {
+            "cases": 67,
+            "live": 1936,
+            "reference": 1936,
+            "matched": 1135,
+            "target_reference": 2656,
+            "target_matched": 1252,
+            "candidates": 2752,
+            "pool_target_matched": 1405,
+            "hours": 263.2536,
+            "recall": 0.58626,
+            "extra_fraction": 0.41374,
+            "target_recall": 0.47139,
+            "pool_target_recall": 0.52899,
+            "clips_per_hour": 7.35413,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:5s:10:b": {
+            "cases": 67,
+            "live": 1936,
+            "reference": 1936,
+            "matched": 1135,
+            "target_reference": 2656,
+            "target_matched": 1252,
+            "candidates": 2750,
+            "pool_target_matched": 1405,
+            "hours": 263.2536,
+            "recall": 0.58626,
+            "extra_fraction": 0.41374,
+            "target_recall": 0.47139,
+            "pool_target_recall": 0.52899,
+            "clips_per_hour": 7.35413,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:5s:10:c": {
+            "cases": 67,
+            "live": 1772,
+            "reference": 1772,
+            "matched": 779,
+            "target_reference": 2656,
+            "target_matched": 947,
+            "candidates": 1772,
+            "pool_target_matched": 947,
+            "hours": 263.2536,
+            "recall": 0.43962,
+            "extra_fraction": 0.56038,
+            "target_recall": 0.35655,
+            "pool_target_recall": 0.35655,
+            "clips_per_hour": 6.73115,
+            "event_to_confirmation_s": {
+              "p50": 82,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 67,
+              "p95": 122
+            }
+          },
+          "twitch:5s:10:peak_percentile": {
+            "cases": 67,
+            "live": 822,
+            "reference": 822,
+            "matched": 350,
+            "target_reference": 2656,
+            "target_matched": 625,
+            "candidates": 822,
+            "pool_target_matched": 625,
+            "hours": 263.2536,
+            "recall": 0.42579,
+            "extra_fraction": 0.57421,
+            "target_recall": 0.23532,
+            "pool_target_recall": 0.23532,
+            "clips_per_hour": 3.12246,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:5s:10:bucket_3": {
+            "cases": 67,
+            "live": 1851,
+            "reference": 1851,
+            "matched": 852,
+            "target_reference": 2656,
+            "target_matched": 996,
+            "candidates": 1851,
+            "pool_target_matched": 996,
+            "hours": 263.2536,
+            "recall": 0.46029,
+            "extra_fraction": 0.53971,
+            "target_recall": 0.375,
+            "pool_target_recall": 0.375,
+            "clips_per_hour": 7.03124,
+            "event_to_confirmation_s": {
+              "p50": 82,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 67,
+              "p95": 122
+            }
+          },
+          "twitch:5s:10:bucket_4": {
+            "cases": 67,
+            "live": 1870,
+            "reference": 1870,
+            "matched": 882,
+            "target_reference": 2656,
+            "target_matched": 1016,
+            "candidates": 1870,
+            "pool_target_matched": 1016,
+            "hours": 263.2536,
+            "recall": 0.47166,
+            "extra_fraction": 0.52834,
+            "target_recall": 0.38253,
+            "pool_target_recall": 0.38253,
+            "clips_per_hour": 7.10342,
+            "event_to_confirmation_s": {
+              "p50": 82,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 67,
+              "p95": 122
+            }
+          },
+          "twitch:5s:10:history_20m": {
+            "cases": 67,
+            "live": 1708,
+            "reference": 1708,
+            "matched": 731,
+            "target_reference": 2656,
+            "target_matched": 914,
+            "candidates": 1708,
+            "pool_target_matched": 914,
+            "hours": 263.2536,
+            "recall": 0.42799,
+            "extra_fraction": 0.57201,
+            "target_recall": 0.34413,
+            "pool_target_recall": 0.34413,
+            "clips_per_hour": 6.48804,
+            "event_to_confirmation_s": {
+              "p50": 82,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 67,
+              "p95": 122
+            }
+          },
+          "twitch:15s:5:a": {
+            "cases": 67,
+            "live": 1250,
+            "reference": 1250,
+            "matched": 800,
+            "target_reference": 1350,
+            "target_matched": 811,
+            "candidates": 2405,
+            "pool_target_matched": 987,
+            "hours": 263.2536,
+            "recall": 0.64,
+            "extra_fraction": 0.36,
+            "target_recall": 0.60074,
+            "pool_target_recall": 0.73111,
+            "clips_per_hour": 4.74827,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:5:b": {
+            "cases": 67,
+            "live": 1250,
+            "reference": 1250,
+            "matched": 795,
+            "target_reference": 1350,
+            "target_matched": 806,
+            "candidates": 2251,
+            "pool_target_matched": 978,
+            "hours": 263.2536,
+            "recall": 0.636,
+            "extra_fraction": 0.364,
+            "target_recall": 0.59704,
+            "pool_target_recall": 0.72444,
+            "clips_per_hour": 4.74827,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:5:c": {
+            "cases": 67,
+            "live": 1118,
+            "reference": 1118,
+            "matched": 477,
+            "target_reference": 1350,
+            "target_matched": 528,
+            "candidates": 1118,
+            "pool_target_matched": 528,
+            "hours": 263.2536,
+            "recall": 0.42665,
+            "extra_fraction": 0.57335,
+            "target_recall": 0.39111,
+            "pool_target_recall": 0.39111,
+            "clips_per_hour": 4.24686,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:5:peak_percentile": {
+            "cases": 67,
+            "live": 449,
+            "reference": 449,
+            "matched": 194,
+            "target_reference": 1350,
+            "target_matched": 329,
+            "candidates": 449,
+            "pool_target_matched": 329,
+            "hours": 263.2536,
+            "recall": 0.43207,
+            "extra_fraction": 0.56793,
+            "target_recall": 0.2437,
+            "pool_target_recall": 0.2437,
+            "clips_per_hour": 1.70558,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:5:bucket_3": {
+            "cases": 67,
+            "live": 1158,
+            "reference": 1158,
+            "matched": 498,
+            "target_reference": 1350,
+            "target_matched": 538,
+            "candidates": 1158,
+            "pool_target_matched": 538,
+            "hours": 263.2536,
+            "recall": 0.43005,
+            "extra_fraction": 0.56995,
+            "target_recall": 0.39852,
+            "pool_target_recall": 0.39852,
+            "clips_per_hour": 4.3988,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:5:bucket_4": {
+            "cases": 67,
+            "live": 1167,
+            "reference": 1167,
+            "matched": 504,
+            "target_reference": 1350,
+            "target_matched": 545,
+            "candidates": 1167,
+            "pool_target_matched": 545,
+            "hours": 263.2536,
+            "recall": 0.43188,
+            "extra_fraction": 0.56812,
+            "target_recall": 0.4037,
+            "pool_target_recall": 0.4037,
+            "clips_per_hour": 4.43299,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:5:history_20m": {
+            "cases": 67,
+            "live": 1100,
+            "reference": 1100,
+            "matched": 471,
+            "target_reference": 1350,
+            "target_matched": 532,
+            "candidates": 1100,
+            "pool_target_matched": 532,
+            "hours": 263.2536,
+            "recall": 0.42818,
+            "extra_fraction": 0.57182,
+            "target_recall": 0.39407,
+            "pool_target_recall": 0.39407,
+            "clips_per_hour": 4.17848,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:10:a": {
+            "cases": 67,
+            "live": 2069,
+            "reference": 2069,
+            "matched": 1440,
+            "target_reference": 2656,
+            "target_matched": 1533,
+            "candidates": 2405,
+            "pool_target_matched": 1585,
+            "hours": 263.2536,
+            "recall": 0.69599,
+            "extra_fraction": 0.30401,
+            "target_recall": 0.57718,
+            "pool_target_recall": 0.59676,
+            "clips_per_hour": 7.85934,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:10:b": {
+            "cases": 67,
+            "live": 2068,
+            "reference": 2068,
+            "matched": 1440,
+            "target_reference": 2656,
+            "target_matched": 1534,
+            "candidates": 2392,
+            "pool_target_matched": 1580,
+            "hours": 263.2536,
+            "recall": 0.69632,
+            "extra_fraction": 0.30368,
+            "target_recall": 0.57756,
+            "pool_target_recall": 0.59488,
+            "clips_per_hour": 7.85554,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:10:c": {
+            "cases": 67,
+            "live": 1833,
+            "reference": 1833,
+            "matched": 1064,
+            "target_reference": 2656,
+            "target_matched": 1236,
+            "candidates": 1833,
+            "pool_target_matched": 1236,
+            "hours": 263.2536,
+            "recall": 0.58047,
+            "extra_fraction": 0.41953,
+            "target_recall": 0.46536,
+            "pool_target_recall": 0.46536,
+            "clips_per_hour": 6.96287,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:10:peak_percentile": {
+            "cases": 67,
+            "live": 675,
+            "reference": 675,
+            "matched": 339,
+            "target_reference": 2656,
+            "target_matched": 594,
+            "candidates": 675,
+            "pool_target_matched": 594,
+            "hours": 263.2536,
+            "recall": 0.50222,
+            "extra_fraction": 0.49778,
+            "target_recall": 0.22364,
+            "pool_target_recall": 0.22364,
+            "clips_per_hour": 2.56407,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:10:bucket_3": {
+            "cases": 67,
+            "live": 1961,
+            "reference": 1961,
+            "matched": 1199,
+            "target_reference": 2656,
+            "target_matched": 1332,
+            "candidates": 1961,
+            "pool_target_matched": 1332,
+            "hours": 263.2536,
+            "recall": 0.61142,
+            "extra_fraction": 0.38858,
+            "target_recall": 0.50151,
+            "pool_target_recall": 0.50151,
+            "clips_per_hour": 7.44909,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:10:bucket_4": {
+            "cases": 67,
+            "live": 1998,
+            "reference": 1998,
+            "matched": 1239,
+            "target_reference": 2656,
+            "target_matched": 1359,
+            "candidates": 1998,
+            "pool_target_matched": 1359,
+            "hours": 263.2536,
+            "recall": 0.62012,
+            "extra_fraction": 0.37988,
+            "target_recall": 0.51167,
+            "pool_target_recall": 0.51167,
+            "clips_per_hour": 7.58964,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          },
+          "twitch:15s:10:history_20m": {
+            "cases": 67,
+            "live": 1775,
+            "reference": 1775,
+            "matched": 1014,
+            "target_reference": 2656,
+            "target_matched": 1201,
+            "candidates": 1775,
+            "pool_target_matched": 1201,
+            "hours": 263.2536,
+            "recall": 0.57127,
+            "extra_fraction": 0.42873,
+            "target_recall": 0.45218,
+            "pool_target_recall": 0.45218,
+            "clips_per_hour": 6.74255,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 137
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 122
+            }
+          }
+        }
+      },
+      "peak_limit_60s": {
+        "min_coverage": 0.95,
+        "max_peak_seconds": 60,
+        "ablation": true,
+        "examined": {
+          "twitch": 106
+        },
+        "duplicate_cache_files": {
+          "twitch": 1
+        },
+        "exclusions": {
+          "twitch:partial_coverage": 39
+        },
+        "by_platform_density": {
+          "twitch:5s:5:a": {
+            "cases": 67,
+            "live": 1160,
+            "reference": 1160,
+            "matched": 545,
+            "target_reference": 1350,
+            "target_matched": 573,
+            "candidates": 3066,
+            "pool_target_matched": 801,
+            "hours": 263.2536,
+            "recall": 0.46983,
+            "extra_fraction": 0.53017,
+            "target_recall": 0.42444,
+            "pool_target_recall": 0.59333,
+            "clips_per_hour": 4.4064,
+            "event_to_confirmation_s": {
+              "p50": 67,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 52,
+              "p95": 62
+            }
+          },
+          "twitch:5s:5:b": {
+            "cases": 67,
+            "live": 1160,
+            "reference": 1160,
+            "matched": 548,
+            "target_reference": 1350,
+            "target_matched": 576,
+            "candidates": 2993,
+            "pool_target_matched": 801,
+            "hours": 263.2536,
+            "recall": 0.47241,
+            "extra_fraction": 0.52759,
+            "target_recall": 0.42667,
+            "pool_target_recall": 0.59333,
+            "clips_per_hour": 4.4064,
+            "event_to_confirmation_s": {
+              "p50": 67,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 52,
+              "p95": 62
+            }
+          },
+          "twitch:5s:5:c": {
+            "cases": 67,
+            "live": 1059,
+            "reference": 1059,
+            "matched": 292,
+            "target_reference": 1350,
+            "target_matched": 333,
+            "candidates": 1059,
+            "pool_target_matched": 333,
+            "hours": 263.2536,
+            "recall": 0.27573,
+            "extra_fraction": 0.72427,
+            "target_recall": 0.24667,
+            "pool_target_recall": 0.24667,
+            "clips_per_hour": 4.02274,
+            "event_to_confirmation_s": {
+              "p50": 72,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 57,
+              "p95": 62
+            }
+          },
+          "twitch:5s:5:peak_percentile": {
+            "cases": 67,
+            "live": 533,
+            "reference": 533,
+            "matched": 182,
+            "target_reference": 1350,
+            "target_matched": 303,
+            "candidates": 533,
+            "pool_target_matched": 303,
+            "hours": 263.2536,
+            "recall": 0.34146,
+            "extra_fraction": 0.65854,
+            "target_recall": 0.22444,
+            "pool_target_recall": 0.22444,
+            "clips_per_hour": 2.02466,
+            "event_to_confirmation_s": {
+              "p50": 67,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 52,
+              "p95": 62
+            }
+          },
+          "twitch:5s:5:bucket_3": {
+            "cases": 67,
+            "live": 1084,
+            "reference": 1084,
+            "matched": 299,
+            "target_reference": 1350,
+            "target_matched": 340,
+            "candidates": 1084,
+            "pool_target_matched": 340,
+            "hours": 263.2536,
+            "recall": 0.27583,
+            "extra_fraction": 0.72417,
+            "target_recall": 0.25185,
+            "pool_target_recall": 0.25185,
+            "clips_per_hour": 4.1177,
+            "event_to_confirmation_s": {
+              "p50": 72,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 57,
+              "p95": 62
+            }
+          },
+          "twitch:5s:5:bucket_4": {
+            "cases": 67,
+            "live": 1094,
+            "reference": 1094,
+            "matched": 309,
+            "target_reference": 1350,
+            "target_matched": 349,
+            "candidates": 1094,
+            "pool_target_matched": 349,
+            "hours": 263.2536,
+            "recall": 0.28245,
+            "extra_fraction": 0.71755,
+            "target_recall": 0.25852,
+            "pool_target_recall": 0.25852,
+            "clips_per_hour": 4.15569,
+            "event_to_confirmation_s": {
+              "p50": 72,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 57,
+              "p95": 62
+            }
+          },
+          "twitch:5s:5:history_20m": {
+            "cases": 67,
+            "live": 1039,
+            "reference": 1039,
+            "matched": 286,
+            "target_reference": 1350,
+            "target_matched": 335,
+            "candidates": 1039,
+            "pool_target_matched": 335,
+            "hours": 263.2536,
+            "recall": 0.27526,
+            "extra_fraction": 0.72474,
+            "target_recall": 0.24815,
+            "pool_target_recall": 0.24815,
+            "clips_per_hour": 3.94676,
+            "event_to_confirmation_s": {
+              "p50": 72,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 57,
+              "p95": 62
+            }
+          },
+          "twitch:5s:10:a": {
+            "cases": 67,
+            "live": 1971,
+            "reference": 1971,
+            "matched": 1098,
+            "target_reference": 2656,
+            "target_matched": 1201,
+            "candidates": 3066,
+            "pool_target_matched": 1400,
+            "hours": 263.2536,
+            "recall": 0.55708,
+            "extra_fraction": 0.44292,
+            "target_recall": 0.45218,
+            "pool_target_recall": 0.52711,
+            "clips_per_hour": 7.48708,
+            "event_to_confirmation_s": {
+              "p50": 67,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 52,
+              "p95": 62
+            }
+          },
+          "twitch:5s:10:b": {
+            "cases": 67,
+            "live": 1971,
+            "reference": 1971,
+            "matched": 1098,
+            "target_reference": 2656,
+            "target_matched": 1201,
+            "candidates": 3063,
+            "pool_target_matched": 1400,
+            "hours": 263.2536,
+            "recall": 0.55708,
+            "extra_fraction": 0.44292,
+            "target_recall": 0.45218,
+            "pool_target_recall": 0.52711,
+            "clips_per_hour": 7.48708,
+            "event_to_confirmation_s": {
+              "p50": 67,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 52,
+              "p95": 62
+            }
+          },
+          "twitch:5s:10:c": {
+            "cases": 67,
+            "live": 1793,
+            "reference": 1793,
+            "matched": 745,
+            "target_reference": 2656,
+            "target_matched": 890,
+            "candidates": 1793,
+            "pool_target_matched": 890,
+            "hours": 263.2536,
+            "recall": 0.4155,
+            "extra_fraction": 0.5845,
+            "target_recall": 0.33509,
+            "pool_target_recall": 0.33509,
+            "clips_per_hour": 6.81092,
+            "event_to_confirmation_s": {
+              "p50": 72,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 57,
+              "p95": 62
+            }
+          },
+          "twitch:5s:10:peak_percentile": {
+            "cases": 67,
+            "live": 876,
+            "reference": 876,
+            "matched": 378,
+            "target_reference": 2656,
+            "target_matched": 637,
+            "candidates": 876,
+            "pool_target_matched": 637,
+            "hours": 263.2536,
+            "recall": 0.43151,
+            "extra_fraction": 0.56849,
+            "target_recall": 0.23983,
+            "pool_target_recall": 0.23983,
+            "clips_per_hour": 3.32759,
+            "event_to_confirmation_s": {
+              "p50": 67,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 52,
+              "p95": 62
+            }
+          },
+          "twitch:5s:10:bucket_3": {
+            "cases": 67,
+            "live": 1867,
+            "reference": 1867,
+            "matched": 810,
+            "target_reference": 2656,
+            "target_matched": 940,
+            "candidates": 1867,
+            "pool_target_matched": 940,
+            "hours": 263.2536,
+            "recall": 0.43385,
+            "extra_fraction": 0.56615,
+            "target_recall": 0.35392,
+            "pool_target_recall": 0.35392,
+            "clips_per_hour": 7.09202,
+            "event_to_confirmation_s": {
+              "p50": 72,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 57,
+              "p95": 62
+            }
+          },
+          "twitch:5s:10:bucket_4": {
+            "cases": 67,
+            "live": 1885,
+            "reference": 1885,
+            "matched": 830,
+            "target_reference": 2656,
+            "target_matched": 955,
+            "candidates": 1885,
+            "pool_target_matched": 955,
+            "hours": 263.2536,
+            "recall": 0.44032,
+            "extra_fraction": 0.55968,
+            "target_recall": 0.35956,
+            "pool_target_recall": 0.35956,
+            "clips_per_hour": 7.1604,
+            "event_to_confirmation_s": {
+              "p50": 72,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 57,
+              "p95": 62
+            }
+          },
+          "twitch:5s:10:history_20m": {
+            "cases": 67,
+            "live": 1731,
+            "reference": 1731,
+            "matched": 704,
+            "target_reference": 2656,
+            "target_matched": 861,
+            "candidates": 1731,
+            "pool_target_matched": 861,
+            "hours": 263.2536,
+            "recall": 0.4067,
+            "extra_fraction": 0.5933,
+            "target_recall": 0.32417,
+            "pool_target_recall": 0.32417,
+            "clips_per_hour": 6.57541,
+            "event_to_confirmation_s": {
+              "p50": 72,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 57,
+              "p95": 62
+            }
+          },
+          "twitch:15s:5:a": {
+            "cases": 67,
+            "live": 1253,
+            "reference": 1253,
+            "matched": 772,
+            "target_reference": 1350,
+            "target_matched": 783,
+            "candidates": 2512,
+            "pool_target_matched": 968,
+            "hours": 263.2536,
+            "recall": 0.61612,
+            "extra_fraction": 0.38388,
+            "target_recall": 0.58,
+            "pool_target_recall": 0.71704,
+            "clips_per_hour": 4.75967,
+            "event_to_confirmation_s": {
+              "p50": 62,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 47,
+              "p95": 62
+            }
+          },
+          "twitch:15s:5:b": {
+            "cases": 67,
+            "live": 1253,
+            "reference": 1253,
+            "matched": 771,
+            "target_reference": 1350,
+            "target_matched": 782,
+            "candidates": 2334,
+            "pool_target_matched": 959,
+            "hours": 263.2536,
+            "recall": 0.61532,
+            "extra_fraction": 0.38468,
+            "target_recall": 0.57926,
+            "pool_target_recall": 0.71037,
+            "clips_per_hour": 4.75967,
+            "event_to_confirmation_s": {
+              "p50": 62,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 47,
+              "p95": 62
+            }
+          },
+          "twitch:15s:5:c": {
+            "cases": 67,
+            "live": 1120,
+            "reference": 1120,
+            "matched": 458,
+            "target_reference": 1350,
+            "target_matched": 508,
+            "candidates": 1120,
+            "pool_target_matched": 508,
+            "hours": 263.2536,
+            "recall": 0.40893,
+            "extra_fraction": 0.59107,
+            "target_recall": 0.3763,
+            "pool_target_recall": 0.3763,
+            "clips_per_hour": 4.25445,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 62
+            }
+          },
+          "twitch:15s:5:peak_percentile": {
+            "cases": 67,
+            "live": 458,
+            "reference": 458,
+            "matched": 192,
+            "target_reference": 1350,
+            "target_matched": 324,
+            "candidates": 458,
+            "pool_target_matched": 324,
+            "hours": 263.2536,
+            "recall": 0.41921,
+            "extra_fraction": 0.58079,
+            "target_recall": 0.24,
+            "pool_target_recall": 0.24,
+            "clips_per_hour": 1.73977,
+            "event_to_confirmation_s": {
+              "p50": 62,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 47,
+              "p95": 62
+            }
+          },
+          "twitch:15s:5:bucket_3": {
+            "cases": 67,
+            "live": 1161,
+            "reference": 1161,
+            "matched": 476,
+            "target_reference": 1350,
+            "target_matched": 514,
+            "candidates": 1161,
+            "pool_target_matched": 514,
+            "hours": 263.2536,
+            "recall": 0.40999,
+            "extra_fraction": 0.59001,
+            "target_recall": 0.38074,
+            "pool_target_recall": 0.38074,
+            "clips_per_hour": 4.4102,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 62
+            }
+          },
+          "twitch:15s:5:bucket_4": {
+            "cases": 67,
+            "live": 1169,
+            "reference": 1169,
+            "matched": 483,
+            "target_reference": 1350,
+            "target_matched": 523,
+            "candidates": 1169,
+            "pool_target_matched": 523,
+            "hours": 263.2536,
+            "recall": 0.41317,
+            "extra_fraction": 0.58683,
+            "target_recall": 0.38741,
+            "pool_target_recall": 0.38741,
+            "clips_per_hour": 4.44058,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 62
+            }
+          },
+          "twitch:15s:5:history_20m": {
+            "cases": 67,
+            "live": 1101,
+            "reference": 1101,
+            "matched": 455,
+            "target_reference": 1350,
+            "target_matched": 514,
+            "candidates": 1101,
+            "pool_target_matched": 514,
+            "hours": 263.2536,
+            "recall": 0.41326,
+            "extra_fraction": 0.58674,
+            "target_recall": 0.38074,
+            "pool_target_recall": 0.38074,
+            "clips_per_hour": 4.18228,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 62
+            }
+          },
+          "twitch:15s:10:a": {
+            "cases": 67,
+            "live": 2089,
+            "reference": 2089,
+            "matched": 1406,
+            "target_reference": 2656,
+            "target_matched": 1497,
+            "candidates": 2512,
+            "pool_target_matched": 1564,
+            "hours": 263.2536,
+            "recall": 0.67305,
+            "extra_fraction": 0.32695,
+            "target_recall": 0.56363,
+            "pool_target_recall": 0.58886,
+            "clips_per_hour": 7.93531,
+            "event_to_confirmation_s": {
+              "p50": 62,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 47,
+              "p95": 62
+            }
+          },
+          "twitch:15s:10:b": {
+            "cases": 67,
+            "live": 2089,
+            "reference": 2089,
+            "matched": 1408,
+            "target_reference": 2656,
+            "target_matched": 1499,
+            "candidates": 2498,
+            "pool_target_matched": 1559,
+            "hours": 263.2536,
+            "recall": 0.67401,
+            "extra_fraction": 0.32599,
+            "target_recall": 0.56438,
+            "pool_target_recall": 0.58697,
+            "clips_per_hour": 7.93531,
+            "event_to_confirmation_s": {
+              "p50": 62,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 47,
+              "p95": 62
+            }
+          },
+          "twitch:15s:10:c": {
+            "cases": 67,
+            "live": 1840,
+            "reference": 1840,
+            "matched": 1012,
+            "target_reference": 2656,
+            "target_matched": 1183,
+            "candidates": 1840,
+            "pool_target_matched": 1183,
+            "hours": 263.2536,
+            "recall": 0.55,
+            "extra_fraction": 0.45,
+            "target_recall": 0.44541,
+            "pool_target_recall": 0.44541,
+            "clips_per_hour": 6.98946,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 62
+            }
+          },
+          "twitch:15s:10:peak_percentile": {
+            "cases": 67,
+            "live": 699,
+            "reference": 699,
+            "matched": 341,
+            "target_reference": 2656,
+            "target_matched": 599,
+            "candidates": 699,
+            "pool_target_matched": 599,
+            "hours": 263.2536,
+            "recall": 0.48784,
+            "extra_fraction": 0.51216,
+            "target_recall": 0.22553,
+            "pool_target_recall": 0.22553,
+            "clips_per_hour": 2.65523,
+            "event_to_confirmation_s": {
+              "p50": 62,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 47,
+              "p95": 62
+            }
+          },
+          "twitch:15s:10:bucket_3": {
+            "cases": 67,
+            "live": 1975,
+            "reference": 1975,
+            "matched": 1146,
+            "target_reference": 2656,
+            "target_matched": 1278,
+            "candidates": 1975,
+            "pool_target_matched": 1278,
+            "hours": 263.2536,
+            "recall": 0.58025,
+            "extra_fraction": 0.41975,
+            "target_recall": 0.48117,
+            "pool_target_recall": 0.48117,
+            "clips_per_hour": 7.50227,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 62
+            }
+          },
+          "twitch:15s:10:bucket_4": {
+            "cases": 67,
+            "live": 2016,
+            "reference": 2016,
+            "matched": 1186,
+            "target_reference": 2656,
+            "target_matched": 1306,
+            "candidates": 2016,
+            "pool_target_matched": 1306,
+            "hours": 263.2536,
+            "recall": 0.58829,
+            "extra_fraction": 0.41171,
+            "target_recall": 0.49172,
+            "pool_target_recall": 0.49172,
+            "clips_per_hour": 7.65801,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 62
+            }
+          },
+          "twitch:15s:10:history_20m": {
+            "cases": 67,
+            "live": 1783,
+            "reference": 1783,
+            "matched": 969,
+            "target_reference": 2656,
+            "target_matched": 1148,
+            "candidates": 1783,
+            "pool_target_matched": 1148,
+            "hours": 263.2536,
+            "recall": 0.54347,
+            "extra_fraction": 0.45653,
+            "target_recall": 0.43223,
+            "pool_target_recall": 0.43223,
+            "clips_per_hour": 6.77294,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "peak_to_confirmation_s": {
+              "p50": 62,
+              "p95": 62
+            }
+          }
+        }
+      }
+    }
   }
 }

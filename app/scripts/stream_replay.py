@@ -17,10 +17,21 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import analyzer
-from stream.detector import DENSITY_PERCENTILE, MAX_PEAK_SECONDS, WINDOW, DetectorConfig, StreamDetector
+from stream.detector import (
+    DENSITY_PERCENTILE, ID_RETENTION_SECONDS, MAX_PEAK_SECONDS, WINDOW, DetectorConfig, StreamDetector,
+)
 
 WARMUP = 300
 DELAY = 15
+EXPERIMENTS = {
+    "a": {"percentile_basis": "off", "token_capacity": None},
+    "b": {"token_capacity": None},
+    "c": {},
+    "peak_percentile": {"percentile_basis": "peaks"},
+    "bucket_3": {"token_capacity": 3},
+    "bucket_4": {"token_capacity": 4},
+    "history_20m": {"percentile_history_seconds": 1200},
+}
 
 
 def read_cache(path, platform, cache_dir, min_coverage):
@@ -74,6 +85,60 @@ def causal(source, duration, intervals, rows, density, max_peak_seconds=MAX_PEAK
             moments.extend(detector.advance(at))
     moments.extend(detector.finish(duration))
     return moments
+
+
+def observed_bins(duration, intervals, ordered_rows, width):
+    """Prepare sealed bins for replay variants that share the same on-time input."""
+    count = int(duration // width)
+    votes = [{} for _ in range(count)]
+    covered = [0.0] * count
+    seen = {}
+    for row in ordered_rows:
+        at = row["t"]
+        number = int(at // width)
+        if number >= count:
+            break
+        identity = row["id"]
+        if at - seen.get(identity, -math.inf) < ID_RETENTION_SECONDS:
+            continue
+        seen[identity] = at
+        author = row["uid"]
+        votes[number][author] = max(votes[number].get(author, 0), row["weight"])
+    for start, end in intervals:
+        for number in range(int(start // width), min(count, math.ceil(end / width))):
+            begin = number * width
+            covered[number] += min(end, begin + width) - max(start, begin)
+    return list(zip(votes, (seconds / width for seconds in covered)))
+
+
+def replay_bins(source, duration, bins, config):
+    detector = StreamDetector(source, config)
+    moments = []
+    for number, (votes, coverage) in enumerate(bins):
+        detector.clock = min(duration, (number + 1) * config.window_seconds + config.allowed_lateness)
+        candidate = detector._close(number, votes, coverage)
+        if candidate:
+            moments.append(candidate)
+    detector.clock = duration
+    if candidate := detector._confirm():
+        moments.append(candidate)
+    return moments
+
+
+def experimental_runs(source, duration, intervals, rows, peak_limit):
+    """Return chronological or retrospective selections plus their candidate pools."""
+    ordered = sorted(rows, key=lambda row: row["t"])
+    for width in (5, 15):
+        bins = observed_bins(duration, intervals, ordered, width)
+        for density in (5, 10):
+            target = math.ceil((duration - WARMUP) * density / 3600)
+            for name, overrides in EXPERIMENTS.items():
+                config = DetectorConfig(density=density, window_seconds=width,
+                                        max_peak_seconds=peak_limit, **overrides)
+                pool = replay_bins(source, duration, bins, config)
+                moments = (sorted(pool, key=lambda moment: -moment["rank_score"])[:target]
+                           if name in ("a", "b") else pool)
+                yield f"twitch:{width}s:{density}:{name}", target, moments, pool
 
 
 def batch(source, platform, duration, intervals, rows, top_n, directory):
@@ -137,14 +202,17 @@ def rate(numerator, denominator):
     return round(numerator / denominator, 5) if denominator else None
 
 
-def evaluate(cache_dirs, min_coverage, max_peak_seconds=MAX_PEAK_SECONDS):
+def evaluate(cache_dirs, min_coverage, max_peak_seconds=MAX_PEAK_SECONDS, ablation=False):
     totals = {}
     cases = []
     examined = Counter()
     exclusions = Counter()
     duplicate_files = Counter()
     with tempfile.TemporaryDirectory(prefix="peakclip-replay-") as temp:
-        for platform, pattern in (("twitch", "chat_*.json"), ("kick", "kick_chat_*.json")):
+        platforms = [("twitch", "chat_*.json")]
+        if not ablation:
+            platforms.append(("kick", "kick_chat_*.json"))
+        for platform, pattern in platforms:
             sources = {}
             for directory in cache_dirs:
                 for path in directory.glob(pattern):
@@ -175,23 +243,33 @@ def evaluate(cache_dirs, min_coverage, max_peak_seconds=MAX_PEAK_SECONDS):
                     versions, key=lambda version: (version[2], len(version[3])))
                 for row in rows:
                     row["weight"] = analyzer.message_weight(row["text"])
-                live = {d: causal(case_id, duration, intervals, rows, d, max_peak_seconds)
-                        for d in DENSITY_PERCENTILE}
-                target = {d: math.ceil((duration - WARMUP) * d / 3600) for d in live}
-                top_n = max(max(target.values()), max(map(len, live.values())))
+                if ablation:
+                    runs = list(experimental_runs(case_id, duration, intervals, rows, max_peak_seconds))
+                else:
+                    runs = []
+                    for density in DENSITY_PERCENTILE:
+                        moments = causal(case_id, duration, intervals, rows, density, max_peak_seconds)
+                        target = math.ceil((duration - WARMUP) * density / 3600)
+                        runs.append((f"{platform}:{density}", target, moments, moments))
+                top_n = max(max(target, len(moments)) for _, target, moments, _ in runs)
                 reference = batch(case_id, platform, duration, intervals, rows, top_n, temp)
                 metrics = {}
-                for density, moments in live.items():
-                    key = f"{platform}:{density}"
+                for key, target, moments, pool in runs:
+                    metric_key = key if ablation else int(key.rsplit(":", 1)[1])
                     aggregate = totals.setdefault(key, {"cases": 0, "live": 0, "reference": 0,
                         "matched": 0, "target_reference": 0, "target_matched": 0,
-                        "hours": 0.0, "event_lag": [], "confirmation_delay": []})
+                        "candidates": 0, "pool_target_matched": 0, "hours": 0.0,
+                        "event_lag": [], "confirmation_delay": []})
                     equal = reference[:len(moments)]
-                    fixed = reference[:target[density]]
-                    metrics[density] = {"live": len(moments), "reference": len(equal),
+                    fixed = reference[:target]
+                    measured = {"live": len(moments), "reference": len(equal),
                         "matched": match_count(moments, equal), "target_reference": len(fixed),
                         "target_matched": match_count(moments, fixed)}
-                    for name, value in metrics[density].items():
+                    measured["candidates"] = len(pool)
+                    measured["pool_target_matched"] = (measured["target_matched"] if pool is moments
+                                                        else match_count(pool, fixed))
+                    metrics[metric_key] = measured
+                    for name, value in measured.items():
                         aggregate[name] += value
                     aggregate["cases"] += 1
                     aggregate["hours"] += (duration - WARMUP) / 3600
@@ -207,12 +285,13 @@ def evaluate(cache_dirs, min_coverage, max_peak_seconds=MAX_PEAK_SECONDS):
             "recall": rate(total["matched"], total["reference"]),
             "extra_fraction": rate(total["live"] - total["matched"], total["live"]),
             "target_recall": rate(total["target_matched"], total["target_reference"]),
+            "pool_target_recall": rate(total["pool_target_matched"], total["target_reference"]),
             "clips_per_hour": rate(total["live"], total["hours"]),
             "event_to_confirmation_s": percentiles(total.pop("event_lag")),
             "peak_to_confirmation_s": percentiles(total.pop("confirmation_delay")),
             "hours": round(total["hours"], 4),
         })
-    return {"min_coverage": min_coverage, "max_peak_seconds": max_peak_seconds,
+    return {"min_coverage": min_coverage, "max_peak_seconds": max_peak_seconds, "ablation": ablation,
             "examined": dict(examined), "duplicate_cache_files": dict(duplicate_files),
             "exclusions": dict(exclusions), "by_platform_density": totals, "cases": cases}
 
@@ -223,12 +302,13 @@ def main():
                         help="cache directory, repeat to include legacy data")
     parser.add_argument("--min-coverage", default=0.95, type=float)
     parser.add_argument("--peak-limit", default=MAX_PEAK_SECONDS, type=int)
+    parser.add_argument("--ablation", action="store_true", help="compare Twitch detector variants")
     parser.add_argument("--report", required=True, type=Path)
     args = parser.parse_args()
     if (not all(path.is_dir() for path in args.cache_dir) or not 0 < args.min_coverage <= 1
-            or not WINDOW <= args.peak_limit <= MAX_PEAK_SECONDS):
+            or not (15 if args.ablation else WINDOW) <= args.peak_limit <= MAX_PEAK_SECONDS):
         parser.error("invalid cache directory, coverage or peak limit")
-    report = evaluate(args.cache_dir, args.min_coverage, args.peak_limit)
+    report = evaluate(args.cache_dir, args.min_coverage, args.peak_limit, args.ablation)
     args.report.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(json.dumps({key: value for key, value in report.items() if key != "cases"}, indent=2))
 

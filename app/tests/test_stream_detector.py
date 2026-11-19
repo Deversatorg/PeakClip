@@ -6,7 +6,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+from stream_replay import observed_bins, replay_bins
 from stream.detector import DetectorConfig, StreamDetector
 
 
@@ -120,6 +122,72 @@ class StreamDetectorTests(unittest.TestCase):
             target.message("325-0", "duplicate-not-an-author", "KEKW 😂", 325, 326)
         self.assertEqual(original.advance(370), restored.advance(370))
         self.assertEqual(original.snapshot(), restored.snapshot())
+
+    def test_fifteen_second_windows_take_the_best_vote_per_author(self):
+        target = detector(window_seconds=15)
+        target.message("a", "one", "", 300, 300)
+        target.message("b", "two", "", 305, 305)
+        target.message("c", "one", "KEKW 😂", 309, 309)
+        target.message("d", "three", "", 314, 314)
+        emitted = target.advance(350)
+        self.assertEqual(emitted[0]["peak_seconds"], 300)
+        self.assertEqual(emitted[0]["unique_chatters"], 3)
+        self.assertEqual(emitted[0]["raw_score"], 7)
+
+    def test_confirmed_peak_percentile_uses_only_previous_peaks(self):
+        target = detector(percentile_basis="peaks", token_capacity=None)
+        emitted = spike(target, 305, count=8) + target.advance(355)
+        emitted += spike(target, 365, count=5) + target.advance(415)
+        emitted += spike(target, 430, count=10) + target.advance(480)
+        self.assertEqual([moment["peak_seconds"] for moment in emitted], [305, 430])
+        self.assertEqual(len(target.confirmed_ranks), 3)
+
+    def test_longer_rank_warmup_applies_the_higher_z_threshold(self):
+        target = detector(percentile_history_seconds=1200)
+        emitted = spike(target, 305, count=3, text="plain") + target.advance(350)
+        self.assertEqual(emitted, [])
+        emitted = spike(target, 1205, count=3, text="plain") + target.advance(1250)
+        self.assertEqual([moment["peak_seconds"] for moment in emitted], [1205])
+
+    def test_larger_bucket_allows_a_burst_after_quiet_period(self):
+        counts = []
+        for capacity in (2, 3, 4, None):
+            target = detector(token_capacity=capacity)
+            emitted = []
+            for at in (4800, 4860, 4920, 4980, 5040):
+                emitted.extend(spike(target, at) + target.advance(at + 50))
+            counts.append(len(emitted))
+        self.assertEqual(counts, [2, 3, 4, 5])
+
+    def test_prepared_bins_match_streaming_clock_with_partial_coverage(self):
+        intervals = [(0, 321.5), (342.5, 413)]
+        messages = [
+            {"t": float(at), "id": f"{at}-{index}", "uid": f"user{index}", "weight": 5}
+            for at in (305, 375, 395)
+            for index in range(4)
+        ]
+        for width in (5, 15):
+            with self.subTest(width=width):
+                config = DetectorConfig(window_seconds=width, token_capacity=None)
+                online = StreamDetector("safe", config)
+                events = [(start, 0, None) for start, _ in intervals]
+                events += [(end, 1, None) for _, end in intervals]
+                events += [(row["t"], 2, row) for row in messages]
+                events += [(at + config.allowed_lateness, 3, None)
+                           for at in range(width, 412, width)]
+                emitted = []
+                for at, kind, row in sorted(events, key=lambda event: event[:2]):
+                    if kind <= 1:
+                        emitted.extend(online.set_connected(kind == 0, at))
+                    elif kind == 2:
+                        emitted.extend(online.weighted_message(
+                            row["id"], row["uid"], row["weight"], at, at))
+                    else:
+                        emitted.extend(online.advance(at))
+                emitted.extend(online.finish(413))
+                offline = replay_bins("safe", 413, observed_bins(413, intervals, messages, width), config)
+                self.assertTrue(emitted)
+                self.assertEqual(offline, emitted)
 
 
 if __name__ == "__main__":
