@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from .segments import TIME_EPSILON, SegmentKey, on_disk
+from .segments import TIME_EPSILON, SegmentKey, disk_context, on_disk
 
 MAX_BITRATE = 10_000_000
 MAX_PLAYLIST = 2 * 1024**2
@@ -422,7 +422,8 @@ class HlsRecorder:
 
     async def poll_once(self):
         async with self._poll_lock:
-            return await self._poll_once()
+            async with disk_context(self.store.batch_index()):
+                return await self._poll_once()
 
     async def _poll_once(self):
         if self.ended:
@@ -553,14 +554,6 @@ class HlsRecorder:
                 self.store.checkpoint(self.state)
         await on_disk(save)
 
-    @asynccontextmanager
-    async def _stage(self):
-        stage = self.store.stage(self.segment_limit)
-        try:
-            yield await on_disk(stage.__enter__)
-        finally:
-            await on_disk(stage.__exit__, None, None, None)
-
     async def _ingest(self, item, generation, ads, metrics):
         key = SegmentKey(self.store.broadcast_id, generation, item.seq)
         start = item.pdt - self.t0
@@ -582,7 +575,7 @@ class HlsRecorder:
         if not reason:
             try:
                 init = await self._read_init(item, generation)
-                async with self._stage() as output:
+                async with disk_context(self.store.stage(self.segment_limit)) as output:
                     async with self.http.body(item.url, self.segment_limit) as chunks:
                         async for chunk in chunks:
                             await on_disk(output.write, chunk)

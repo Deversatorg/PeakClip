@@ -11,7 +11,7 @@ import re
 import shutil
 import tempfile
 from collections import Counter, deque
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from threading import RLock
@@ -33,6 +33,14 @@ async def on_disk(function, *args, **kwargs):
             await task
         finally:
             raise
+
+
+@asynccontextmanager
+async def disk_context(manager):
+    try:
+        yield await on_disk(manager.__enter__)
+    finally:
+        await on_disk(manager.__exit__, None, None, None)
 
 
 class SegmentError(RuntimeError):
@@ -143,6 +151,9 @@ class SegmentStore:
         self._lock = RLock()
         self._readers = Counter()
         self._index_writes = deque(maxlen=8192)
+        self._batch_depth = 0
+        self._dirty_index = False
+        self._durable_files = set()
         self._partial = self.peak_bytes = 0
         self._records, self._pins, self._timeline = {}, {}, {}
         self._edge = None
@@ -183,6 +194,19 @@ class SegmentStore:
                 raise SegmentError("t0_changed")
             self._persist(timeline=dict(timeline))
 
+    @contextmanager
+    def batch_index(self):
+        """Publish at poll end. Pins and a budget-driven reclaim can flush earlier."""
+        with self._lock:
+            self._batch_depth += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._batch_depth -= 1
+                if not self._batch_depth:
+                    self._flush()
+
     def advance(self, end):
         if not math.isfinite(end):
             raise ValueError("invalid live edge")
@@ -201,7 +225,7 @@ class SegmentStore:
         if not isinstance(moment_id, str) or not moment_id:
             raise ValueError("invalid moment ID")
         with self._lock:
-            self._persist(pins={**self._pins, moment_id: (start, end)})
+            self._persist(pins={**self._pins, moment_id: (start, end)}, force=True)
             self._prune()
 
     def release(self, moment_id):
@@ -209,7 +233,7 @@ class SegmentStore:
             if moment_id in self._pins:
                 pins = dict(self._pins)
                 del pins[moment_id]
-                self._persist(pins=pins)
+                self._persist(pins=pins, force=True)
             self._prune()
 
     @contextmanager
@@ -340,6 +364,7 @@ class SegmentStore:
     def _reserve(self, count):
         if self._bytes + self._partial + count > self.byte_budget:
             self._prune()
+            self._flush()
         if self._bytes + self._partial + count > self.byte_budget:
             raise SegmentError("budget_exceeded")
 
@@ -368,21 +393,32 @@ class SegmentStore:
         self._remove_orphans()
 
     def _remove_orphans(self):
-        referenced = set(self._readers)
-        for item in self._records.values():
-            referenced.update((item.file, item.init))
+        referenced = self._references(self._records) | self._durable_files | self._readers.keys()
         for name in self._files.keys() - referenced:
             self._remove(name)
 
-    def _persist(self, *, records=None, pins=None, timeline=None):
-        started = perf_counter()
+    @staticmethod
+    def _references(records):
+        return {name for item in records.values() for name in (item.file, item.init) if name}
+
+    def _flush(self):
+        if self._dirty_index:
+            self._persist(force=True)
+        self._remove_orphans()
+
+    def _persist(self, *, records=None, pins=None, timeline=None, force=False):
         records = self._records if records is None else records
         pins = self._pins if pins is None else pins
         timeline = self._timeline if timeline is None else timeline
-        payload = {"version": 1, "broadcast_id": self.broadcast_id, "edge": self._edge,
-                   "timeline": timeline, "pins": pins, "records": [asdict(item) for item in records.values()]}
-        self._atomic_write(self.index, json.dumps(payload, separators=(",", ":"), allow_nan=False).encode())
-        self._index_writes.append((perf_counter() - started) * 1000)
+        defer = self._batch_depth and not force
+        if not defer:
+            started = perf_counter()
+            payload = {"version": 1, "broadcast_id": self.broadcast_id, "edge": self._edge,
+                       "timeline": timeline, "pins": pins, "records": [asdict(item) for item in records.values()]}
+            self._atomic_write(self.index, json.dumps(payload, separators=(",", ":"), allow_nan=False).encode())
+            self._index_writes.append((perf_counter() - started) * 1000)
+            self._durable_files = self._references(records)
+        self._dirty_index = bool(defer)
         self._records, self._pins, self._timeline = records, pins, timeline
 
     @staticmethod
@@ -415,6 +451,7 @@ class SegmentStore:
                 self._check_segment(key, item.start, item.end)
                 if any(name and not BLOB.fullmatch(name) for name in (item.file, item.init)):
                     raise SegmentError("invalid_index")
+                self._durable_files.update(name for name in (item.file, item.init) if name)
                 if (item.file and self._files.get(item.file) != item.size
                         or item.init and self._files.get(item.init) != item.init_size):
                     item = replace(item, file=None, size=0, init=None, init_size=0, gap="missing_segment")

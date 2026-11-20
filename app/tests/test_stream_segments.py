@@ -1,6 +1,7 @@
 """Disk quota, pin lifetime, crash recovery, and window assembly."""
 
 import sys
+import json
 import tempfile
 import threading
 import unittest
@@ -60,6 +61,52 @@ class SegmentStoreTests(unittest.TestCase):
             with store.stage(20) as pending:
                 pending.write(b"+")
         self.assertEqual(store.bytes_used, 8)
+
+    def test_publishing_a_batch_keeps_last_durable_segments_until_index_switch(self):
+        store = self.store(ring_seconds=2)
+        first = self.emit(store, 0)
+        committed = store.index.read_bytes()
+        with store.batch_index():
+            self.emit(store, 1)
+            self.emit(store, 2)
+            self.assertEqual(store.index.read_bytes(), committed)
+            self.assertTrue((store.data / first.file).is_file())
+            self.assertEqual(len(store.index_writes_ms), 1)
+        self.assertEqual(len(store.index_writes_ms), 2)
+        self.assertFalse((store.data / first.file).exists())
+        self.assertEqual([item.key.seq for item in self.store().records], [1, 2])
+
+    def test_batch_can_checkpoint_before_reclaiming_budget_and_pins_are_durable(self):
+        store = self.store(ring_seconds=2, byte_budget=8)
+        old = self.emit(store, 0)
+        self.emit(store, 1)
+        with store.batch_index():
+            self.emit(store, 2)
+            self.assertFalse((store.data / old.file).exists())
+            self.assertEqual(store.bytes_used, 8)
+            store.pin("moment", 1, 3)
+            self.assertEqual(json.loads(store.index.read_text())["pins"], {"moment": [1, 3]})
+        self.assertEqual([item.key.seq for item in store.records], [1, 2])
+        self.assertEqual(store.peak_bytes, 8)
+
+    def test_failed_batch_publish_leaves_a_valid_previous_checkpoint(self):
+        store = self.store(ring_seconds=1)
+        old = self.emit(store, 0)
+        write = store._atomic_write
+
+        def fail_index(path, data):
+            if path == store.index:
+                raise OSError("simulated batch failure")
+            write(path, data)
+
+        with patch.object(store, "_atomic_write", side_effect=fail_index):
+            with self.assertRaisesRegex(OSError, "batch failure"):
+                with store.batch_index():
+                    self.emit(store, 1)
+        self.assertTrue((store.data / old.file).exists())
+        resumed = self.store(ring_seconds=1)
+        self.assertEqual(resumed.records, (old,))
+        self.assertEqual({item.name for item in resumed.data.iterdir()}, {old.file})
 
     def test_unfinished_or_missing_files_are_reconciled_on_restart(self):
         store = self.store()
