@@ -552,7 +552,7 @@ function HistoryRun({
   const liveInfo = run.live || null;
   const isLive = !!liveInfo;
   const stream = run.kind === 'stream';
-  const streamEnd = STREAM_END_LABELS[run.endReason];
+  const streamEnd = stream && !isLive ? STREAM_END_LABELS[run.endReason] || STREAM_END_LABELS.watcher_lost : null;
   const sourceUrl = run.sourceUrl || (run.title && run.title.startsWith('http') ? run.title : null);
   const live = run.clips.filter((clip) => !goneClips.has(clipRef(run.runId, clip.key)));
   const favorites = live.filter((clip) => clip.favorite).length;

@@ -1375,8 +1375,8 @@ test('лайв: канал, публикация по одному, остано
       page.waitForResponse(response => response.url().endsWith('/api/jobs') && response.request().method() === 'POST'),
       page.getByRole('button', { name: 'Нарезать ещё и запись эфира?' }).click(),
     ]);
-    assert.deepEqual([archive.url, archive.mode, archive.source_stream_job_id, archive.resolution],
-      [archiveUrl, 'highlights', job.job_id, '1080p']);
+    assert.deepEqual([archive.url, archive.mode, archive.source_stream_job_id, archive.resolution, archive.ignore_start],
+      [archiveUrl, 'highlights', job.job_id, '1080p', 0]);
     await page.goto(site.base + '/profile', { waitUntil: 'domcontentloaded' });
     await page.getByText(/Лайв · Остановлено вами/).waitFor();
     assert.deepEqual(mock.errors, []);

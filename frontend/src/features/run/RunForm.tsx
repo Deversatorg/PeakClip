@@ -93,7 +93,7 @@ export default function RunForm() {
     const params = controller.run.snapshot?.job.params
     if (!liveJobId || !archive || (params?.platform !== 'twitch' && params?.platform !== 'kick')) return
     const form: RunFormState = { ...DEFAULT_FORM, mode: 'highlights', url: archive.url,
-      platform: params.platform, method: 'off', cutQuality: 'standard',
+      platform: params.platform, method: 'off', cutQuality: 'standard', ignoreStart: 0, ignoreEnd: 0,
       maxDuration: params.max_duration ?? DEFAULT_FORM.maxDuration,
       vertical: params.vertical || 'off', resolution: params.resolution || '1080p',
       burnSubs: params.burn_subs, subtitleStyle: params.subtitle_style,
