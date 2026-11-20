@@ -230,7 +230,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     setCancelError(t('err_cancel_failed', 'Остановить не получилось: сервер не ответил. Попробуйте ещё раз.'))
   }, [cancelling, t])
 
-  return { run, ready, sending, cancelling, error, resend, note, watchEvent, logs, cancelError, liveEnabled, submitForm,
+  return { run, ready, sending, cancelling, error, resend, note, watchEvent, logs, cancelError, submitForm,
     healthNote: healthNotice(health, t),
     quotaHint: quota.hint?.text || null, limits: quota.limits, launch, cancel, setStaged,
   }

@@ -9,6 +9,7 @@ import ParamsCard from './ParamsCard'
 import SourceCard from './SourceCard'
 import { usePlatform } from './usePlatform'
 import { useRunController } from './useRunController'
+import { useHealth } from './useHealth'
 import { useRetryRestore } from './useRetryRestore'
 import { useEditorHost } from '../clip-editor/editorHost'
 import RunActions from './RunActions'
@@ -28,7 +29,9 @@ export default function RunForm() {
   const devMode = useDevMode()
   const { platform, setPlatform } = usePlatform()
   const previousPlatform = useRef(platform)
-  const [state, setState] = useState<RunFormState>(() => ({ ...DEFAULT_FORM, sourceCredit: readSourceCredit() }))
+  const liveEnabled = useHealth().data?.stream === true
+  const [draft, setState] = useState<RunFormState>(() => ({ ...DEFAULT_FORM, sourceCredit: readSourceCredit() }))
+  const state: RunFormState = !liveEnabled && draft.mode === 'stream' ? { ...draft, mode: 'highlights' } : draft
   const [youtubeDuration, setYoutubeDuration] = useState<number | null>(null)
   const onSourceInfo = useCallback((info: SourceInfo | null) => setYoutubeDuration(info?.duration ?? null), [])
   const editor = useEditorHost()
@@ -54,18 +57,15 @@ export default function RunForm() {
   const onChange = useCallback((patch: Partial<RunFormState>) => {
     if (patch.url !== undefined || patch.platform !== undefined) setYoutubeDuration(null)
     setState(previous => {
-      const next = reduceForm(previous, patch)
+      const visible = !liveEnabled && previous.mode === 'stream' ? { ...previous, mode: 'highlights' as const } : previous
+      const next = reduceForm(visible, patch)
       if ((patch.url !== undefined && patch.url !== previous.url) ||
         (patch.platform !== undefined && patch.platform !== previous.platform)) next.audioLanguage = undefined
       if (patch.top !== undefined && patch.candidateCount === undefined && !devMode)
         next.candidateCount = autoPool(next, devMode)
       return next
     })
-  }, [devMode])
-  useEffect(() => {
-    if (controller.liveEnabled) return
-    setState(previous => previous.mode === 'stream' ? { ...previous, mode: 'highlights' } : previous)
-  }, [controller.liveEnabled])
+  }, [devMode, liveEnabled])
   useEffect(() => {
     if (liveJobId && window.location.hash === '#status-section')
       document.getElementById('status-section')?.scrollIntoView?.({ block: 'start' })
