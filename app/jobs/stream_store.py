@@ -233,7 +233,7 @@ def moment_buffer(row, max_duration):
     return highlight_buffer_window(row.event_s, row.clip_start_s, row.clip_end_s, max_duration)
 
 
-def mark_ready(db, job_id, token, moment_id, *, max_duration):
+def mark_ready(db, job_id, token, moment_id, *, max_duration, record_head_s=None):
     session = _lock_session(db, job_id)
     now = _now(db)
     if not _owns(session, token, now):
@@ -248,6 +248,8 @@ def mark_ready(db, job_id, token, moment_id, *, max_duration):
         return False
     if row.status == "ready":
         return True
+    if session.record_end_s is None and record_head_s is not None:
+        session.record_head_s = max(session.record_head_s, _number(record_head_s, "record_head_s"))
     if session.record_end_s is None and moment_buffer(row, max_duration)[1] > session.record_head_s:
         return False
     # The cutter clamps at the observed boundary and verifies minimum length.

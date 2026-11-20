@@ -29,8 +29,6 @@ import youtube_captions
 import subtitles as subs
 
 # --- Level 1 tuning constants -------------------------------------------------
-PRE_ROLL = 25          # seconds downloaded before the event (room for the setup)
-POST_ROLL = 15         # seconds downloaded after event+max_duration (room for reaction)
 PADDING = 0.3          # seconds of breathing room added to each boundary
 SETUP_LEAD = 6         # lead-in before the chat reaction starts (chat reacts AFTER
                        # the punchline, so the setup sits just before the spike)

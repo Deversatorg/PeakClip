@@ -434,6 +434,20 @@ class StreamStoreTests(unittest.TestCase):
             self.assertIsNone(self.store.claim_session(db, job, "other"))
         self.assertIsNotNone(self.claim_session(job))
 
+    def test_crashed_watcher_can_be_reclaimed_after_lease_expiry(self):
+        job, old = self.running()
+        self.assertIsNone(self.claim_session(job))
+        with self.factory.begin() as db:
+            db.execute(update(self.Session).where(self.Session.job_id == job)
+                       .values(lease_until=func.now() - timedelta(seconds=1)))
+        new = self.claim_session(job)
+        self.assertIsNotNone(new)
+        self.assertNotEqual(old, new)
+        with self.factory.begin() as db:
+            self.assertIsNone(self.store.renew_session(db, job, old, record_head_s=500))
+            self.assertTrue(self.store.renew_session(db, job, new, record_head_s=80))
+            self.assertEqual(db.get(self.Session, job).record_head_s, 100)
+
     def test_z_migration_round_trip_and_data_guard(self):
         self.make_job()
         denied = self.alembic("downgrade", BASE_REVISION, check=False)

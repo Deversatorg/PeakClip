@@ -157,6 +157,7 @@ class SegmentStore:
         self._partial = self.peak_bytes = 0
         self._records, self._pins, self._timeline = {}, {}, {}
         self._edge = None
+        self._durable_head = 0.0
         self._files = {path.name: path.stat().st_size for path in self.data.iterdir()
                        if BLOB.fullmatch(path.name) and path.is_file()}
         self._bytes = sum(self._files.values())
@@ -177,6 +178,30 @@ class SegmentStore:
     def index_writes_ms(self):
         with self._lock:
             return tuple(self._index_writes)
+
+    @property
+    def durable_head(self):
+        """Last indexed media or gap endpoint, independent of ring eviction."""
+        with self._lock:
+            return self._durable_head
+
+    def sync_pins(self, pins, *, discard_unpinned=False):
+        """Reconcile the spool with one snapshot of pending database rows."""
+        for start, end in pins.values():
+            _span(start, end)
+        pins = {key: tuple(span) for key, span in pins.items()}
+        with self._lock:
+            records = self._records
+            if discard_unpinned:
+                records = {key: row for key, row in records.items()
+                           if row.file in self._readers
+                           or any(_intersects(start, end, row) for start, end in pins.values())}
+            if records != self._records or pins != self._pins:
+                self._persist(records=records, pins=pins, force=True)
+            if not discard_unpinned:
+                self._prune()
+            else:
+                self._remove_orphans()
 
     @property
     def records(self):
@@ -418,11 +443,13 @@ class SegmentStore:
         defer = self._batch_depth and not force
         if not defer:
             started = perf_counter()
-            payload = {"version": 1, "broadcast_id": self.broadcast_id, "edge": self._edge,
+            head = max(self._durable_head, max((row.end for row in records.values()), default=0.0))
+            payload = {"version": 1, "broadcast_id": self.broadcast_id, "edge": self._edge, "head": head,
                        "timeline": timeline, "pins": pins, "records": [asdict(item) for item in records.values()]}
             self._atomic_write(self.index, json.dumps(payload, separators=(",", ":"), allow_nan=False).encode())
             self._index_writes.append((perf_counter() - started) * 1000)
             self._durable_files = self._references(records)
+            self._durable_head = head
         self._dirty_index = bool(defer)
         self._records, self._pins, self._timeline = records, pins, timeline
 
@@ -462,6 +489,7 @@ class SegmentStore:
                     item = replace(item, file=None, size=0, init=None, init_size=0, gap="missing_segment")
                     dirty = True
                 records[key] = item
+            self._durable_head = payload.get("head", max((row.end for row in records.values()), default=0.0))
             if dirty:
                 self._persist(records=records)
             else:
