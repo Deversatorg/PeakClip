@@ -27,6 +27,7 @@ export function clipTileModel(c: Clip, i: number, tr: Record<string, string>, wa
     opts.twin.source === 'ml' ? 'Также в топе ML' : 'Также в топе чата') })
   if (wantVertical && !vertical) marks.push({ kind: 'warn', text: t('js_vert_failed', '9:16 не вышло') })
   if (c.added_by === 'extend') marks.push({ kind: 'new', text: t('js_clip_new', 'Новый') })
+  if (c.already_from_live === true) marks.push({ text: t('stream_already_cut', 'Уже есть из лайва') })
   if (c.weak) marks.push({
     text: t('js_clip_weak', 'Момент слабее'),
     title: t('js_clip_weak_h', 'Сильные моменты прогона закончились — этот нашёлся повторным поиском'),

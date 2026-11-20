@@ -631,6 +631,9 @@ def job_moments(job_id: str, user=Depends(current_user)):
 @router.post("/api/jobs", status_code=202)
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
+    if req.source_stream_job_id is not None and (
+            req.mode != "highlights" or req.platform not in ("twitch", "kick") or not store.service_mode()):
+        raise HTTPException(422, "invalid_stream_archive")
     if req.mode == "stream":
         if not store.service_mode():
             raise HTTPException(501, "stream_requires_service")

@@ -142,6 +142,11 @@ def create(req, user, unmetered=False, *, idempotency=None, admit=None, stream_s
             if queued_count >= settings.queue_max_waiting:
                 raise HTTPException(503, "queue_full", headers={"Retry-After": "30"})
 
+        if req.source_stream_job_id is not None:
+            from jobs.stream_archive import source_job
+
+            if source_job(db, req.source_stream_job_id, owner.id, req.platform, req.url) is None:
+                raise HTTPException(404, "stream_archive_not_found")
         if admit is not None:
             admit(db)
 
