@@ -337,7 +337,7 @@ def active_run(user):
     with _session() as db:
         sweep_stale(db)
         job = db.execute(
-            select(Job).where(Job.user_id == user.id, Job.kind == "run",
+            select(Job).where(Job.user_id == user.id, Job.kind.in_(("run", "stream")),
                               Job.status.in_(ACTIVE))
             .order_by(Job.queued_at.desc()).limit(1)
         ).scalar_one_or_none()
@@ -349,13 +349,25 @@ def active_run(user):
         ).scalar()
         # Оценку, как и звезду, ставят и по ходу нарезки.
         ratings = clip_feedback.ratings_for(db, user.id, [job.id]).get(job.id)
+        stream_progress = None
+        if job.kind == "stream":
+            from jobs.stream_status import public_progress
 
-    progress = (job.progress or {}) if job.status == "publishing" else (
-        bus.read_progress(str(job.id)) or {})
+            stream_progress = public_progress(db, job)
+
+    if stream_progress is not None:
+        progress = stream_progress
+    elif job.status == "publishing":
+        progress = job.progress or {}
+    else:
+        progress = bus.read_progress(str(job.id)) or {}
     signed, _plot = links.sign(clips, None, user.id)
     run = _run(job, signed, progress=progress, ratings=ratings)
     run["status"] = job.status
     run["live"] = _live(job, progress)
+    if stream_progress is not None:
+        run["live"].update(stage=stream_progress["stage"], expected=None,
+                           moments=stream_progress["moments"]["found"])
     run["expiresAt"] = expires.isoformat() if expires else None
     return run
 

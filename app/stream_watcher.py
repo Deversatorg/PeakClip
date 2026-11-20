@@ -73,7 +73,9 @@ def _claim(db, host_id):
         token = stream_store.claim_session(db, job_id, host_id)
         if token is not None:
             job = db.get(Job, job_id)
-            return job_id, token, job.platform, job.source_url, job.started_at.timestamp(), dict(job.params)
+            params = dict(job.params)
+            params["_expected_broadcast_id"] = ((job.facts or {}).get("stream") or {}).get("broadcast_id")
+            return job_id, token, job.platform, job.source_url, job.started_at.timestamp(), params
     return None
 
 
@@ -118,6 +120,12 @@ class Recording:
                  db=db_call, on_ready=None):
         self.job_id, self.token, self.started_at = job_id, token, started_at
         self.max_duration = int(params.get("max_duration", 45))
+        self.expected_broadcast_id = params.get("_expected_broadcast_id")
+        self.source = None
+        self.source_state = self.chat_state = "reconnecting"
+        self.disk_low = False
+        self.quality = None
+        self.message_times = deque(maxlen=100_000)
         self.folder, self.shutdown, self.db = folder, shutdown, db
         self.on_ready = on_ready
         self.state_path = folder / "recording.json"
@@ -132,11 +140,24 @@ class Recording:
         return max(0.0, time.time() - self.t0,
                    self.detector.clock if self.detector is not None else 0.0)
 
+    def telemetry(self):
+        edge = time.monotonic() - 60
+        while self.message_times and self.message_times[0] <= edge:
+            self.message_times.popleft()
+        started = self.source.started_at if self.source else None
+        elapsed = self.elapsed()
+        return {"elapsed_s": round(elapsed, 1),
+                "broadcast_elapsed_s": round(max(0, self.t0 + elapsed - started), 1)
+                if started is not None else None,
+                "messages_per_minute": len(self.message_times), "source": self.source_state,
+                "chat": self.chat_state, "disk_low": self.disk_low, "quality": self.quality}
+
     async def renew(self):
         began = asyncio.get_running_loop().time()
         head = await on_disk(lambda: self.store.durable_head) if self.store else 0.0
         result = await self.db(stream_store.renew_session, self.job_id, self.token,
-                               record_head_s=head)
+                               record_head_s=head, snapshot=self.telemetry(),
+                               source=self.source, origin=self.t0)
         if result is None:
             return "lease_lost"
         self.lease_deadline = began + stream_store.LEASE.total_seconds()
@@ -145,8 +166,10 @@ class Recording:
     def emit(self, event):
         now = self.elapsed()
         if isinstance(event, Coverage):
+            self.chat_state = "ok" if event.connected else "reconnecting"
             moments = self.detector.set_connected(event.connected, now)
         elif isinstance(event, ChatMessage):
+            self.message_times.append(time.monotonic())
             moments = self.detector.message(_identity(event.id), _identity(event.uid),
                                             event.text, event.t_server - self.t0, now)
         elif isinstance(event, Raid):
@@ -226,6 +249,7 @@ class Recording:
                 await on_disk(require_free_disk, paths=(self.spool_path,))
                 result = await recorder.poll_once()
             except ChatError as error:
+                self.source_state = "reconnecting"
                 if error.code == "broadcast_changed":
                     return "broadcast_changed"
                 # Refresh may briefly disagree with playback while metadata catches up.
@@ -238,11 +262,18 @@ class Recording:
                 if paused != reason:
                     LOG.warning("stream_capture_paused job=%s reason=%s", self.job_id, reason)
                 paused = reason
+                self.disk_low = True
                 await asyncio.sleep(5)
                 continue
             if paused is not None:
                 LOG.info("stream_capture_resumed job=%s", self.job_id)
                 paused = None
+            self.disk_low = False
+            self.source_state = ("offline" if result.endlist or result.error == "http_404"
+                                 else "reconnecting" if result.error else "ok")
+            if variant := getattr(recorder, "variant", None):
+                self.quality = {"width": variant.width, "height": variant.height, "fps": variant.fps,
+                                "bitrate": variant.bitrate, "reason": recorder.selection_reason}
             if result.endlist:
                 return "endlist"
             if result.error == "http_404":
@@ -262,8 +293,11 @@ class Recording:
             if source is not None:
                 if source.broadcast_id != broadcast:
                     return "broadcast_changed"
+                if source.archive_url or self.source is None or not self.source.archive_url:
+                    self.source = source
                 offline_since = None
             else:
+                self.source_state = "offline"
                 offline_since = loop.time() if offline_since is None else offline_since
                 if loop.time() - offline_since >= OFFLINE_LIMIT:
                     return "offline"
@@ -299,6 +333,7 @@ class Recording:
         try:
             await chat.run(self.emit)
         except ChatError as error:
+            self.chat_state = "offline"
             LOG.warning("stream_chat_stopped job=%s reason=%s", self.job_id, error.code)
             await asyncio.Future()
 
@@ -365,8 +400,10 @@ class Recording:
                     return result
         else:
             return "shutdown"
-        if identity and identity["broadcast_id"] != source.broadcast_id:
+        expected = identity["broadcast_id"] if identity else self.expected_broadcast_id
+        if expected and expected != source.broadcast_id:
             return "broadcast_changed"
+        self.source = source
         if not self.store:
             await on_disk(_json_write, self.state_path,
                           {"broadcast_id": source.broadcast_id, "t0": self.t0})
@@ -390,7 +427,8 @@ class Recording:
             await self.save_candidates()
         head = await on_disk(lambda: self.store.durable_head) if self.store else 0.0
         if await self.db(stream_store.finish_recording, self.job_id, self.token,
-                         record_head_s=head, reason=reason) and self.store:
+                         record_head_s=head, reason=reason, snapshot=self.telemetry(),
+                         source=self.source, origin=self.t0) and self.store:
             pins = await self.db(_pending, self.job_id, self.max_duration)
             await on_disk(self.store.sync_pins, pins, discard_unpinned=True)
         await self.db(stream_store.release_session, self.job_id, self.token)
@@ -409,7 +447,7 @@ async def _session(claim, shutdown, on_ready):
             async with httpx.AsyncClient(trust_env=False, timeout=8) as bootstrap:
                 async with HlsHttp(platform) as media:
                     if platform == "twitch":
-                        lookup = partial(twitch_live.get_source, bootstrap, channel)
+                        lookup = partial(twitch_live.get_source, bootstrap, channel, with_archive=True)
                         chat = lambda source: twitch_live.TwitchChat(
                             channel, login=os.getenv("PEAKCLIP_TWITCH_IRC_LOGIN"),
                             oauth_token=os.getenv("PEAKCLIP_TWITCH_IRC_TOKEN"))
@@ -427,6 +465,16 @@ async def _session(claim, shutdown, on_ready):
                 return
         LOG.info("stream_recording_stopped job=%s reason=%s", job_id, reason)
         await recording.close(reason)
+        broadcast = (recording.source.broadcast_id if recording.source else recording.expected_broadcast_id)
+        if (platform == "kick" and broadcast and reason in
+                ("endlist", "playlist_404", "offline", "broadcast_changed")
+                and (recording.source is None or not recording.source.archive_url)):
+            try:
+                archive = await kick_live.get_archive(channel, broadcast)
+                if archive:
+                    await db_call(stream_store.archive_seen, job_id, broadcast, archive)
+            except (ChatError, HlsError, SQLAlchemyError):
+                LOG.warning("stream_archive_unavailable job=%s", job_id)
 
 
 def _reap(folder, pins):

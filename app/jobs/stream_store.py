@@ -80,6 +80,18 @@ def create_session(db, job, host_id):
     return session
 
 
+def admit_session(db, job, source, host_id):
+    from fastapi import HTTPException
+    from jobs import quota, stream_status
+    from models import UsageEvent
+
+    stream_status.record_source(job, source)
+    if create_session(db, job, host_id) is None:
+        raise HTTPException(409, {"code": "stream_host_busy", "message": "Лайв-нарезка уже идёт."})
+    db.add(UsageEvent(user_id=job.user_id, job_id=job.id,
+                      period=quota.period_of(), kind="unmetered"))
+
+
 def claimable_jobs(db, host_id):
     return list(db.scalars(select(Job.id).join(StreamSession)
         .where(StreamSession.host_id == host_id, Job.status.in_(("queued", "running")),
@@ -106,8 +118,9 @@ def claim_session(db, job_id, host_id):
     return session.owner_token
 
 
-def renew_session(db, job_id, token, *, record_head_s=None):
-    """Persist the durable media frontier after the segment index has been written."""
+def renew_session(db, job_id, token, *, record_head_s=None, snapshot=None, source=None, origin=None):
+    """Persist durable media frontier and allowlisted watcher telemetry."""
+    job = db.get(Job, job_id, with_for_update=True) if snapshot is not None or source is not None else None
     session = _lock_session(db, job_id)
     now = _now(db)
     if not _owns(session, token, now) or session.record_end_s is not None:
@@ -116,6 +129,7 @@ def renew_session(db, job_id, token, *, record_head_s=None):
         session.record_head_s = max(session.record_head_s, _number(record_head_s, "record_head_s"))
     session.heartbeat_at = now
     session.lease_until = now + LEASE
+    _record_snapshot(job, snapshot, source, origin)
     return SessionLease(stop_requested=session.stop_requested_at is not None)
 
 
@@ -142,7 +156,7 @@ def _freeze(db, session):
         ).values(status="skipped", reason="event_outside_window"))
 
 
-def request_stop(db, job_id):
+def request_stop(db, job_id, *, delete=False):
     """Repeated requests preserve the first time and boundary."""
     job = db.get(Job, job_id, with_for_update=True, populate_existing=True)
     if job is None or job.kind != "stream":
@@ -154,14 +168,48 @@ def request_stop(db, job_id):
     if session.stop_requested_at is None:
         session.stop_requested_at = now
         session.end_reason = "user_stop"
+    if delete:
+        job.facts = {**(job.facts or {}), "stream_delete_requested": True}
+        job.publication_data = {**(job.publication_data or {}), "cancel_requested": True}
+        db.execute(update(StreamMoment).where(
+            StreamMoment.job_id == job.id, StreamMoment.status.in_((*WAITING, "cutting", "staged"))
+        ).values(abort=True))
+        db.execute(update(StreamMoment).where(
+            StreamMoment.job_id == job.id, StreamMoment.status.in_(WAITING)
+        ).values(status="skipped", reason="aborted"))
     if session.lease_until is None or session.lease_until <= now:
         _freeze(db, session)
         if job.status == "queued" and job.started_at is None:
+            from jobs import quota
+
             job.status, job.finished_at = "cancelled", now
+            job.facts = {**(job.facts or {}), "end_reason": session.end_reason}
+            quota.settle_in_session(db, job.id, job.status)
     return True
 
 
-def finish_recording(db, job_id, token, *, record_head_s, reason="stream_ended"):
+def _record_snapshot(job, snapshot, source, origin):
+    from jobs import stream_status
+
+    if job is not None:
+        if snapshot is not None:
+            progress = stream_status.telemetry(snapshot)
+            if progress["quality"] is None:
+                progress["quality"] = stream_status.telemetry(job.progress)["quality"]
+            job.progress = progress
+        stream_status.record_source(job, source, origin)
+
+
+def archive_seen(db, job_id, broadcast_id, url):
+    from jobs import stream_status
+    job = db.get(Job, job_id, with_for_update=True)
+    if job is not None and job.kind == "stream" and job.retention_state == "live":
+        stream_status.add_archive(job, broadcast_id, url)
+
+
+def finish_recording(db, job_id, token, *, record_head_s, reason="stream_ended",
+                     snapshot=None, source=None, origin=None):
+    job = db.get(Job, job_id, with_for_update=True) if snapshot is not None or source is not None else None
     session = _lock_session(db, job_id)
     now = _now(db)
     if not _owns(session, token, now):
@@ -172,6 +220,7 @@ def finish_recording(db, job_id, token, *, record_head_s, reason="stream_ended")
             session.stop_requested_at = now
             session.end_reason = reason
         _freeze(db, session)
+        _record_snapshot(job, snapshot, source, origin)
     return True
 
 
@@ -473,17 +522,27 @@ def _stage_moment(db, moment_id, token, record, prepare):
 
 
 def _finalize_recording(db, job, session, now):
+    from jobs import quota
     from jobs.publication import handoff_in_session
+    from models import UsageEvent
 
+    job.facts = {**(job.facts or {}), "end_reason": session.end_reason}
+    usage = db.scalar(select(UsageEvent).where(UsageEvent.job_id == job.id).with_for_update())
+    if usage is not None and usage.kind == "unmetered":
+        usage.source_minutes = (session.record_end_s or 0) / 60
     lost = session.end_reason == "watcher_lost"
     status = "error" if lost else "done"
     failure = ({"kind": "StreamWatcherLost", "human": "Запись эфира прервалась."}
                if lost else {})
     session.owner_token = session.lease_until = None
-    if not handoff_in_session(db, job, status, failure, None, job.progress, 0):
-        job.status, job.finished_at = status, now
-        job.error_kind = failure.get("kind", "")
-        job.error = failure.get("human", "")
+    if handoff_in_session(db, job, status, failure, None, job.progress, 0):
+        if job.facts.get("stream_delete_requested"):
+            job.publication_data = {**job.publication_data, "cancel_requested": True}
+        return
+    job.status, job.finished_at = status, now
+    job.error_kind = failure.get("kind", "")
+    job.error = failure.get("human", "")
+    quota.settle_in_session(db, job.id, status)
 
 
 def _recover(db, host_id):

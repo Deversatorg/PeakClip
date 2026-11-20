@@ -59,7 +59,8 @@ class JobRequest(BaseModel):
         description="YouTube audio track language for clips (default: original)")
     platform: Literal["twitch", "youtube", "kick"] = Field("twitch", description="Source platform")
     # clip — готовый Twitch Clip по ссылке на него: один ролик, целиком.
-    mode: Literal["highlights", "sequential", "clip"] = Field("highlights", description="Slicing mode")
+    mode: Literal["highlights", "sequential", "clip", "stream"] = Field("highlights", description="Slicing mode")
+    density: int = Field(10, description="Live clips per hour")
     seq_start: int = Field(0, ge=0, description="Start time in seconds for sequential mode")
     dynamic_duration: bool = Field(
         False, description="Sequential mode only: let a clip run past max_duration "
@@ -68,6 +69,10 @@ class JobRequest(BaseModel):
     # Подпись автора записи в описании клипа: «twitch: ninja», «youtube: MrBeast».
     # Выключено по умолчанию: старые клиенты API получают ровно прежний результат.
     source_credit: bool = False
+
+    def launch_params(self):
+        # Keep old VOD parameters and idempotency fingerprints stable.
+        return self.model_dump(mode="json", exclude={"density"} if self.mode != "stream" else None)
 
 
 class ClipAddRequest(BaseModel):

@@ -83,7 +83,8 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
     async def test_loopback_hls_irc_peak_through_ready_and_endlist(self):
         await self.exercise_loopback()
 
-    async def exercise_loopback(self, *, when_ready=None, stop_requested=False):
+    async def exercise_loopback(self, *, when_ready=None, stop_requested=False,
+                                resolution="1920x1080", archive_url=None):
         with tempfile.TemporaryDirectory() as fixtures:
             source_folder = Path(fixtures)
             await asyncio.to_thread(fragments, source_folder, "ts", "mpegts", duration=56)
@@ -99,7 +100,7 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
             def do_GET(self):
                 hits.append(self.path)
                 if self.path == "/master":
-                    data = master().encode()
+                    data = master(height=resolution).encode()
                 elif self.path == "/media":
                     first = hits.count("/media") == 1
                     data = playlist(0 if first else 4, paths[:8] if first else paths[4:],
@@ -158,7 +159,8 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
         async def opener():
             return await asyncio.open_connection("127.0.0.1", port)
 
-        source = LiveSource("broadcast", f"http://127.0.0.1:{server.server_port}/master")
+        source = LiveSource("broadcast", f"http://127.0.0.1:{server.server_port}/master",
+                            started_at=t0 - 60, archive_url=archive_url)
         lookup = AsyncMock(return_value=source)
         config = DetectorConfig(warmup=0, allowed_lateness=0, window_seconds=5, max_peak_seconds=5,
                                 delay_compensation=0, hold_seconds=0, scale_model="mad",

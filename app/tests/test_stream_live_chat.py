@@ -5,6 +5,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -31,6 +32,39 @@ def kick_payload(broadcast):
 
 
 class SourceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_optional_twitch_archive_metadata_falls_back_to_playback_query(self):
+        playback = twitch_payload("one")
+        playback["data"]["user"]["stream"]["archiveVideo"] = {"id": "123456"}
+        self.assertEqual(twitch_live.parse_source("test", playback).archive_url,
+                         "https://www.twitch.tv/videos/123456")
+
+        calls = []
+
+        async def mock(request):
+            calls.append(json.loads(request.content)["query"])
+            if "archiveVideo" in calls[-1]:
+                return httpx.Response(200, json={"errors": [{"message": "Unknown field archiveVideo"}]})
+            return httpx.Response(200, json=twitch_payload("one"))
+
+        with patch.object(twitch_live, "_archive_field_available", True):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(mock)) as client:
+                for _ in range(2):
+                    source = await twitch_live.get_source(client, "test", with_archive=True)
+                    self.assertEqual(source.broadcast_id, "one")
+                    self.assertIsNone(source.archive_url)
+        self.assertEqual(calls, [twitch_live.ARCHIVE_SOURCE_QUERY, twitch_live.SOURCE_QUERY,
+                                 twitch_live.SOURCE_QUERY])
+
+    async def test_kick_archive_requires_explicit_broadcast_identity(self):
+        video = {"uuid": "12345678-0000-4000-8000-123456789012"}
+        payload = kick_payload(71)
+        payload["livestream"]["video"] = video
+        expected = "https://kick.com/demo/videos/12345678-0000-4000-8000-123456789012"
+        self.assertEqual(kick_live.parse_source(payload, "demo").archive_url, expected)
+        with patch.object(kick_live, "_metadata", return_value=payload):
+            self.assertEqual(await kick_live.get_archive("demo", "71"), expected)
+            self.assertIsNone(await kick_live.get_archive("demo", "72"))
+
     async def test_twitch_graphql_live_offline_and_changed_id(self):
         replies = [twitch_payload("one"), twitch_payload("two"), twitch_payload(None)]
         requests = []

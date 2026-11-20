@@ -21,6 +21,9 @@ SOURCE_QUERY = """query($name:String!) {
   streamPlaybackAccessToken(channelName:$name,
     params:{platform:"web",playerBackend:"mediaplayer",playerType:"site"}){value signature}
 }"""
+ARCHIVE_SOURCE_QUERY = SOURCE_QUERY.replace("stream {id createdAt}",
+                                            "stream {id createdAt archiveVideo {id}}")
+_archive_field_available = True
 
 
 def channel_name(channel):
@@ -49,14 +52,30 @@ def parse_source(channel, payload):
         raise ChatError("twitch_playback_unavailable")
     query = urlencode({"token": value, "sig": signature, "allow_source": "true",
                        "supported_codecs": "h264"})
+    video_id = identity(object_at(live, "archiveVideo").get("id"))
+    archive = (f"https://www.twitch.tv/videos/{video_id}"
+               if re.fullmatch(r"[0-9]{1,24}", video_id) else None)
     return LiveSource(broadcast, f"https://usher.ttvnw.net/api/channel/hls/{channel}.m3u8?{query}",
-                      epoch(live.get("createdAt")))
+                      epoch(live.get("createdAt")), archive_url=archive)
 
 
-async def get_source(client, channel):
+async def get_source(client, channel, *, with_archive=False):
+    global _archive_field_available
     channel = channel_name(channel)
-    payload = await post_json(client, GQL_URL, {"query": SOURCE_QUERY, "variables": {"name": channel}},
-                              headers={"Client-Id": CLIENT_ID}, reason="twitch_graphql")
+
+    async def lookup(query):
+        return await post_json(client, GQL_URL, {"query": query, "variables": {"name": channel}},
+                               headers={"Client-Id": CLIENT_ID}, reason="twitch_graphql")
+
+    use_archive = with_archive and _archive_field_available
+    payload = await lookup(ARCHIVE_SOURCE_QUERY if use_archive else SOURCE_QUERY)
+    errors = payload.get("errors")
+    if use_archive and isinstance(errors, list) and any(
+            "archivevideo" in str(item.get("message", "")).lower()
+            for item in errors if isinstance(item, dict)):
+        # This field is optional and unsupported on some GraphQL deployments.
+        _archive_field_available = False
+        payload = await lookup(SOURCE_QUERY)
     return parse_source(channel, payload)
 
 

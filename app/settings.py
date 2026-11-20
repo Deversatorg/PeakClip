@@ -168,6 +168,7 @@ class Settings(BaseSettings):
     candidate_cache_max_gib: float = Field(default=0, ge=0)
     # Per-account budget for completed output and versions. Zero keeps local
     # research unrestricted; public pilots must set a nonzero limit.
+    stream: bool = False
     stream_host_id: str = Field(default="", max_length=64)
     stream_finalize_seconds: int = Field(default=180, gt=0)
     stream_cut_reserve_mib: int = Field(default=1190, gt=0)

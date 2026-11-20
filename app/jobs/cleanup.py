@@ -171,6 +171,8 @@ def cleanup_expired():
     history_pruned = 0
     with _session() as db:
         stale_jobs = sweep_stale(db)
+    from jobs.history_manage import purge_stopped_streams
+    stopped_streams = purge_stopped_streams()
     moment = now()
     # Older enqueue failures were marked terminal without finished_at. The
     # refusal happens immediately after admission, so queued_at is the safe
@@ -333,6 +335,7 @@ def cleanup_expired():
     footage_files = footage.cleanup_expired(
         owner_guard=_footage_owner_cleanup_guard if settings.database_url else None)
     return {"jobs": completed_jobs, "stale_jobs": stale_jobs,
+            "stopped_streams": stopped_streams,
             "history_pruned": history_pruned,
             "objects": removed_objects,
             "folders": removed_folders, "deleted_accounts": deleted_accounts,

@@ -6,7 +6,7 @@
 """
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 import uuid
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from api.deps import current_user, db_session, spend, verified_user
@@ -138,9 +138,11 @@ def delete_run(run_id: str, user=Depends(current_user)):
     from jobs import history_manage
     from jobs.clip_manage import ClipManageError
     try:
-        history_manage.delete_run(run_id, user)
+        result = history_manage.delete_run(run_id, user)
     except ClipManageError as exc:
         raise HTTPException(exc.status, exc.payload()) from exc
+    if result and result.get("status") == "finishing":
+        return JSONResponse(result, status_code=202)
     return Response(status_code=204)
 
 
