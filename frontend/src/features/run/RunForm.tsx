@@ -13,6 +13,8 @@ import { useRetryRestore } from './useRetryRestore'
 import { useEditorHost } from '../clip-editor/editorHost'
 import RunActions from './RunActions'
 import { StatusPanel } from './StatusPanel'
+import { StreamStatus } from './StreamStatus'
+import { streamProgress } from './streamModel'
 import { PeaksIsland } from './PeaksIsland'
 import ClipsCount from '../clips/ClipsCount'
 import ClipsVerdict from '../clips/ClipsVerdict'
@@ -42,6 +44,8 @@ export default function RunForm() {
   }, [setPlatform])
   const retryNote = useRetryRestore(controller.run.epoch, () => stateRef.current, devMode, applyRetry)
   const hasJob = Boolean(controller.run.jobId)
+  const live = controller.run.jobKind === 'stream'
+  const liveJobId = live ? controller.run.jobId : null
   useEffect(() => {
     // The clip/editor island is needed only once a run exists. The results
     // provider keeps resets and snapshots until the lazy renderer binds.
@@ -58,6 +62,14 @@ export default function RunForm() {
       return next
     })
   }, [devMode])
+  useEffect(() => {
+    if (controller.liveEnabled) return
+    setState(previous => previous.mode === 'stream' ? { ...previous, mode: 'highlights' } : previous)
+  }, [controller.liveEnabled])
+  useEffect(() => {
+    if (liveJobId && window.location.hash === '#status-section')
+      document.getElementById('status-section')?.scrollIntoView?.({ block: 'start' })
+  }, [liveJobId])
   const { maxClips, maxHeight } = controller.limits
   useEffect(() => {
     // Потолки тарифа — прямо в полях (quotaForm.js applyLimits): лишние клипы
@@ -75,6 +87,21 @@ export default function RunForm() {
     previousPlatform.current = platform
     setState(previous => ({ ...reduceForm(previous, { platform }), audioLanguage: undefined }))
   }, [platform])
+
+  const launchArchive = () => {
+    const archive = streamProgress(controller.run.snapshot).archive
+    const params = controller.run.snapshot?.job.params
+    if (!liveJobId || !archive || (params?.platform !== 'twitch' && params?.platform !== 'kick')) return
+    const form: RunFormState = { ...DEFAULT_FORM, mode: 'highlights', url: archive.url,
+      platform: params.platform, method: 'off', cutQuality: 'standard',
+      maxDuration: params.max_duration ?? DEFAULT_FORM.maxDuration,
+      vertical: params.vertical || 'off', resolution: params.resolution || '1080p',
+      burnSubs: params.burn_subs, subtitleStyle: params.subtitle_style,
+      sourceStreamJobId: liveJobId,
+    }
+    applyRetry(form)
+    void controller.submitForm(form)
+  }
 
   return <section className="section section--line" id="run" aria-labelledby="run-title">
     <div className="shell">
@@ -113,10 +140,14 @@ export default function RunForm() {
             {t('hist_retry_unavailable', 'Не удалось восстановить настройки. Откройте историю и попробуйте ещё раз.')}</p>)}
       </div>
       {(controller.run.jobId || controller.sending || controller.watchEvent?.kind === 'gone') &&
-        <StatusPanel key={controller.run.jobId || 'pending'} state={controller.run} note={controller.note}
+        (live ? <StreamStatus key={controller.run.jobId || 'pending'} state={controller.run}
+          watchEvent={controller.watchEvent?.kind === 'snapshot' ? null : controller.watchEvent}
+          cancelling={controller.cancelling} onCancel={controller.cancel} cancelError={controller.cancelError}
+          archiveBusy={controller.sending} onArchive={launchArchive}
+        /> : <StatusPanel key={controller.run.jobId || 'pending'} state={controller.run} note={controller.note}
           watchEvent={controller.watchEvent?.kind === 'snapshot' ? null : controller.watchEvent}
           cancelling={controller.cancelling} onCancel={controller.cancel}
-          logs={controller.logs} cancelError={controller.cancelError} />}
+          logs={controller.logs} cancelError={controller.cancelError} />)}
       <PeaksIsland />
       <div id="clips-section" className="panel hidden">
         <div className="panel__head clipshead">

@@ -137,3 +137,26 @@ describe('React run start sequence', () => {
     } finally { vi.unstubAllGlobals(); vi.useRealTimers() }
   })
 })
+
+it('shows stream refusals and hands off an active stream directly', async () => {
+  const live: RunFormState = { ...DEFAULT_FORM, platform: 'twitch', mode: 'stream',
+    url: 'https://www.twitch.tv/demo', resolution: '1080p', vertical: 'off' }
+  const cases = [
+    { code: 'stream_offline', status: 409, retryAfter: null, key: 'stream_offline' },
+    { code: 'stream_host_busy', status: 409, retryAfter: null, key: 'stream_host_busy' },
+    { code: 'stream_source_unavailable', status: 503, retryAfter: 10, key: 'stream_retry_after' },
+  ]
+  for (const { code, status, key, retryAfter } of cases) {
+    const context = deps({ quotaBlock: 'VOD quota empty', submit: vi.fn().mockResolvedValue({
+      kind: 'refused', code, status, detail: { code }, retryAfter,
+    }) })
+    expect(await startRun(live, context)).toMatchObject({ kind: 'refused', decision: { action: 'show', key } })
+    expect(context.recover).not.toHaveBeenCalled()
+  }
+  const conflict = deps({ submit: vi.fn().mockResolvedValue({
+    kind: 'refused', code: 'active_job', status: 409,
+    detail: { job_id: 'live-1', kind: 'stream' }, retryAfter: null,
+  }) })
+  expect(await startRun(live, conflict)).toEqual({ kind: 'existing', jobId: 'live-1', jobKind: 'stream' })
+  expect(conflict.recover).not.toHaveBeenCalled()
+})

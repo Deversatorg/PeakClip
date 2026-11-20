@@ -6,7 +6,7 @@ import { StatusPanel } from './StatusPanel'
 
 function run(status: string, patch: Partial<RunState> = {}): RunState {
   return {
-    active: true, jobId: 'job-1', status, percent: 0, snapshot: null,
+    jobKind: null, active: true, jobId: 'job-1', status, percent: 0, snapshot: null,
     startedAt: null, owner: null, epoch: 1, logFrom: 0, failures: 0, title: null, ended: null,
     ...patch,
   }

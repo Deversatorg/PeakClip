@@ -103,3 +103,16 @@ it('a run opened from history replaces another job and derives its format from t
   expect(log.filter(entry => entry[0] === 'clearJob'), 'same job keeps its cards').toHaveLength(1)
   expect([results.runId, results.vertical]).toEqual([null, 'auto'])
 })
+
+it('adds live clips to the same run without clearing the deck or drawing a VOD chart', () => {
+  const data = { job: { kind: 'stream' }, progress: { moments: { found: 2 } } }
+  results.snapshot('live', reply('running', ['a'], data))
+  results.snapshot('live', reply('running', ['a', 'b'], data))
+  results.settle('live', reply('done', ['a', 'b'], data))
+  expect(results.runId).toBe('live')
+  expect(log).toEqual([
+    ['render', ['a'], true, 'live'],
+    ['render', ['a', 'b'], true, 'live'],
+    ['settleRun', 'done'], ['plot', undefined], ['render', ['a', 'b'], false, 'live'],
+  ])
+})

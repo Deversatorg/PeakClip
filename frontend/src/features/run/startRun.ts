@@ -88,8 +88,10 @@ export async function startRun(form: RunFormState, deps: LaunchDeps): Promise<La
       return { kind: 'existing', jobId: detail.job_id, jobKind: detail.kind }
     }
   }
-  if (refused?.status === 409 && startFailure(refused).action === 'show')
-    return { kind: 'refused', reply: refused, decision: startFailure(refused) }
+  if (refused?.status === 409) {
+    const decision = startFailure(refused, form.mode === 'stream')
+    if (decision.action === 'show') return { kind: 'refused', reply: refused, decision }
+  }
 
   if (reply === null || reply.kind === 'lost' || reply.status === 409) {
     let active: ActiveReply
@@ -103,5 +105,5 @@ export async function startRun(form: RunFormState, deps: LaunchDeps): Promise<La
     if (reply === null || reply.kind === 'lost' || reply.status === 409)
       return { kind: 'uncertain', reply }
   }
-  return { kind: 'refused', reply: reply!, decision: startFailure(reply!) }
+  return { kind: 'refused', reply: reply!, decision: startFailure(reply!, form.mode === 'stream') }
 }
