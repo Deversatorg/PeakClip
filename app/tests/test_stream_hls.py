@@ -13,6 +13,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 APP = Path(__file__).resolve().parents[1]
@@ -205,6 +206,38 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         base_start, _ = times(source)
         self.assertAlmostEqual(measured_start - base_start, assembled.start - source_t, delta=.20)
         self.assertAlmostEqual(duration, assembled.end - assembled.start, delta=.20)
+
+    async def test_slow_commit_does_not_block_loop_and_cancellation_cleans_staging(self):
+        self.routes["/media"] = playlist(0, [clip("/ts0.ts", 0)])
+        started = asyncio.Event()
+        resume = threading.Event()
+        original = self.store.commit
+        loop = asyncio.get_running_loop()
+        threads = []
+
+        def commit(*args, **kwargs):
+            threads.append(threading.get_ident())
+            loop.call_soon_threadsafe(started.set)
+            if not resume.wait(5):
+                raise RuntimeError("staging test timed out")
+            return original(*args, **kwargs)
+
+        with patch.object(self.store, "commit", side_effect=commit):
+            task = asyncio.create_task(self.recorder().poll_once())
+            try:
+                async with asyncio.timeout(5):
+                    await started.wait()
+                self.assertNotEqual(threads, [threading.get_ident()])
+                task.cancel()
+                await asyncio.sleep(.02)
+                self.assertFalse(task.done())
+            finally:
+                resume.set()
+                outcome = await asyncio.gather(task, return_exceptions=True)
+        self.assertIsInstance(outcome[0], asyncio.CancelledError)
+        self.assertEqual(len(self.store.records), 1)
+        self.assertFalse(list(self.store.data.glob("*.part")))
+        self.assertTrue(self.store.index_writes_ms)
 
     async def test_twitch_ads_are_not_downloaded_and_clip_edges_trim(self):
         tag = f'#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="{date(2)}",DURATION=2'

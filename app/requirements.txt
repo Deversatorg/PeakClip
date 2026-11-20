@@ -2,6 +2,7 @@
 # Core pipeline
 requests
 httpx  # async HLS with a total response deadline
+websockets  # Kick guest Centrifugo
 pandas
 matplotlib
 numpy

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -9,16 +10,29 @@ import os
 import re
 import shutil
 import tempfile
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from threading import RLock
+from time import perf_counter
 
 RING_SECONDS = 360
 SESSION_BYTES = 2 * 1024**3
 TIME_EPSILON = 0.050
 BLOB = re.compile(r"(?:seg|init)-[0-9a-f]{64}\.bin\Z")
+
+
+async def on_disk(function, *args, **kwargs):
+    """Finish a started disk operation before propagating cancellation."""
+    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            await task
+        finally:
+            raise
 
 
 class SegmentError(RuntimeError):
@@ -128,6 +142,7 @@ class SegmentStore:
         self.ring_seconds, self.byte_budget = ring_seconds, byte_budget
         self._lock = RLock()
         self._readers = Counter()
+        self._index_writes = deque(maxlen=8192)
         self._partial = self.peak_bytes = 0
         self._records, self._pins, self._timeline = {}, {}, {}
         self._edge = None
@@ -146,6 +161,11 @@ class SegmentStore:
     def timeline(self):
         with self._lock:
             return dict(self._timeline)
+
+    @property
+    def index_writes_ms(self):
+        with self._lock:
+            return tuple(self._index_writes)
 
     @property
     def records(self):
@@ -355,12 +375,14 @@ class SegmentStore:
             self._remove(name)
 
     def _persist(self, *, records=None, pins=None, timeline=None):
+        started = perf_counter()
         records = self._records if records is None else records
         pins = self._pins if pins is None else pins
         timeline = self._timeline if timeline is None else timeline
         payload = {"version": 1, "broadcast_id": self.broadcast_id, "edge": self._edge,
                    "timeline": timeline, "pins": pins, "records": [asdict(item) for item in records.values()]}
         self._atomic_write(self.index, json.dumps(payload, separators=(",", ":"), allow_nan=False).encode())
+        self._index_writes.append((perf_counter() - started) * 1000)
         self._records, self._pins, self._timeline = records, pins, timeline
 
     @staticmethod

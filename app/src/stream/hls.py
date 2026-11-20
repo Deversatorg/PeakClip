@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from .segments import TIME_EPSILON, SegmentKey
+from .segments import TIME_EPSILON, SegmentKey, on_disk
 
 MAX_BITRATE = 10_000_000
 MAX_PLAYLIST = 2 * 1024**2
@@ -288,7 +288,7 @@ class HlsHttp:
                     async with self._client.stream("GET", url) as response:
                         status = response.status_code
                         if status == 404 and try_number == 0:
-                            await asyncio.sleep(.15)
+                            await asyncio.sleep(1)
                             continue
                         if 300 <= status < 400:
                             raise HlsError("redirect_not_allowed", status=status)
@@ -403,7 +403,6 @@ class HlsRecorder:
             if "t0" in self.state and self.state["t0"] != t0:
                 raise HlsError("t0_changed")
             self.state["t0"] = t0
-            self.store.checkpoint(self.state)
         self.variant = self.selection_reason = None
         self._target, self._failures = 6.0, 0
         self._ranges, self._init = {}, None
@@ -456,9 +455,9 @@ class HlsRecorder:
         return PollResult(delay, endlist, metrics["written"], metrics["ad_seconds"],
                           metrics["gaps"], metrics["undated"], error)
 
-    def _dated_segments(self, playlist, generation):
+    def _dated_segments(self, playlist, generation, records):
         known = {item.key.seq: (item.continuity, item.start + self.t0)
-                 for item in self.store.records if item.key.rendition_gen == generation} if self.t0 is not None else {}
+                 for item in records if item.key.rendition_gen == generation} if self.t0 is not None else {}
         anchor = self.state.get("anchor")
         items = []
         for pos, segment in enumerate(playlist.segments):
@@ -506,7 +505,7 @@ class HlsRecorder:
         if not playlist.segments:
             if playlist.endlist:
                 self.state["endlist"] = True
-                self.store.checkpoint(self.state)
+                await self._checkpoint()
             return playlist.endlist
         for segment in playlist.segments:
             self.http.validate(segment.url)
@@ -515,19 +514,20 @@ class HlsRecorder:
         generation = self._generation(playlist)
         if generation is None:
             return False
-        items = self._dated_segments(playlist, generation)
+        records = await on_disk(lambda: self.store.records)
+        items = self._dated_segments(playlist, generation, records)
         if self.t0 is None:
             origin = next((item.pdt for item in items if item.pdt is not None), None)
             if origin is not None:
                 self.state["t0"] = origin
         # Save generation/t0 before the first write so a partial poll can resume.
-        if self.state != self.store.timeline:
-            self.store.checkpoint(self.state)
+        await self._checkpoint()
         self._ranges, ads = _ad_spans(playlist.dateranges, self._ranges)
         if self.t0 is not None and ads:
-            for stored in self.store.records:
+            for stored in records:
                 if stored.gap != "advertisement" and _is_ad(stored.start + self.t0, stored.end + self.t0, ads):
-                    self.store.gap(stored.key, stored.start, stored.end, stored.continuity, "advertisement")
+                    await on_disk(self.store.gap, stored.key, stored.start, stored.end,
+                                  stored.continuity, "advertisement")
                     metrics["ad_seconds"] += stored.end - stored.start
                     metrics["gaps"] += 1
         cutoff = self.state.get("generation_cutoff", -math.inf)
@@ -544,44 +544,57 @@ class HlsRecorder:
             self.state["anchor"] = [last.seq, last.discontinuity, last.pdt, last.duration]
         if playlist.endlist:
             self.state["endlist"] = True
-        if self.state != self.store.timeline:
-            self.store.checkpoint(self.state)
+        await self._checkpoint()
         return playlist.endlist
+
+    async def _checkpoint(self):
+        def save():
+            if self.state != self.store.timeline:
+                self.store.checkpoint(self.state)
+        await on_disk(save)
+
+    @asynccontextmanager
+    async def _stage(self):
+        stage = self.store.stage(self.segment_limit)
+        try:
+            yield await on_disk(stage.__enter__)
+        finally:
+            await on_disk(stage.__exit__, None, None, None)
 
     async def _ingest(self, item, generation, ads, metrics):
         key = SegmentKey(self.store.broadcast_id, generation, item.seq)
         start = item.pdt - self.t0
         end = start + item.duration
-        if not self.store.wanted(start, end):
+        wanted, existing = await on_disk(lambda: (self.store.wanted(start, end), self.store.get(key)))
+        if not wanted:
             return
-        existing = self.store.get(key)
         if item.ad_title or _is_ad(item.pdt, item.pdt + item.duration, ads):
             if not existing or existing.gap != "advertisement":
-                self.store.advance(end)
-                self.store.gap(key, start, end, item.discontinuity, "advertisement")
+                await on_disk(self.store.advance, end)
+                await on_disk(self.store.gap, key, start, end, item.discontinuity, "advertisement")
                 metrics["ad_seconds"] += item.duration
                 metrics["gaps"] += 1
             return
         if existing:
             return
-        self.store.advance(end)
+        await on_disk(self.store.advance, end)
         reason = "playlist_gap" if item.gap else None
         if not reason:
             try:
                 init = await self._read_init(item, generation)
-                with self.store.stage(self.segment_limit) as output:
+                async with self._stage() as output:
                     async with self.http.body(item.url, self.segment_limit) as chunks:
                         async for chunk in chunks:
-                            output.write(chunk)
+                            await on_disk(output.write, chunk)
                     _validate_container(output.head, init)
-                    self.store.commit(output, key, start, end, item.discontinuity, init=init)
+                    await on_disk(self.store.commit, output, key, start, end, item.discontinuity, init=init)
                 metrics["written"] += 1
                 return
             except HlsError as error:
                 if error.status != 404:
                     raise
                 reason = "segment_missing"
-        self.store.gap(key, start, end, item.discontinuity, reason)
+        await on_disk(self.store.gap, key, start, end, item.discontinuity, reason)
         metrics["gaps"] += 1
 
     async def _read_init(self, item, generation):
