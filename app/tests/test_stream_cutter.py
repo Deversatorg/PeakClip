@@ -130,10 +130,10 @@ class StreamCutterTests(unittest.TestCase):
 
     def test_exact_minimum_and_shorter_angles_left_and_right(self):
         cases = [
-            ("left-min", range(2, 8), (5, 15), 12, (10, 15), None),
-            ("right-min", range(4), (15, 27), 18, (15, 20), None),
-            ("left-short", range(2, 8), (5, 14), 12, (10, 14), "window_too_short"),
-            ("right-short", range(4), (16, 27), 18, (16, 20), "window_too_short"),
+            ("left-min", range(2, 8), (5, 25), 12, (10, 25), None),
+            ("right-min", range(4), (5, 27), 18, (5, 20), None),
+            ("left-short", range(2, 8), (5, 24), 12, (10, 24), "window_too_short"),
+            ("right-short", range(4), (6, 27), 18, (6, 20), "window_too_short"),
         ]
         for name, indices, requested, event, actual, reason in cases:
             with self.subTest(name):
@@ -156,7 +156,7 @@ class StreamCutterTests(unittest.TestCase):
             fixed(12, 18, 13, mode="sequential", part_number=3),
             fixed(15, 25, 20),
             fixed(10, 16, 17),
-        ], on_clip=published.append)
+        ], on_clip=published.append, min_stream_clip_seconds=5)
         expected = "event_outside_window"
         self.assertEqual([item.get("reason") for item in records], [expected, None, expected, expected])
         self.assertEqual(records[0]["buffer_window"], {"start": 10, "end": 20})
@@ -186,7 +186,8 @@ class StreamCutterTests(unittest.TestCase):
               patch.object(cutter.speech, "get_speech_segments",
                            return_value=(phrases, "en", 1.0)) as asr,
               patch.object(cutter.speech, "snap_to_phrases", return_value=(-3, 99)) as snap):
-            output, records = self.cut("snapped", store.provide, [candidate], use_asr=True)
+            output, records = self.cut("snapped", store.provide, [candidate], use_asr=True,
+                                       min_stream_clip_seconds=10)
         self.assertEqual(asr.call_args.kwargs["window"], (0, 10))
         self.assertEqual(snap.call_args.args[1:], (0, 10))
         self.assert_clip(output, records[0], (20, 30))

@@ -1088,7 +1088,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                  audio_filter="clean", resolution="1080p",
                  dynamic_duration=False, neutral_filenames=False, on_clip=None,
                  description="", used_titles=None, write_index=True, audio_language=None,
-                 local_source=None, *, source_provider=None, source_metadata=None):
+                 local_source=None, *, source_provider=None, source_metadata=None,
+                 min_stream_clip_seconds=None):
     """Cut clips. A provider writes dest and returns source bounds in seconds.
 
     Provider calls can pass url=None and metadata with title, platform, and
@@ -1098,6 +1099,13 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     from_provider = source_provider is not None
     if from_provider and local_source is not None:
         raise ValueError("Choose local_source or source_provider")
+    if from_provider:
+        if min_stream_clip_seconds is None:
+            min_stream_clip_seconds = os.environ.get("PEAKCLIP_MIN_STREAM_CLIP_SECONDS", "15")
+        min_stream_clip_seconds = float(min_stream_clip_seconds)
+        if not math.isfinite(min_stream_clip_seconds) or min_stream_clip_seconds <= 0:
+            raise ValueError("min_stream_clip_seconds must be positive and finite")
+        min_stream_clip_seconds = min(min_stream_clip_seconds, max_duration)
     metadata = dict(source_metadata or {}) if from_provider else None
     version_source = {"source_metadata": metadata} if from_provider else {}
     # Validate every explicit window before downloads or partial output. Copy
@@ -1438,7 +1446,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     reason = None
                     if not clip_start <= relative_event < clip_end:
                         reason = "event_outside_window"
-                    elif clip_end - clip_start < MIN_CLIP_DURATION - 1e-6:
+                    elif clip_end - clip_start < min_stream_clip_seconds - 1e-6:
                         reason = "window_too_short"
                     if reason:
                         results.append(_provider_skip(
