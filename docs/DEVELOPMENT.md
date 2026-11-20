@@ -60,6 +60,14 @@ docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build
 - **Диск.** 2026-10-20 на диске C: оставалось 159 MiB, Docker сидел на сжатом VHDX и кэше сборок. Перед сборкой образа проверяйте свободное место (см. `docs/audits/2026-10-20-disk-cleanup.md`).
 - **Docker завис.** Не удаляйте контейнеры, образы и тома. Порядок восстановления описан в `docs/audits/2026-10-19-docker-recovery/README.md`.
 
+Для пилота лайв-нарезки запустите `python stream_watcher.py` и один
+`python worker.py stream render gpu` из каталога `app`. Оба процесса используют
+одинаковый стабильный `PEAKCLIP_STREAM_HOST_ID`, общую базу, очередь и том
+`PEAKCLIP_OUTPUT_DIR`. Настройка `PEAKCLIP_GPU_STARVATION_SECONDS` задаёт
+максимальный порог ожидания `gpu` перед сменой приоритета, по умолчанию 600 с.
+`PEAKCLIP_STREAM_CUT_RESERVE_MIB` задаёт резерв одной резки на томе вывода,
+`PEAKCLIP_STREAM_DRAIN_TIMEOUT_SECONDS` ограничивает время всей задачи drain.
+
 ## 3. Тесты
 
 ### 3.1. Python-тесты в образе рядом с живым стеком
