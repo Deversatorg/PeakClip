@@ -132,7 +132,7 @@ def sweep_stale(db) -> int:
                     error_kind="QueueLost", finished_at=finished_at)
             .returning(Job.id)
         ))
-    from jobs import quota
+    from jobs import quota, stream_store
     for job_id in (*stale_ids, *lost_ids):
         # При аварии сервиса занятые под прогон минуты возвращаются:
         # человек не платит за потерю воркера или очереди (5.3 плана).
@@ -152,6 +152,7 @@ def sweep_stale(db) -> int:
     # durable status/progress/result on the next sweep.
     repaired = quota.reconcile_terminal_reservations(db)
 
-    if stale_ids or publishing_ids or lost_ids or repaired:
+    stream_closed, streams_checked = stream_store.sweep_orphans(db)
+    if stale_ids or publishing_ids or lost_ids or repaired or streams_checked:
         db.commit()
-    return len(stale_ids) + len(publishing_ids) + len(lost_ids)
+    return len(stale_ids) + len(publishing_ids) + len(lost_ids) + stream_closed

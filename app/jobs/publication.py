@@ -375,6 +375,8 @@ def _discard_excluded(db, job, items, selected):
 def finalize(job_id):
     """Finalize only after every active PUT claim is released or expired."""
     from jobs import quota
+    from jobs.stream_store import finalize_limit
+    from models import StreamSession
     with session_factory()() as db:
         current = db.get(Job, job_id)
         if current is None:
@@ -396,7 +398,13 @@ def finalize(job_id):
         data = dict(job.publication_data or {})
         selected = _ordered_items(job, items)
         cancelled = data.get("cancel_requested", False)
-        expired = job.render_finished_at and (stamp - _utc(job.render_finished_at)).total_seconds() >= PUBLICATION_SECONDS
+        if job.kind == "stream":
+            stream = db.get(StreamSession, job.id)
+            expired = (stream is not None and stream.stop_requested_at is not None
+                       and stamp - _utc(stream.stop_requested_at) >= finalize_limit())
+        else:
+            expired = (job.render_finished_at and
+                       (stamp - _utc(job.render_finished_at)).total_seconds() >= PUBLICATION_SECONDS)
         failed = any(item.state == "failed" for item in selected)
         outstanding = any(item.state != "published" for item in selected)
         plot_pending = any(item.kind == "plot" and item.state not in ("published", "failed", "skipped") for item in items)
@@ -411,7 +419,8 @@ def finalize(job_id):
         failure = data.get("failure") or {}
         if cancelled:
             status, failure = "cancelled", {"human": "Задача отменена пользователем", "kind": "", "detail": ""}
-        elif outstanding and (expired or failed) and status == "done":
+        elif (outstanding and (expired or failed) and status == "done"
+              and (job.kind != "stream" or not any(item.state == "published" for item in selected))):
             status, failure = "error", {"kind": "PublicationFailed", "human": "Клипы не сохранились. Минуты возвращены. Запустите снова.", "detail": "publication deadline exceeded" if expired else "required local file unavailable"}
         _cleanup_unconfirmed(db, job, items)
         job.status, job.finished_at = status, stamp

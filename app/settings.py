@@ -168,6 +168,9 @@ class Settings(BaseSettings):
     candidate_cache_max_gib: float = Field(default=0, ge=0)
     # Per-account budget for completed output and versions. Zero keeps local
     # research unrestricted; public pilots must set a nonzero limit.
+    stream_host_id: str = Field(default="", max_length=64)
+    stream_finalize_seconds: int = Field(default=180, gt=0)
+    stream_max_hours: float = Field(default=12, gt=0)
     output_max_gib: float = Field(default=0, ge=0)
     # Absolute lifetime of stored audio/transcript files, even when a VOD is
     # reused. Zero is for local research; public pilots must choose a period.

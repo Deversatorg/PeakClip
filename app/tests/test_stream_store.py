@@ -87,7 +87,7 @@ class StreamStoreTests(unittest.TestCase):
 
     def claim_session(self, job_id):
         with self.factory.begin() as db:
-            return self.store.claim_session(db, job_id)
+            return self.store.claim_session(db, job_id, self.host)
 
     def add(self, job_id, owner, candidate="moment", *, event=20, score=1, ready=True):
         with self.factory.begin() as db:
@@ -96,7 +96,7 @@ class StreamStoreTests(unittest.TestCase):
                                        clip_end_s=event + 10, score=score, max_age=MAX_AGE)
             self.assertIsNotNone(row)
             if ready and row.status == "detected":
-                self.assertTrue(self.store.mark_ready(db, job_id, owner, row.id))
+                self.assertTrue(self.store.mark_ready(db, job_id, owner, row.id, max_duration=45))
             return row.id
 
     def running(self, *, bypass_host_cap=False):
@@ -201,7 +201,7 @@ class StreamStoreTests(unittest.TestCase):
             first = state.stop_requested_at
             self.assertEqual((state.record_end_s, state.end_reason), (0, "user_stop"))
             self.assertEqual(db.get(self.Job, job).status, "cancelled")
-            self.assertIsNone(self.store.claim_session(db, job))
+            self.assertIsNone(self.store.claim_session(db, job, self.host))
             self.assertTrue(self.store.request_stop(db, job))
             self.assertEqual(state.stop_requested_at, first)
 
@@ -255,7 +255,7 @@ class StreamStoreTests(unittest.TestCase):
             self.assertTrue(self.store.request_stop(db, job))
             db.flush()
             db.execute(update(self.Session).where(self.Session.job_id == job)
-                       .values(stop_requested_at=func.now() - timedelta(minutes=11)))
+                       .values(stop_requested_at=func.now() - timedelta(seconds=181)))
         with self.factory.begin() as db:
             self.assertFalse(self.store.renew_moment(db, cutting, token))
             self.assertIsNone(self.store.stage_moment(db, cutting, token, {"clip": "would-be.mp4"}))
@@ -270,7 +270,7 @@ class StreamStoreTests(unittest.TestCase):
             db.execute(update(self.Job).where(self.Job.id == job)
                        .values(queued_at=func.now() - timedelta(minutes=31)))
         with self.factory.begin() as db:
-            self.assertIsNone(self.store.claim_session(db, job))
+            self.assertIsNone(self.store.claim_session(db, job, self.host))
             self.assertEqual(self.store.recover(db, self.host), [])
             self.assertEqual(db.get(self.Job, job).status, "error")
             self.assertEqual(db.get(self.Session, job).end_reason, "watcher_lost")
@@ -379,6 +379,60 @@ class StreamStoreTests(unittest.TestCase):
             self.assertIn(job, list(db.scalars(history._finished_runs(user))))
         with patch.object(cleanup, "_session", self.factory):
             self.assertIsNotNone(cleanup._claim_expired_run(job_id, user.id, now()))
+
+    def test_stage_retries_after_publisher_unlocks_job(self):
+        job, owner = self.running()
+        moment = self.add(job, owner)
+        with self.factory.begin() as db:
+            token = self.cut(db).claim_token
+        with tempfile.TemporaryDirectory() as root, patch("jobs.publication.OUTPUT_DIR", root):
+            folder = self.store.stream_directory(job)
+            folder.mkdir(parents=True)
+            (folder.parent / "clip.mp4").write_bytes(b"test")
+
+            def stage():
+                with self.factory.begin() as db:
+                    result = self.store.stage_moment(db, moment, token, {"clip": "clip.mp4"})
+                    return result.moment_id if result else None
+
+            with ThreadPoolExecutor() as pool:
+                with self.factory.begin() as publisher:
+                    publisher.get(self.Job, job, with_for_update=True)
+                    with self.assertRaises(self.store.StageBusy):
+                        pool.submit(stage).result(10)
+                self.assertEqual(pool.submit(stage).result(10), moment)
+        with self.factory() as db:
+            self.assertEqual(db.get(self.Moment, moment).attempts, 1)
+
+    def test_recovery_promotes_tail_and_finishes_manual_stop(self):
+        job, owner = self.running()
+        moment = self.add(job, owner, event=91, ready=False)
+        with self.factory.begin() as db:
+            self.assertFalse(self.store.mark_ready(db, job, owner, moment, max_duration=45))
+            self.assertTrue(self.store.request_stop(db, job))
+            self.assertTrue(self.store.renew_session(db, job, owner).stop_requested)
+            db.flush()
+            db.execute(update(self.Session).where(self.Session.job_id == job)
+                       .values(lease_until=func.now() - timedelta(seconds=1)))
+        with self.factory.begin() as db:
+            self.assertEqual(self.store.recover(db, self.host), [job])
+            self.assertEqual(db.get(self.Moment, moment).status, "ready")
+        with self.factory.begin() as db:
+            row = self.cut(db)
+            token = row.claim_token
+            db.flush()
+            self.assertTrue(self.store.finish_moment(db, moment, token, outcome="skipped"))
+        with self.factory.begin() as db:
+            self.assertEqual(self.store.sweep_orphans(db), (1, True))
+            self.assertEqual(db.get(self.Job, job).status, "done")
+            self.assertEqual(db.get(self.Session, job).end_reason, "user_stop")
+
+    def test_only_the_assigned_host_can_claim(self):
+        job = self.make_job()
+        with self.factory.begin() as db:
+            self.assertEqual(self.store.claimable_jobs(db, "other"), [])
+            self.assertIsNone(self.store.claim_session(db, job, "other"))
+        self.assertIsNotNone(self.claim_session(job))
 
     def test_z_migration_round_trip_and_data_guard(self):
         self.make_job()

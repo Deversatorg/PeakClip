@@ -5,10 +5,14 @@ The database owns queue membership and leases. All timestamps use PostgreSQL now
 """
 import math
 import uuid
+from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import OperationalError
+
+from settings import settings
 
 from models import Job, PublicationItem, StreamDiskReservation, StreamMoment, StreamSession
 
@@ -16,9 +20,21 @@ ACTIVE_JOBS = ("queued", "running", "publishing")
 WAITING = ("detected", "ready")
 LEASE = timedelta(seconds=120)
 UNOWNED_LIMIT = timedelta(minutes=30)
-FINALIZE_LIMIT = timedelta(minutes=10)
 MAX_ATTEMPTS = 3
 MAX_WAITING = 2
+
+
+class StageBusy(RuntimeError):
+    """Retry staging the same files with the same token in a fresh transaction."""
+
+
+@dataclass(frozen=True)
+class SessionLease:
+    stop_requested: bool
+
+
+def finalize_limit():
+    return timedelta(seconds=settings.stream_finalize_seconds)
 
 
 def _now(db):
@@ -64,13 +80,21 @@ def create_session(db, job, host_id):
     return session
 
 
-def claim_session(db, job_id):
+def claimable_jobs(db, host_id):
+    return list(db.scalars(select(Job.id).join(StreamSession)
+        .where(StreamSession.host_id == host_id, Job.status.in_(("queued", "running")),
+               StreamSession.stop_requested_at.is_(None),
+               or_(StreamSession.lease_until.is_(None), StreamSession.lease_until <= func.now()))
+        .order_by(Job.queued_at, Job.id)))
+
+
+def claim_session(db, job_id, host_id):
     job = db.get(Job, job_id, with_for_update={"skip_locked": True}, populate_existing=True)
     if job is None or job.kind != "stream" or job.status not in ("queued", "running"):
         return None
     session = _lock_session(db, job_id)
     now = _now(db)
-    if (session is None or session.stop_requested_at is not None
+    if (session is None or session.host_id != host_id or session.stop_requested_at is not None
             or (session.lease_until is not None and session.lease_until > now)
             or now - (session.lease_until or session.heartbeat_at or job.queued_at) >= UNOWNED_LIMIT):
         return None
@@ -87,12 +111,12 @@ def renew_session(db, job_id, token, *, record_head_s=None):
     session = _lock_session(db, job_id)
     now = _now(db)
     if not _owns(session, token, now) or session.record_end_s is not None:
-        return False
+        return None
     if record_head_s is not None:
         session.record_head_s = max(session.record_head_s, _number(record_head_s, "record_head_s"))
     session.heartbeat_at = now
     session.lease_until = now + LEASE
-    return True
+    return SessionLease(stop_requested=session.stop_requested_at is not None)
 
 
 def release_session(db, job_id, token):
@@ -153,7 +177,7 @@ def finish_recording(db, job_id, token, *, record_head_s, reason="stream_ended")
 
 def _stop_due(session, now):
     return (session.stop_requested_at is not None
-            and session.stop_requested_at + FINALIZE_LIMIT <= now)
+            and session.stop_requested_at + finalize_limit() <= now)
 
 
 def _trim_waiting(db, session, now):
@@ -198,7 +222,18 @@ def add_moment(db, job_id, token, *, candidate_id, event_s, clip_start_s, clip_e
     return row
 
 
-def mark_ready(db, job_id, token, moment_id):
+def pending_moments(db, job_id):
+    return list(db.scalars(select(StreamMoment).where(
+        StreamMoment.job_id == job_id, StreamMoment.status.in_((*WAITING, "cutting")))))
+
+
+def moment_buffer(row, max_duration):
+    from clip_contract import highlight_buffer_window
+
+    return highlight_buffer_window(row.event_s, row.clip_start_s, row.clip_end_s, max_duration)
+
+
+def mark_ready(db, job_id, token, moment_id, *, max_duration):
     session = _lock_session(db, job_id)
     now = _now(db)
     if not _owns(session, token, now):
@@ -213,7 +248,7 @@ def mark_ready(db, job_id, token, moment_id):
         return False
     if row.status == "ready":
         return True
-    if session.record_end_s is None and row.clip_end_s > session.record_head_s:
+    if session.record_end_s is None and moment_buffer(row, max_duration)[1] > session.record_head_s:
         return False
     # The cutter clamps at the observed boundary and verifies minimum length.
     if session.record_end_s is not None and row.event_s >= session.record_end_s:
@@ -231,7 +266,7 @@ def _ready(now):
 def _dispatchable(host_id, now):
     return (StreamSession.host_id == host_id, Job.status.in_(("running", "queued")),
             or_(StreamSession.stop_requested_at.is_(None),
-                StreamSession.stop_requested_at > now - FINALIZE_LIMIT),
+                StreamSession.stop_requested_at > now - finalize_limit()),
             exists().where(StreamMoment.job_id == StreamSession.job_id, *_ready(now)),
             ~exists().where(StreamDiskReservation.host_id == host_id,
                             StreamDiskReservation.lease_until > now))
@@ -276,11 +311,11 @@ def claim_moment(db, host_id, *, reserve_bytes, available_bytes):
     return row
 
 
-def _lock_cut(db, moment_id, token, now):
+def _lock_cut(db, moment_id, token, now, *, nowait=False):
     return db.scalar(select(StreamMoment).where(
         StreamMoment.id == moment_id, StreamMoment.status == "cutting",
         StreamMoment.claim_token == token, StreamMoment.claim_until > now,
-    ).with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    ).with_for_update(skip_locked=not nowait, nowait=nowait).execution_options(populate_existing=True))
 
 
 def renew_moment(db, moment_id, token):
@@ -356,19 +391,30 @@ def stream_directory(job_id):
 
 
 def stage_moment(db, moment_id, token, record):
-    """Make publication visible in the same commit as the staged transition."""
+    """Make publication visible, distinguishing contention from rejection."""
+    try:
+        with db.begin_nested():
+            return _stage_moment(db, moment_id, token, record)
+    except OperationalError as error:
+        if getattr(error.orig, "sqlstate", None) == "55P03":
+            raise StageBusy("stream_stage_busy") from error
+        raise
+
+
+def _stage_moment(db, moment_id, token, record):
     from jobs.publication import normalize_record, output_directory
 
     job = db.scalar(select(Job).join(StreamMoment, StreamMoment.job_id == Job.id)
         .where(StreamMoment.id == moment_id, Job.kind == "stream", Job.status == "running",
-               Job.retention_state == "live").with_for_update(of=Job, skip_locked=True))
+               Job.retention_state == "live").with_for_update(of=Job, nowait=True))
     if job is None:
         return None
-    now = _now(db)
-    session = _lock_session(db, job.id)
+    session = db.get(StreamSession, job.id, with_for_update={"nowait": True},
+                     populate_existing=True)
     if session is None:
         return None
-    row = _lock_cut(db, moment_id, token, now)
+    now = _now(db)
+    row = _lock_cut(db, moment_id, token, now, nowait=True)
     if row is None or row.abort:
         return None
     if _stop_due(session, now):
@@ -386,42 +432,74 @@ def stage_moment(db, moment_id, token, record):
     return item
 
 
-def recover(db, host_id):
-    """Repair expired leases and report jobs that can be signaled to a drain."""
+def _finalize_recording(db, job, session, now):
+    from jobs.publication import handoff_in_session
+
+    lost = session.end_reason == "watcher_lost"
+    status = "error" if lost else "done"
+    failure = ({"kind": "StreamWatcherLost", "human": "Запись эфира прервалась."}
+               if lost else {})
+    session.owner_token = session.lease_until = None
+    if not handoff_in_session(db, job, status, failure, None, job.progress, 0):
+        job.status, job.finished_at = status, now
+        job.error_kind = failure.get("kind", "")
+        job.error = failure.get("human", "")
+
+
+def _recover(db, host_id):
     now = _now(db)
-    sessions = db.execute(select(Job, StreamSession).join(
-        StreamSession, StreamSession.job_id == Job.id).where(
-        StreamSession.host_id == host_id, Job.status.in_(("queued", "running")),
+    lease_dead = or_(StreamSession.lease_until.is_(None), StreamSession.lease_until <= now)
+    orphaned = func.coalesce(StreamSession.lease_until, StreamSession.heartbeat_at,
+                            Job.queued_at) <= now - UNOWNED_LIMIT
+    if host_id is None:
+        eligible = lease_dead & or_(orphaned, StreamSession.stop_requested_at.is_not(None))
+    else:
+        eligible = StreamSession.host_id == host_id
+    sessions = db.execute(select(Job, StreamSession).join(StreamSession).where(
+        eligible, Job.kind == "stream", Job.status.in_(("queued", "running")),
     ).with_for_update(of=(Job, StreamSession), skip_locked=True)).all()
+    finalized = 0
     for job, session in sessions:
-        lease_dead = session.lease_until is None or session.lease_until <= now
-        stop_due = _stop_due(session, now)
-        if (lease_dead and session.stop_requested_at is not None) or stop_due:
+        unowned = session.lease_until is None or session.lease_until <= now
+        since = session.lease_until or session.heartbeat_at or job.queued_at
+        if unowned and now - since >= UNOWNED_LIMIT and session.stop_requested_at is None:
+            session.stop_requested_at, session.end_reason = now, "watcher_lost"
+        stop_due = _stop_due(session, now) or session.end_reason == "watcher_lost"
+        if (unowned and session.stop_requested_at is not None) or stop_due:
             _freeze(db, session)
+        if session.record_end_s is not None and not stop_due:
+            db.execute(update(StreamMoment).where(
+                StreamMoment.job_id == job.id, StreamMoment.status == "detected",
+                StreamMoment.event_s < session.record_end_s, StreamMoment.expires_at > now,
+            ).values(status="ready", ready_at=now))
         for row in db.scalars(select(StreamMoment).where(
             StreamMoment.job_id == job.id, StreamMoment.status == "cutting",
-            StreamMoment.claim_until <= now,
-        ).with_for_update(skip_locked=True)):
-            status, reason = _retry_status(row, now)
-            if status == "ready" and stop_due:
-                status, reason = "skipped", "stop_deadline"
-            _settle_cut(db, row, status, reason)
+            or_(StreamMoment.claim_until <= now, stop_due),
+        ).with_for_update()):
+            if stop_due:
+                _settle_cut(db, row, "skipped", "stop_deadline")
+            else:
+                _settle_cut(db, row, *_retry_status(row, now))
         db.flush()
         _trim_waiting(db, session, now)
-        unowned_since = session.lease_until or session.heartbeat_at or job.queued_at
-        if lease_dead and now - unowned_since >= UNOWNED_LIMIT:
-            # Fence old watcher and drain state before releasing the user/host slot.
-            session.stop_requested_at = session.stop_requested_at or now
-            session.end_reason = session.end_reason or "watcher_lost"
-            _freeze(db, session)
-            session.owner_token = session.lease_until = None
-            for row in db.scalars(select(StreamMoment).where(
-                StreamMoment.job_id == job.id, StreamMoment.status.in_((*WAITING, "cutting")),
-            ).with_for_update()):
-                _settle_cut(db, row, "skipped", "watcher_lost")
-            job.status, job.finished_at, job.error_kind = "error", now, "StreamWatcherLost"
-            job.error = "Запись эфира прервалась: наблюдатель перестал отвечать."
+        if session.record_end_s is not None:
+            db.flush()
+            if not pending_moments(db, job.id):
+                _finalize_recording(db, job, session, now)
+                finalized += 1
     db.flush()
+    return finalized, bool(sessions)
+
+
+def sweep_orphans(db):
+    """Global fallback for expired watchers, even on a retired host."""
+    return _recover(db, None)
+
+
+def recover(db, host_id):
+    """Repair local leases and return jobs ready to signal."""
+    _recover(db, host_id)
+    now = _now(db)
     return list(db.scalars(select(StreamSession.job_id).join(Job, Job.id == StreamSession.job_id)
         .where(*_dispatchable(host_id, now))
         .order_by(StreamSession.last_claimed_at.asc().nulls_first(), Job.queued_at, Job.id)))
