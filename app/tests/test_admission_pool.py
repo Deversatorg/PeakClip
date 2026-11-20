@@ -77,13 +77,16 @@ def run():
                                                      "password": "dlinnyiparol"})
         assert login.status_code == 200, login.text
 
+        def single_connection_pool(timeout):
+            db.reset()
+            db._engine = create_engine(test_url, pool_size=1, max_overflow=0,
+                                       pool_timeout=timeout,
+                                       connect_args={"prepare_threshold": None})
+            db._session_factory = None
+
         # One connection is enough for admission. The old callback opened a
         # second session under the advisory lock and timed out here.
-        db.reset()
-        db._engine = create_engine(test_url, pool_size=1, max_overflow=0,
-                                   pool_timeout=0.25,
-                                   connect_args={"prepare_threshold": None})
-        db._session_factory = None
+        single_connection_pool(0.25)
         request = {"url": "https://twitch.tv/videos/123", "top": 1,
                    "candidate_count": 5, "resolution": "720p"}
         first = client.post("/api/jobs", json=request)
@@ -91,13 +94,22 @@ def run():
 
         # Every admitted HTTP attempt consumes the minute counter, including
         # a failed/duplicate launch. No pool exhaustion may surface as 500.
+        # Ten requests queue for one connection here. With a 0.25 s wait a
+        # slow machine (full suite, other containers) hit the pool timeout:
+        # 503 database_busy refunds its tokens by design, so the counter fell
+        # short of 11 and the 429s could vanish. A generous wait only
+        # serialises them; a request that needs a second connection still
+        # never gets one and fails the strict counter below.
+        single_connection_pool(10)
         with ThreadPoolExecutor(max_workers=10) as pool:
             replies = list(pool.map(lambda _: client.post("/api/jobs", json=request), range(10)))
         statuses = [reply.status_code for reply in replies]
         assert 500 not in statuses, statuses
+        assert 503 not in statuses, statuses
         assert any(status == 429 for status in statuses), statuses
         assert int(ratelimit._client().get(f"jobs:minute:{user_id}") or 0) == 11, statuses
 
+        single_connection_pool(0.25)
         with db.engine().connect() as held:
             held.execute(select(User.id).limit(1))
             busy = client.post("/api/jobs", json=request)
