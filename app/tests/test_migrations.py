@@ -39,8 +39,8 @@ except ImportError as exc:  # pragma: no cover — окружение без req
     sys.exit(0)
 
 failures = []
-# Twenty application tables from both branches plus alembic_version.
-TABLES = 21
+# Twenty application tables from both branches, three stream tables and alembic_version.
+TABLES = 24
 
 
 def check(condition, message):

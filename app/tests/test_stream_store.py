@@ -319,6 +319,38 @@ class StreamStoreTests(unittest.TestCase):
                 db.add(PublicationItem(job_id=job, moment_id=moment, kind="clip", ordinal=2,
                                        source_name="another.mp4", record={}))
 
+    def test_moment_published_only_after_upload_succeeds(self):
+        from jobs import publication
+        from models import PublicationItem
+
+        job, owner = self.running()
+        moment = self.add(job, owner)
+        with self.factory.begin() as db:
+            token = self.cut(db).claim_token
+        with (tempfile.TemporaryDirectory() as root, patch.object(publication, "OUTPUT_DIR", root),
+              patch.object(publication, "session_factory", return_value=self.factory),
+              patch("jobs.uploads.store_clip") as store_clip):
+            folder = self.store.stream_directory(job)
+            folder.mkdir(parents=True)
+            (folder.parent / "clip.mp4").write_bytes(b"test")
+            with self.factory.begin() as db:
+                item_id = self.store.stage_moment(db, moment, token, {"clip": "clip.mp4"}).id
+
+            store_clip.side_effect = RuntimeError("temporary storage error")
+            publication._publish(publication._claim())
+            with self.factory.begin() as db:
+                self.assertEqual(db.get(self.Moment, moment).status, "staged")
+                item = db.get(PublicationItem, item_id)
+                self.assertEqual(item.state, "pending")
+                item.next_attempt_at = None
+
+            store_clip.side_effect = None
+            store_clip.return_value = {"horizontal": str(uuid.uuid4())}
+            publication._publish(publication._claim())
+            with self.factory() as db:
+                self.assertEqual(db.get(self.Moment, moment).status, "published")
+                self.assertEqual(db.get(PublicationItem, item_id).state, "published")
+
     def test_shared_active_route_and_retention_recognize_stream_kind(self):
         from api.routers import public
         from auth.sessions import now
