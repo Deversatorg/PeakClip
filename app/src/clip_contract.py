@@ -23,9 +23,8 @@ def window(start, end):
     return {"start": start, "end": end}
 
 
-def moment(candidate, source_url):
+def moment(candidate, source_url, *, source_metadata=None):
     """Describe event identity without copying/changing model features."""
-    from utils import extract_vod_id
 
     event = candidate.get("event_seconds", candidate.get("event_sec"))
     if event is None and candidate.get("time"):
@@ -37,14 +36,21 @@ def moment(candidate, source_url):
     event = float(event)
     if not math.isfinite(event) or event < 0:
         raise ValueError("Invalid event_seconds")
-    from urllib.parse import urlsplit
-    host = (urlsplit(source_url).hostname or "").lower()
-    platform = ("kick" if host in {"kick.com", "www.kick.com"} else
-                "twitch" if host == "twitch.tv" or host.endswith(".twitch.tv")
-                else "youtube" if host in {"youtu.be", "youtube.com"}
-                or host.endswith(".youtube.com") else "unknown")
+    if source_metadata is not None:
+        platform = source_metadata.get("platform") or "unknown"
+        source_id = str(source_metadata.get("broadcast_id") or candidate.get("vod_id") or "")
+    else:
+        from urllib.parse import urlsplit
+        from utils import extract_vod_id
+
+        host = (urlsplit(source_url).hostname or "").lower()
+        platform = ("kick" if host in {"kick.com", "www.kick.com"} else
+                    "twitch" if host == "twitch.tv" or host.endswith(".twitch.tv")
+                    else "youtube" if host in {"youtu.be", "youtube.com"}
+                    or host.endswith(".youtube.com") else "unknown")
+        source_id = extract_vod_id(source_url)
     return {"schema_version": SCHEMA_VERSION, "platform": platform,
-            "source_id": extract_vod_id(source_url),
+            "source_id": source_id,
             "candidate_id": candidate.get("candidate_id", ""),
             "event_seconds": event}
 
@@ -74,14 +80,14 @@ def final_window(candidate, max_duration):
 
 
 def clip_version(candidate, source_url, requested, rendered, *, boundary_source,
-                 settings, verification="unverified", measured_duration=None):
+                 settings, verification="unverified", measured_duration=None, source_metadata=None):
     """Version identity excludes filenames and never claims inferred times measured.
 
     `rendered` is the window passed to the encoder. A probed duration alone does
     not prove absolute source alignment; verification explicitly says what was
     checked. IDs identify a recipe, not an ownership/security boundary.
     """
-    identity = moment(candidate, source_url)
+    identity = moment(candidate, source_url, source_metadata=source_metadata)
     payload = {"schema_version": SCHEMA_VERSION, "moment": identity,
                "requested_window": window(**requested),
                "render_window": window(**rendered),

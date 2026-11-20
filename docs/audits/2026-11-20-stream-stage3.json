@@ -1,0 +1,111 @@
+{
+  "base": "1edfa61",
+  "tests": {
+    "baseline": "13 passed in 67.11s (0:01:07)",
+    "full": "14 passed in 48.06s",
+    "collect_without_hook": "26 tests collected in 27.54s",
+    "provider_direct": "8 passed, 4 subtests passed in 7.32s"
+  },
+  "stage0_cpu_reference": {
+    "input_width": 1920,
+    "input_height": 1080,
+    "input_fps": "60/1",
+    "input_duration_s": 60.0,
+    "clip_duration_s": 45,
+    "time_seconds": {
+      "cold_model_lookup_s": 29.613,
+      "warm_model_lookup_s": 1.5e-05
+    },
+    "model_reused": true,
+    "asr_model": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+    "asr_device": "cpu",
+    "encoder": "libx264",
+    "cuda_visible": false,
+    "cut_with_warm_model": {
+      "wall_s": 96.406,
+      "sampled_peak_bytes": 148058744,
+      "final_bytes": 142668125,
+      "timings": {
+        "stages": {
+          "download": [
+            1.007382346000668,
+            1
+          ],
+          "asr": [
+            37.72235458599971,
+            1
+          ],
+          "framing": [
+            11.328269188001286,
+            1
+          ],
+          "render": [
+            45.97174498299864,
+            1
+          ]
+        },
+        "elapsed": 96.40684654300276
+      }
+    }
+  },
+  "stage3_cpu_provider": {
+    "input_width": 1920,
+    "input_height": 1080,
+    "input_fps": "60/1",
+    "input_duration_s": 60.0,
+    "clip_duration_s": 45,
+    "time_seconds": {
+      "cold_model_lookup_s": 22.724,
+      "warm_model_lookup_s": 3.4e-05
+    },
+    "model_reused": true,
+    "asr_model": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+    "asr_device": "cpu",
+    "encoder": "libx264",
+    "cuda_visible": false,
+    "cut_with_warm_model": {
+      "wall_s": 92.202,
+      "sampled_peak_bytes": 11180300,
+      "final_bytes": 11180300,
+      "timings": {
+        "stages": {
+          "download": [
+            0.029531117994338274,
+            1
+          ],
+          "asr": [
+            47.445866791997105,
+            1
+          ],
+          "framing": [
+            16.33579288001056,
+            1
+          ],
+          "render": [
+            27.390942019002978,
+            1
+          ]
+        },
+        "elapsed": 92.20456300600199
+      },
+      "render_window": {
+        "start": 7.5,
+        "end": 52.5
+      },
+      "vertical_mode": "smart",
+      "subtitle_lines": 90,
+      "outputs": {
+        "wide": {
+          "width": 1920,
+          "height": 1080,
+          "duration_s": 45.0
+        },
+        "vertical": {
+          "width": 1080,
+          "height": 1920,
+          "duration_s": 45.0
+        }
+      }
+    }
+  }
+}

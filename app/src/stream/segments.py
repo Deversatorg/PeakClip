@@ -294,6 +294,11 @@ class SegmentStore:
             if item.gap != reason:
                 self._persist(records={**self._records, key: replace(item, gap=reason)})
 
+    def provide(self, start, end, dest):
+        """Expose the assembled source interval to cutter.create_clips."""
+        result = self.assemble(start, end, dest)
+        return result.start, result.end
+
     def assemble(self, start, end, dest):
         _span(start, end)
         dest = Path(dest).resolve()
