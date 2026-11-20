@@ -45,7 +45,11 @@ export interface JobRequestBody {
   asr_model: string
   platform: 'twitch' | 'youtube' | 'kick'
   /** clip — «Готовый клип», только Twitch. */
-  mode: 'highlights' | 'sequential' | 'clip'
+  mode: 'highlights' | 'sequential' | 'clip' | 'stream'
+  density?: number
+  source_stream_job_id?: string
+  burn_subs?: boolean
+  subtitle_style?: string
   seq_start: number
   dynamic_duration: boolean
   source_credit: boolean
@@ -61,6 +65,10 @@ export interface ActiveJobParams {
   top?: number
   burn_subs?: boolean
   vertical?: string
+  subtitle_style?: string
+  resolution?: string
+  max_duration?: number
+  density?: number
 }
 
 /**
@@ -73,7 +81,7 @@ export interface ActiveJobParams {
 export interface ActiveJob {
   job_id: string
   /** extend — дорезка готового прогона, parent_id указывает на прогон. */
-  kind: 'run' | 'extend'
+  kind: 'run' | 'extend' | 'stream'
   parent_id: string | null
   status: JobStatusValue
   title: string

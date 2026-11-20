@@ -1,6 +1,6 @@
 import { fetchMe } from '../../shared/api/account'
 import { fetchActiveJob, LAUNCH_TIMEOUT_MS, READ_TIMEOUT_MS, startJob, type ActiveReply, type StartReply, type SubmitOptions } from '../../shared/api/jobs'
-import type { JobRequestBody } from '../../shared/api/jobTypes'
+import type { ActiveJob, JobRequestBody } from '../../shared/api/jobTypes'
 import { ownerTag } from '../../shared/storage/runMark'
 import { clearJobAttempt } from '../../shared/storage/jobAttempt'
 import { buildJobBody, parseStartTime, validateForm, type FormIssue, type RunFormState } from './formModel'
@@ -11,7 +11,7 @@ export type LaunchResult =
   | { kind: 'invalid'; issue: FormIssue }
   | { kind: 'quota'; message: string }
   | { kind: 'accepted'; jobId: string; body: JobRequestBody }
-  | { kind: 'existing'; jobId: string }
+  | { kind: 'existing'; jobId: string; jobKind?: ActiveJob['kind'] }
   | { kind: 'uncertain'; reply: StartReply | null }
   | { kind: 'refused'; reply: StartReply; decision: FailureDecision }
 
@@ -61,7 +61,7 @@ export async function startRun(form: RunFormState, deps: LaunchDeps): Promise<La
 
   const issue = validateForm(form, deps.devMode)
   if (issue) return { kind: 'invalid', issue }
-  if (deps.quotaBlock) return { kind: 'quota', message: deps.quotaBlock }
+  if (form.mode !== 'stream' && deps.quotaBlock) return { kind: 'quota', message: deps.quotaBlock }
   const typedStart = form.platform === 'youtube' && form.mode === 'sequential'
     ? parseStartTime(form.seqStartText) : null
   const body = buildJobBody(typedStart === null ? form : { ...form, seqStart: typedStart }, deps.devMode, deps.staged)
@@ -78,6 +78,18 @@ export async function startRun(form: RunFormState, deps: LaunchDeps): Promise<La
   if (!current()) return { kind: 'stale' }
   if (reply?.kind === 'accepted') return { kind: 'accepted', jobId: reply.jobId, body }
   if (reply?.kind === 'signin') return { kind: 'signin' }
+
+  const refused = reply?.kind === 'refused' ? reply : null
+  if (refused?.status === 409 && refused.code === 'active_job') {
+    const detail = refused.detail as { job_id?: unknown; kind?: unknown } | null
+    if (detail && typeof detail.job_id === 'string' &&
+        (detail.kind === 'run' || detail.kind === 'extend' || detail.kind === 'stream')) {
+      clearJobAttempt(actor)
+      return { kind: 'existing', jobId: detail.job_id, jobKind: detail.kind }
+    }
+  }
+  if (refused?.status === 409 && startFailure(refused).action === 'show')
+    return { kind: 'refused', reply: refused, decision: startFailure(refused) }
 
   if (reply === null || reply.kind === 'lost' || reply.status === 409) {
     let active: ActiveReply

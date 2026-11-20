@@ -1,7 +1,7 @@
 import type { KeyboardEvent, ReactNode } from 'react'
 import { usePlatform } from './usePlatform'
 import type { Platform } from './platformStore'
-import type { RunFormState } from './formModel'
+import { supportsStream, type RunFormState } from './formModel'
 import { useI18n } from '../../useI18n'
 import YoutubePreview from './YoutubePreview'
 import type { SourceInfo } from '../../shared/api/sourceInfo'
@@ -31,10 +31,10 @@ function Choice({ checked, children, hint, name, value, onChange }: {
 }
 
 /** Mode is displayed inside the parameter card, but shares controlled form state. */
-export function ModeSelector({ state, onChange }: Pick<Props, 'state' | 'onChange'>) {
+export function ModeSelector({ state, onChange, liveEnabled = false }: Pick<Props, 'state' | 'onChange'> & { liveEnabled?: boolean }) {
   const { t } = useI18n()
   const platform = state.platform
-  if (!platform || platform === 'kick') return null
+  if (!platform || platform === 'kick' && !liveEnabled) return null
   return <div id="modeContainer" className="mode-selector">
     <h3 className="gcard__t">{t('hdr_mode', 'Режим нарезки')}</h3>
     <div className="opts">
@@ -42,6 +42,10 @@ export function ModeSelector({ state, onChange }: Pick<Props, 'state' | 'onChang
         onChange={() => onChange({ mode: 'highlights' })} hint={t('opt_highlights_desc', 'Лучшие моменты')}>
         {t('opt_highlights', 'Пики')}
       </Choice>
+      {liveEnabled && supportsStream(platform) && <Choice name="mode" value="stream" checked={state.mode === 'stream'}
+        onChange={() => onChange({ mode: 'stream' })} hint={t('stream_mode_hint', 'Моменты по ходу эфира')}>
+        {t('stream_mode', 'Лайв')}
+      </Choice>}
       {platform === 'youtube' && <Choice name="mode" value="sequential" checked={state.mode === 'sequential'}
         onChange={() => onChange({ mode: 'sequential' })} hint={t('opt_sequential_desc', 'С таймкода частями')}>
         {t('opt_sequential', 'Подряд')}
@@ -61,7 +65,11 @@ export default function SourceCard({ state, onChange, onSubmit, onSourceInfo }: 
   const { setPlatform } = usePlatform()
   const platform = state.platform
   const clip = platform === 'twitch' && state.mode === 'clip'
-  const urlCopy = platform === 'youtube'
+  const urlCopy = state.mode === 'stream'
+    ? { label: 'stream_url_label', hint: 'stream_url_hint', cue: platform === 'kick' ? 'stream_url_kick' : 'stream_url_twitch',
+      title: 'Ссылка на канал', help: 'Вставьте ссылку на канал, который сейчас в эфире.',
+      example: platform === 'kick' ? 'https://kick.com/channel' : 'https://www.twitch.tv/channel' }
+    : platform === 'youtube'
     ? { label: 'lbl_url_youtube', hint: 'hint_url_youtube', cue: 'plc_url_youtube',
       title: 'Ссылка на YouTube', help: 'Вставь ссылку на YouTube-видео.', example: 'https://www.youtube.com/watch?v=...' }
     : platform === 'kick'

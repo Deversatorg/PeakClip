@@ -14,6 +14,10 @@ const CODE_TEXT: Record<string, { key: string; fallback: string }> = {
   queue_unavailable: { key: 'js_render_queue_unavailable', fallback: 'Очередь обработки клипов временно недоступна. Повторите позже.' },
   storage_exhausted: { key: 'js_start_storage_exhausted', fallback: 'Не хватает места для новых клипов.' },
   source_window_empty: { key: 'js_start_source_window_empty', fallback: 'Пропуски начала и конца не оставляют времени для клипов. Уменьшите их.' },
+  stream_offline: { key: 'stream_offline', fallback: 'Канал сейчас не в эфире.' },
+  stream_host_busy: { key: 'stream_host_busy', fallback: 'Лайв-нарезка уже идёт. Попробуйте после её завершения.' },
+  stream_unavailable: { key: 'stream_unavailable', fallback: 'Лайв-нарезка сейчас недоступна.' },
+  stream_admin_required: { key: 'stream_admin_required', fallback: 'Лайв-нарезка доступна администратору.' },
   email_not_verified: { key: 'auth_err_unverified', fallback: 'Сначала подтвердите адрес почты.' },
 }
 
@@ -24,9 +28,13 @@ export function startFailure(reply: StartReply): FailureDecision {
   }
   if (reply.kind === 'accepted') throw new Error('Принятый запуск не является отказом')
   if (reply.status === 401) return { action: 'signin' }
-  if (reply.status === 409) return { action: 'resume' }
   const code = reply.code || (typeof reply.detail === 'string' ? reply.detail : null)
   const known = code && Object.hasOwn(CODE_TEXT, code) ? CODE_TEXT[code] : undefined
+  if (reply.status === 503 && reply.retryAfter !== null) return {
+    action: 'show', key: 'stream_retry_after', retryAfter: reply.retryAfter,
+    fallback: 'Сервис временно недоступен. Повторите через {seconds} с.',
+  }
+  if (reply.status === 409 && !known) return { action: 'resume' }
   if (known) return { action: 'show', ...known, resend: code === 'email_not_verified' }
   if (reply.status === 402) return { action: 'show', key: 'quota_err_generic', quota: true }
   if (reply.status === 422) return { action: 'show', key: 'js_start_invalid_body',
