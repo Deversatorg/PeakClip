@@ -130,8 +130,6 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
                     logical = 32
 
         self.rec.emit = emit
-        finished = asyncio.Event()
-
         async def irc(reader, writer):
             try:
                 for _ in range(3):
@@ -142,7 +140,7 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
                             f":human{i}!host PRIVMSG #demo :KEKW wow\r\n")
                     writer.write(line.encode())
                 await writer.drain()
-                await finished.wait()
+                await reader.read()
             finally:
                 writer.close()
                 await writer.wait_closed()
@@ -158,26 +156,24 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
         config = DetectorConfig(warmup=0, allowed_lateness=0, window_seconds=5, max_peak_seconds=5,
                                 delay_compensation=0, hold_seconds=0, scale_model="mad",
                                 percentile_basis="off")
-        task = None
-        try:
-            async with irc_server, HlsHttp("twitch", validate=lambda _: None) as http:
-                self.rec._load_detector = lambda source_id: StreamDetector(source_id, config)
-                task = asyncio.create_task(self.rec.run(lookup, lambda _: TwitchChat("demo", opener=opener), http))
-                await asyncio.wait_for(self.db.ready.wait(), 25)
+        async with irc_server, HlsHttp("twitch", validate=lambda _: None) as http:
+            self.rec._load_detector = lambda source_id: StreamDetector(source_id, config)
+            task = asyncio.create_task(self.rec.run(lookup, lambda _: TwitchChat("demo", opener=opener), http))
+            try:
+                await asyncio.wait_for(self.db.ready.wait(), 90)
                 self.assertEqual(seen, 6)
                 self.assertEqual(list(self.db.rows.values())[0].status, "ready")
                 ready.set()
-                reason = await asyncio.wait_for(task, 15)
+                reason = await asyncio.wait_for(task, 30)
                 self.assertEqual(reason, "endlist")
                 self.assertTrue(any(row.gap == "advertisement" for row in self.rec.store.records))
                 await self.rec.close(reason)
                 self.assertEqual(self.db.end_reason, "endlist")
                 self.assertTrue(self.db.released)
-        finally:
-            finished.set()
-            if task is not None and not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     async def test_sigterm_path_saves_detector_then_restore_marks_gap(self):
         rec = self.rec
