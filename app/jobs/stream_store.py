@@ -185,6 +185,9 @@ def request_stop(db, job_id, *, delete=False):
             job.status, job.finished_at = "cancelled", now
             job.facts = {**(job.facts or {}), "end_reason": session.end_reason}
             quota.settle_in_session(db, job.id, job.status)
+            from jobs.deletion_tasks import delete_stopped_stream
+
+            delete_stopped_stream(db, job)
     return True
 
 
@@ -543,6 +546,9 @@ def _finalize_recording(db, job, session, now):
     job.error_kind = failure.get("kind", "")
     job.error = failure.get("human", "")
     quota.settle_in_session(db, job.id, status)
+    from jobs.deletion_tasks import delete_stopped_stream
+
+    delete_stopped_stream(db, job)
 
 
 def _recover(db, host_id):

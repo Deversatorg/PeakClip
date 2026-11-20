@@ -215,8 +215,10 @@ def _finished_runs(user):
     отдельной строкой истории не бывает — человек нарезал одну запись.
     """
     from models import Job
+    from jobs.stream_status import visible_job
+
     return select(Job).where(Job.user_id == user.id, Job.status.in_(FINISHED),
-                             Job.kind.in_(("run", "stream")))
+                             Job.kind.in_(("run", "stream")), visible_job())
 
 
 def count_for(user):
@@ -333,12 +335,13 @@ def active_run(user):
     from jobs import bus
     from jobs.sweeper import sweep_stale
     from models import Clip, Job
+    from jobs.stream_status import visible_job
 
     with _session() as db:
         sweep_stale(db)
         job = db.execute(
             select(Job).where(Job.user_id == user.id, Job.kind.in_(("run", "stream")),
-                              Job.status.in_(ACTIVE))
+                              Job.status.in_(ACTIVE), visible_job())
             .order_by(Job.queued_at.desc()).limit(1)
         ).scalar_one_or_none()
         if job is None:

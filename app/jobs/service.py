@@ -267,6 +267,10 @@ def view(job_id, user, log_from=0):
         job = _job_or_none(db, job_id, user)
         if job is None:
             return None
+        from jobs.stream_status import deletion_requested
+
+        if deletion_requested(job):
+            return None
         meta = describe(job)
         is_stream = job.kind == "stream"
         if is_stream:
