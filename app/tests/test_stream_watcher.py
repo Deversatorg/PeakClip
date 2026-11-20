@@ -81,9 +81,14 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
                                      self.folder, self.shutdown, db=self.db.call)
 
     async def test_loopback_hls_irc_peak_through_ready_and_endlist(self):
-        await asyncio.to_thread(fragments, self.folder, "ts", "mpegts")
-        ts = (self.folder / "ts0.ts").read_bytes()
-        paths = [clip("/segment.ts", i * 2, title="Amazon Ad" if i == 24 else "")
+        await self.exercise_loopback()
+
+    async def exercise_loopback(self, *, when_ready=None, stop_requested=False):
+        with tempfile.TemporaryDirectory() as fixtures:
+            source_folder = Path(fixtures)
+            await asyncio.to_thread(fragments, source_folder, "ts", "mpegts", duration=56)
+            segments = {f"/{path.name}": path.read_bytes() for path in source_folder.glob("ts*.ts")}
+        paths = [clip(f"/ts{i}.ts", i * 2, title="Amazon Ad" if i == 24 else "")
                  for i in range(28)]
         ready, hits = threading.Event(), []
 
@@ -99,8 +104,8 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
                     first = hits.count("/media") == 1
                     data = playlist(0 if first else 4, paths[:8] if first else paths[4:],
                                     end=ready.is_set()).encode()
-                elif self.path == "/segment.ts":
-                    data = ts
+                elif self.path in segments:
+                    data = segments[self.path]
                 else:
                     self.send_error(404)
                     return
@@ -165,12 +170,16 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(self.db.ready.wait(), 90)
                 self.assertEqual(seen, 6)
                 self.assertEqual(list(self.db.rows.values())[0].status, "ready")
-                ready.set()
+                if when_ready is not None:
+                    await when_ready()
+                if not stop_requested:
+                    ready.set()
                 reason = await asyncio.wait_for(task, 30)
-                self.assertEqual(reason, "endlist")
+                expected = "user_stop" if stop_requested else "endlist"
+                self.assertEqual(reason, expected)
                 self.assertTrue(any(row.gap == "advertisement" for row in self.rec.store.records))
                 await self.rec.close(reason)
-                self.assertEqual(self.db.end_reason, "endlist")
+                self.assertEqual(self.db.end_reason, expected)
                 self.assertTrue(self.db.released)
             finally:
                 if not task.done():

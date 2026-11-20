@@ -25,7 +25,7 @@ MAX_AGE = timedelta(minutes=5)
 
 
 @unittest.skipUnless(SOURCE_URL, "PEAKCLIP_DATABASE_URL is required for PostgreSQL tests")
-class StreamStoreTests(unittest.TestCase):
+class StreamPostgresTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         source = make_url(SOURCE_URL)
@@ -118,6 +118,8 @@ class StreamStoreTests(unittest.TestCase):
             db.execute(update(self.Reservation).where(self.Reservation.moment_id == moment_id)
                        .values(lease_until=before))
 
+
+class StreamStoreTests(StreamPostgresTestCase):
     def test_admissions_keep_user_and_host_limits(self):
         barrier = threading.Barrier(2)
 

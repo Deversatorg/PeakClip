@@ -185,5 +185,46 @@ class SegmentStoreTests(unittest.TestCase):
         self.assertFalse((store.data / segment.file).exists())
 
 
+    def test_read_only_snapshot_assembles_while_watcher_prunes(self):
+        store = self.store(ring_seconds=2)
+        first = self.emit(store, 0, b"first")
+        self.emit(store, 1, b"second")
+        store.pin("active-cut", 0, 2)
+        unfinished = store.data / "ingest-ongoing.part"
+        unfinished.write_bytes(b"not a published segment")
+        reader = SegmentStore(store.root, read_only=True)
+        self.assertTrue(unfinished.exists())
+        with self.assertRaisesRegex(SegmentError, "read_only"):
+            reader.release("active-cut")
+
+        active, continue_copy = threading.Event(), threading.Event()
+        original = segments.shutil.copyfileobj
+
+        def pause_copy(source, target, length):
+            active.set()
+            if not continue_copy.wait(5):
+                raise TimeoutError("copy fixture timed out")
+            original(source, target, length)
+
+        dest = self.root / "snapshot.ts"
+        with patch.object(segments.shutil, "copyfileobj", pause_copy):
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                done = pool.submit(reader.assemble, 0, 2, dest)
+                try:
+                    self.assertTrue(active.wait(5))
+                    self.emit(store, 2, b"third")
+                    store.advance(30)
+                    self.assertTrue((store.data / first.file).exists())
+                finally:
+                    continue_copy.set()
+                self.assertEqual(done.result(5).end, 2)
+        self.assertEqual(dest.read_bytes(), b"firstsecond")
+        self.assertTrue(unfinished.exists())
+        store.release("active-cut")
+        self.assertFalse((store.data / first.file).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

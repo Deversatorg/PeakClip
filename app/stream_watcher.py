@@ -12,7 +12,6 @@ import sys
 import time
 import uuid
 from collections import deque
-from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -34,7 +33,7 @@ from stream import kick_live, twitch_live
 from stream.chat import ChatError, ChatMessage, Coverage, Raid, refresh_master
 from stream.detector import StreamDetector
 from stream.hls import HlsError, HlsHttp, HlsRecorder
-from stream.segments import SegmentError, SegmentStore, on_disk
+from stream.segments import SegmentError, SegmentStore, local_owner as _local_owner, on_disk
 
 LOG = logging.getLogger(__name__)
 HEARTBEAT = 30
@@ -56,25 +55,6 @@ def _identity(value):
 def _json_write(path, value):
     SegmentStore._atomic_write(path, json.dumps(value, allow_nan=False,
                                                separators=(",", ":")).encode())
-
-
-@contextmanager
-def _local_owner(folder):
-    """Fence concurrent writes on the spool even if an old process was paused."""
-    folder.mkdir(parents=True, exist_ok=True)
-    with (folder / "watcher.lock").open("a+b") as handle:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            yield False
-        else:
-            yield True
 
 
 def _db_call(operation, *args, **kwargs):
@@ -104,9 +84,11 @@ def _pending(db, job_id, max_duration):
 
 def _local_spools():
     ids = []
-    for state in Path(OUTPUT_DIR).glob("*/stream/recording.json"):
+    for folder in Path(OUTPUT_DIR).glob("*/stream"):
+        if not ((folder / "recording.json").is_file() or next(folder.glob("cut-*-*"), None)):
+            continue
         try:
-            ids.append(uuid.UUID(state.parent.parent.name))
+            ids.append(uuid.UUID(folder.parent.name))
         except ValueError:
             continue
     return ids
@@ -465,9 +447,13 @@ def _reap(folder, pins):
 
 
 async def recovery(host_id, shutdown, notify):
+    from jobs.stream_cut import reap_attempts
+
     while not shutdown.is_set():
         ready = await db_call(stream_store.recover, host_id)
         local_ids = await on_disk(_local_spools)
+        for job_id in local_ids:
+            await on_disk(reap_attempts, stream_store.stream_directory(job_id))
         if local_ids:
             for job_id, params in await db_call(_closed, host_id, local_ids):
                 folder = stream_store.stream_directory(job_id)

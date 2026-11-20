@@ -50,7 +50,7 @@ def fixture(root, speech_file, duration):
     return store
 
 
-def measure(root, store, max_duration, model):
+def measure(root, store, max_duration, model, vertical):
     folder = root / uuid.uuid4().hex
     folder.mkdir()
     candidate = {"event_seconds": 30, "clip_start": 20, "clip_end": 20 + max_duration,
@@ -60,7 +60,7 @@ def measure(root, store, max_duration, model):
     candidate = with_final_window(candidate, 20, 20 + max_duration)
     cut = Cut(uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), candidate,
               {"max_duration": max_duration, "asr_model": str(model), "subtitle_style": "classic",
-               "vertical": "smart", "burn_subs": True, "auto_title": False},
+               "vertical": vertical, "burn_subs": True, "auto_title": False},
               "en", [], "twitch", "Synthetic 1080p60")
     done = threading.Event()
     peak = 0
@@ -97,7 +97,7 @@ def measure(root, store, max_duration, model):
               "ass": any(name.endswith(".ass") for name in names),
               "words": any(name.endswith(".words.json") for name in names)}
     if not (result["horizontal"] and result["vertical"] and result["ass"] and result["words"]
-            and result["burned"] and result["subtitle_lines"] and len(names) >= 6):
+            and result["burned"] and result["subtitle_lines"] and result["clean_copies"] == 2):
         raise RuntimeError(f"Benchmark did not produce all required outputs: {result}")
     shutil.rmtree(folder)
     return result
@@ -109,6 +109,7 @@ def main():
     parser.add_argument("--speech", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--duration", type=int, choices=(45, 90, 180), default=180)
+    parser.add_argument("--vertical", choices=("crop", "smart"), default="crop")
     args = parser.parse_args()
     if not (args.model / "model.bin").is_file() or not speech.is_available():
         raise ValueError("A local faster-whisper CPU model is required")
@@ -116,11 +117,12 @@ def main():
         root = Path(path)
         store = fixture(root, args.speech, args.duration + 50)
         print(f"synthetic_spool_built bytes={store.bytes_used}", flush=True)
-        cold = measure(root, store, args.duration, args.model)
-        warm = measure(root, store, args.duration, args.model)
+        cold = measure(root, store, args.duration, args.model, args.vertical)
+        print("cold_cut", json.dumps(cold), flush=True)
+        warm = measure(root, store, args.duration, args.model, args.vertical)
         reserve_mib = math.ceil(1.5 * max(cold["peak_bytes"], warm["peak_bytes"]) / MIB)
         timeout_s = 60 * math.ceil((2 * max(cold["seconds"], warm["seconds"]) + 60) / 60)
-        result = {"format": "1080p60", "clip_duration_s": args.duration,
+        result = {"format": "1080p60", "clip_duration_s": args.duration, "vertical": args.vertical,
                   "source_bytes": store.bytes_used, "cold": cold, "warm": warm,
                   "reserve_mib": reserve_mib, "drain_timeout_s": timeout_s}
         args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

@@ -43,6 +43,26 @@ async def disk_context(manager):
         await on_disk(manager.__exit__, None, None, None)
 
 
+@contextmanager
+def local_owner(folder, lock_name="watcher.lock"):
+    """Fence concurrent writes on the spool even if an old process was paused."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / lock_name).open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+        else:
+            yield True
+
+
+
 class SegmentError(RuntimeError):
     def __init__(self, code, reason=None):
         self.code, self.reason = code, reason
@@ -342,7 +362,7 @@ class SegmentStore:
         result = self.assemble(start, end, dest)
         return result.start, result.end
 
-    def assemble(self, start, end, dest):
+    def assemble(self, start, end, dest, *, remux_ts=None):
         _span(start, end)
         dest = Path(dest).resolve()
         if dest.is_relative_to(self.root):
@@ -358,11 +378,16 @@ class SegmentStore:
             with tempfile.NamedTemporaryFile(mode="wb", prefix=".assembly-", suffix=".part",
                                              dir=dest.parent, delete=False) as output:
                 temp = Path(output.name)
-                for name in names:
-                    with (self.data / name).open("rb") as source:
-                        shutil.copyfileobj(source, output, 256 * 1024)
-                output.flush()
-                os.fsync(output.fileno())
+                if remux_ts is None or selected[0].init:
+                    for name in names:
+                        with (self.data / name).open("rb") as source:
+                            shutil.copyfileobj(source, output, 256 * 1024)
+                    output.flush()
+                    os.fsync(output.fileno())
+            if remux_ts is not None and not selected[0].init:
+                remux_ts([self.data / name for name in names], temp)
+                with temp.open("rb+") as output:
+                    os.fsync(output.fileno())
             os.replace(temp, dest)
         except FileNotFoundError:
             raise SegmentError("window_unavailable", "missing_file") from None

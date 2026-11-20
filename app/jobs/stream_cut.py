@@ -4,7 +4,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -19,13 +21,13 @@ from rq.timeouts import JobTimeoutException
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from config import OUTPUT_DIR
+from config import FFMPEG, OUTPUT_DIR
 from db import session_factory
 from disk_capacity import DiskCapacityError, require_free_disk
 from jobs import bus, queue, stream_store
-from models import Job, PublicationItem
+from models import Job, PublicationItem, StreamSession
 from settings import settings
-from stream.segments import SegmentError, SegmentStore
+from stream.segments import SegmentError, SegmentStore, local_owner
 
 LOG = logging.getLogger(__name__)
 MIB = 1024 ** 2
@@ -33,6 +35,8 @@ LEASE_POLL = 1
 RENEW_EVERY = 25
 SIGNAL_TTL = queue.JOB_TIMEOUT + 120
 CUT_FUNC = "jobs.stream_cut.run_drain"
+ATTEMPT_LOCK = ".cut.lock"
+ATTEMPT_DIR = re.compile(r"cut-[0-9a-f]{32}-[a-z0-9_]+\Z")
 
 
 def _signal_key(host_id):
@@ -54,9 +58,13 @@ def signal_drain(host_id):
     try:
         with connection.pipeline() as pipe:
             pipe.watch(key)
-            if pipe.exists(key):
+            queued = pipe.get(key)
+            if queued is not None and pipe.lpos(target.key, queued) is not None:
                 return False
             pipe.multi()
+            if queued is not None:
+                # Recover a lost queue entry even if its signal key survived.
+                pipe.delete(key)
             pipe.set(key, job_id, nx=True, ex=SIGNAL_TTL)
             target.enqueue_call(CUT_FUNC, args=(host_id,), job_id=job_id,
                                 timeout=settings.stream_drain_timeout_seconds,
@@ -97,11 +105,12 @@ class Cut:
     titles: list
     platform: str
     title: str
+    record_end_s: float | None = None
 
 
-def _claim(db, host_id, reserve_bytes, available_bytes):
+def _claim(db, host_id, reserve_bytes, available_bytes, excluded):
     row = stream_store.claim_moment(db, host_id, reserve_bytes=reserve_bytes,
-                                    available_bytes=available_bytes)
+                                    available_bytes=available_bytes, excluded=excluded)
     if row is None:
         return None
     job = db.get(Job, row.job_id)
@@ -115,9 +124,10 @@ def _claim(db, host_id, reserve_bytes, available_bytes):
     moment = {"candidate_id": row.candidate_id, "event_seconds": row.event_s,
               "clip_start": row.clip_start_s, "clip_end": row.clip_end_s,
               "file_token": "s" + row.claim_token.hex}
+    session = db.get(StreamSession, job.id)
     return Cut(row.id, row.claim_token, job.id, moment, dict(job.params), language,
                [record["title"] for record in records if record.get("title")],
-               job.platform, job.title)
+               job.platform, job.title, session.record_end_s)
 
 
 def _available_bytes(reserve):
@@ -181,6 +191,46 @@ class CutLease:
         self.thread.join()
 
 
+def _remux_ts(sources, dest):
+    """Stream-copy the TS segments to an MP4 with frame-accurate input seeking."""
+    import progress
+
+    cmd = [FFMPEG, "-hide_banner", "-v", "error", "-y", "-f", "mpegts", "-i", "pipe:0",
+           "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-f", "mp4", str(dest)]
+    proc = progress.start_cancellable(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        try:
+            for segment in sources:
+                progress.check_cancelled()
+                with segment.open("rb") as source:
+                    shutil.copyfileobj(source, proc.stdin, 256 * 1024)
+            proc.stdin.close()
+        except BrokenPipeError:
+            progress.check_cancelled()
+            raise RuntimeError("stream_remux_broken_pipe") from None
+        if proc.wait(timeout=60) != 0:
+            progress.check_cancelled()
+            raise RuntimeError("stream_remux_failed")
+    finally:
+        progress.cleanup_cancellable(proc)
+        progress.remove_active_process(proc)
+        with suppress(BrokenPipeError):
+            proc.stdin.close()
+
+
+def _provider(cut, store):
+    def provide(start, end, dest):
+        if cut.record_end_s is not None:
+            end = min(end, cut.record_end_s)
+        if end <= start:
+            raise SegmentError("window_unavailable", "event_outside_window")
+        actual = store.assemble(start, end, dest, remux_ts=_remux_ts)
+        right = min(actual.end, cut.record_end_s) if cut.record_end_s is not None else actual.end
+        return actual.start, right
+
+    return provide
+
+
 def _render(cut, folder, store):
     import cutter
 
@@ -195,7 +245,7 @@ def _render(cut, folder, store):
         audio_filter=params.get("audio_filter") or "clean",
         resolution=params.get("resolution") or "1080p",
         dynamic_duration=bool(params.get("dynamic_duration")),
-        used_titles=cut.titles, write_index=False, source_provider=store.provide,
+        used_titles=cut.titles, write_index=False, source_provider=_provider(cut, store),
         source_metadata=source, min_stream_clip_seconds=params.get("min_stream_clip_seconds"),
     )
     if len(records) != 1:
@@ -211,7 +261,7 @@ def _install(folder, record, destination):
     moved = []
     try:
         for path in sorted(folder.iterdir()):
-            if not path.is_symlink() and path.is_file():
+            if path.name != ATTEMPT_LOCK and not path.is_symlink() and path.is_file():
                 target = Path(destination) / path.name
                 os.replace(path, target)
                 moved.append((target, path))
@@ -249,16 +299,19 @@ def _run_cut(cut, claimed_at):
             root.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(prefix=f"cut-{cut.token.hex}-", dir=root) as attempt:
                 folder = Path(attempt)
-                store = SegmentStore(root / "ring", read_only=True)
-                try:
-                    record = _render(cut, folder, store)
-                finally:
-                    cutter.sweep_work_files(attempt)
-                progress.check_cancelled()
-                if record.get("status") == "skipped":
-                    _finish(cut, "skipped", record["reason"])
-                elif _stage(cut, record, folder, lease) is None:
-                    _finish(cut, "retry", "stage_rejected")
+                with local_owner(folder, ATTEMPT_LOCK) as acquired:
+                    if not acquired:
+                        raise RuntimeError("stream_cut_directory_busy")
+                    store = SegmentStore(root / "ring", read_only=True)
+                    try:
+                        record = _render(cut, folder, store)
+                    finally:
+                        cutter.sweep_work_files(attempt)
+                    progress.check_cancelled()
+                    if record.get("status") == "skipped":
+                        _finish(cut, "skipped", record["reason"])
+                    elif _stage(cut, record, folder, lease) is None:
+                        _finish(cut, "retry", "stage_rejected")
     except SegmentError as error:
         _finish(cut, "skipped" if error.code.startswith("window_") else "retry",
                 error.reason or error.code)
@@ -276,6 +329,26 @@ def _run_cut(cut, claimed_at):
         progress.reset()
 
 
+def reap_attempts(root):
+    """Remove work left by a dead drain after checking its local lock."""
+    root = root.resolve()
+    cutoff = time.time() - stream_store.LEASE.total_seconds()
+    for path in root.iterdir() if root.is_dir() else ():
+        try:
+            if (not ATTEMPT_DIR.fullmatch(path.name) or path.is_symlink() or not path.is_dir()
+                    or path.resolve().parent != root or path.stat().st_mtime > cutoff):
+                continue
+            with local_owner(path, ATTEMPT_LOCK) as acquired:
+                pass
+            # This attempt cannot be reopened by a new cut. Its directory is unique.
+            if acquired:
+                shutil.rmtree(path)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            LOG.warning("stream_attempt_cleanup_retry error=%s", type(error).__name__)
+
+
 def run_drain(host_id):
     """Run up to two cuts, yielding after one when another queue has work."""
     job = get_current_job()
@@ -284,12 +357,12 @@ def run_drain(host_id):
     if host_id != settings.stream_host_id:
         LOG.warning("stream_drain_wrong_host")
         return 0
-    count = 0
+    tried = []
     disk_low = False
     reserve = settings.stream_cut_reserve_mib * MIB
     try:
-        while count < 2:
-            if count and _competing_jobs(connection):
+        while len(tried) < 2:
+            if tried and _competing_jobs(connection):
                 break
             if not _db(stream_store.has_ready, host_id):
                 break
@@ -299,14 +372,14 @@ def run_drain(host_id):
                 LOG.warning("stream_drain_paused reason=disk_low host=%s", host_id)
                 break
             started = time.monotonic()
-            cut = _db(_claim, host_id, reserve, free)
+            cut = _db(_claim, host_id, reserve, free, tried)
             if cut is None:
                 break
-            count += 1
+            tried.append(cut.moment_id)
             _run_cut(cut, started)
     finally:
         # A low disk must not turn one signal into a tight retry loop.
         # Watcher recovery performs the next check even if Redis lost the signal.
         if not disk_low and _db(stream_store.has_ready, host_id):
             signal_drain(host_id)
-    return count
+    return len(tried)

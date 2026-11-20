@@ -277,11 +277,15 @@ def _ready(now):
             StreamMoment.abort.is_(False))
 
 
-def _dispatchable(host_id, now):
+def _dispatchable(host_id, now, excluded=()):
     return (StreamSession.host_id == host_id, Job.status.in_(("running", "queued")),
             or_(StreamSession.stop_requested_at.is_(None),
                 StreamSession.stop_requested_at > now - finalize_limit()),
-            exists().where(StreamMoment.job_id == StreamSession.job_id, *_ready(now)),
+            or_(StreamSession.stop_requested_at.is_not(None),
+                func.coalesce(StreamSession.lease_until, StreamSession.heartbeat_at,
+                              Job.queued_at) > now - UNOWNED_LIMIT),
+            exists().where(StreamMoment.job_id == StreamSession.job_id, *_ready(now),
+                           StreamMoment.id.not_in(excluded)),
             ~exists().where(StreamDiskReservation.host_id == host_id,
                             StreamDiskReservation.lease_until > now))
 
@@ -304,7 +308,7 @@ def cut_is_live(db, moment_id, token):
     return bool(db.scalar(select(query.exists())))
 
 
-def claim_moment(db, host_id, *, reserve_bytes, available_bytes):
+def claim_moment(db, host_id, *, reserve_bytes, available_bytes, excluded=()):
     """Reserve scratch before marking exactly one ready moment as cutting.
 
     available_bytes is the caller's free-space estimate net of safety headroom.
@@ -316,12 +320,13 @@ def claim_moment(db, host_id, *, reserve_bytes, available_bytes):
         return None
     now = _now(db)
     session = db.scalar(select(StreamSession).join(Job, Job.id == StreamSession.job_id)
-        .where(*_dispatchable(host_id, now))
+        .where(*_dispatchable(host_id, now, excluded))
         .order_by(StreamSession.last_claimed_at.asc().nulls_first(), Job.queued_at, Job.id)
         .limit(1).with_for_update(of=StreamSession, skip_locked=True))
     if session is None:
         return None
-    row = db.scalar(select(StreamMoment).where(StreamMoment.job_id == session.job_id, *_ready(now))
+    row = db.scalar(select(StreamMoment).where(StreamMoment.job_id == session.job_id, *_ready(now),
+                                              StreamMoment.id.not_in(excluded))
         .order_by(StreamMoment.ready_at, StreamMoment.created_at, StreamMoment.id)
         .limit(1).with_for_update(skip_locked=True))
     if row is None:
