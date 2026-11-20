@@ -42,7 +42,6 @@ RECOVERY = 15
 CHECK_SOURCE = 30
 OFFLINE_LIMIT = 300
 SNAPSHOT = 60
-CANDIDATE_AGE = timedelta(minutes=5)
 PENDING_LIMIT = 256
 
 
@@ -188,27 +187,40 @@ class Recording:
     async def save_candidates(self):
         while self.candidates:
             candidate = self.candidates[0]
-            event = candidate["event_seconds"]
-            await self.db(stream_store.add_moment, self.job_id, self.token,
-                          candidate_id=candidate["candidate_id"], event_s=event,
-                          clip_start_s=candidate["clip_start"],
-                          clip_end_s=max(event + .001, candidate["clip_end"]),
-                          score=candidate["rank_score"], max_age=CANDIDATE_AGE)
+            try:
+                event = candidate["event_seconds"]
+                await self.db(stream_store.add_moment, self.job_id, self.token,
+                              candidate_id=candidate["candidate_id"], event_s=event,
+                              clip_start_s=candidate["clip_start"],
+                              clip_end_s=max(event + .001, candidate["clip_end"]),
+                              score=candidate["rank_score"],
+                              max_age=timedelta(seconds=settings.stream_moment_max_age_seconds))
+            except (ValueError, KeyError, TypeError) as error:
+                LOG.warning("stream_candidate_discarded job=%s reason=%s",
+                            self.job_id, _safe_code(error))
             if self.candidates and self.candidates[0] is candidate:
                 self.candidates.popleft()
 
     async def maintain(self):
         while True:
-            self.candidates.extend(self.detector.advance(self.elapsed()))
-            await self.save_candidates()
-            rows = await self.db(stream_store.pending_moments, self.job_id)
-            pins = {str(row.id): stream_store.moment_buffer(row, self.max_duration) for row in rows}
-            await on_disk(self.store.sync_pins, pins)
-            head = await on_disk(lambda: self.store.durable_head)
-            for row in rows:
-                if row.status == "detected" and pins[str(row.id)][1] <= head:
-                    await self.db(stream_store.mark_ready, self.job_id, self.token, row.id,
-                                  max_duration=self.max_duration, record_head_s=head)
+            try:
+                control, rows = await self.db(stream_store.watcher_state, self.job_id, self.token)
+                if control is None:
+                    return "lease_lost"
+                if control.stop_requested:
+                    return "user_stop"
+                self.candidates.extend(self.detector.advance(self.elapsed()))
+                await self.save_candidates()
+                pins = {str(row.id): stream_store.moment_buffer(row, self.max_duration) for row in rows}
+                await on_disk(self.store.sync_pins, pins)
+                head = await on_disk(lambda: self.store.durable_head)
+                for row in rows:
+                    if row.status == "detected" and pins[str(row.id)][1] <= head:
+                        await self.db(stream_store.mark_ready, self.job_id, self.token, row.id,
+                                      max_duration=self.max_duration, record_head_s=head)
+            except SQLAlchemyError:
+                # The heartbeat owns the lease deadline. Preserve pending candidates.
+                pass
             await asyncio.sleep(1)
 
     async def capture(self, recorder):
@@ -263,11 +275,20 @@ class Recording:
                     return "offline"
 
     async def heartbeat(self):
+        delay = HEARTBEAT
+        loop = asyncio.get_running_loop()
         while True:
-            await asyncio.sleep(HEARTBEAT)
-            reason = await self.renew()
+            await asyncio.sleep(min(delay, max(0, self.lease_deadline - loop.time())))
+            if loop.time() >= self.lease_deadline:
+                return "lease_lost"
+            try:
+                reason = await self.renew()
+            except SQLAlchemyError:
+                delay = 2
+                continue
             if reason:
                 return reason
+            delay = HEARTBEAT
 
     async def lease_timer(self):
         loop = asyncio.get_running_loop()

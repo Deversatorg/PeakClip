@@ -227,6 +227,18 @@ def pending_moments(db, job_id):
         StreamMoment.job_id == job_id, StreamMoment.status.in_((*WAITING, "cutting")))))
 
 
+def watcher_state(db, job_id, token):
+    """Read the stop fence and current pins in one database snapshot."""
+    rows = db.execute(select(StreamSession.stop_requested_at, StreamMoment)
+        .outerjoin(StreamMoment, (StreamMoment.job_id == StreamSession.job_id)
+                   & StreamMoment.status.in_((*WAITING, "cutting")))
+        .where(StreamSession.job_id == job_id, StreamSession.owner_token == token,
+               StreamSession.lease_until > func.now())).all()
+    if not rows:
+        return None, []
+    return SessionLease(rows[0][0] is not None), [row for _, row in rows if row is not None]
+
+
 def moment_buffer(row, max_duration):
     from clip_contract import highlight_buffer_window
 
@@ -466,7 +478,17 @@ def _recover(db, host_id):
         since = session.lease_until or session.heartbeat_at or job.queued_at
         if unowned and now - since >= UNOWNED_LIMIT and session.stop_requested_at is None:
             session.stop_requested_at, session.end_reason = now, "watcher_lost"
-        stop_due = _stop_due(session, now) or session.end_reason == "watcher_lost"
+        if session.end_reason == "watcher_lost":
+            for row in db.scalars(select(StreamMoment).where(
+                StreamMoment.job_id == job.id, StreamMoment.status.in_((*WAITING, "cutting")),
+            ).with_for_update()):
+                _settle_cut(db, row, "skipped", "watcher_lost")
+            _freeze(db, session)
+            db.flush()
+            _finalize_recording(db, job, session, now)
+            finalized += 1
+            continue
+        stop_due = _stop_due(session, now)
         if (unowned and session.stop_requested_at is not None) or stop_due:
             _freeze(db, session)
         if session.record_end_s is not None and not stop_due:

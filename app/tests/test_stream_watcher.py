@@ -42,8 +42,10 @@ class Store:
             values.pop("max_age")
             return self.rows.setdefault(values["candidate_id"],
                 SimpleNamespace(id=uuid.uuid4(), status="detected", **values))
-        if name == "pending_moments":
-            return list(self.rows.values())
+        if name == "watcher_state":
+            if self.lost:
+                return None, []
+            return SimpleNamespace(stop_requested=self.stop_requested), list(self.rows.values())
         if name == "_pending":
             return {str(row.id): watcher.stream_store.moment_buffer(row, args[-1])
                     for row in self.rows.values()}
@@ -237,6 +239,35 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
               patch.object(watcher.asyncio, "sleep", fast_sleep)):
             self.assertEqual(await self.rec.capture(recorder), "playlist_404")
         poll.assert_awaited_once()
+
+    async def test_bad_candidate_does_not_stop_recording(self):
+        original = self.rec.db
+
+        async def db(operation, *args, **kwargs):
+            if operation.__name__ == "add_moment" and kwargs["candidate_id"] == "bad":
+                raise ValueError("bad candidate")
+            return await original(operation, *args, **kwargs)
+
+        self.rec.db = db
+        fixture = {"event_seconds": 5, "clip_start": 1, "clip_end": 9, "rank_score": 1}
+        self.rec.candidates.extend([{**fixture, "candidate_id": "bad"},
+                                    {**fixture, "candidate_id": "good"}])
+        await self.rec.save_candidates()
+        self.assertEqual(list(self.db.rows), ["good"])
+        self.assertFalse(self.rec.candidates)
+
+    async def test_maintain_observes_stop_without_heartbeat(self):
+        self.db.stop_requested = True
+        self.assertEqual(await asyncio.wait_for(self.rec.maintain(), .5), "user_stop")
+
+    async def test_heartbeat_retries_database_failure_before_lease_expires(self):
+        from sqlalchemy.exc import SQLAlchemyError
+
+        await self.rec.renew()
+        self.rec.renew = AsyncMock(side_effect=[SQLAlchemyError(), "user_stop"])
+        with patch.object(watcher, "HEARTBEAT", .001):
+            self.assertEqual(await asyncio.wait_for(self.rec.heartbeat(), 8), "user_stop")
+        self.assertEqual(self.rec.renew.await_count, 2)
 
     async def test_local_lease_expiry_prevents_the_next_poll(self):
         await self.rec.renew()

@@ -170,6 +170,7 @@ class Settings(BaseSettings):
     # research unrestricted; public pilots must set a nonzero limit.
     stream_host_id: str = Field(default="", max_length=64)
     stream_finalize_seconds: int = Field(default=180, gt=0)
+    stream_moment_max_age_seconds: int = Field(default=300, gt=0)
     stream_max_hours: float = Field(default=12, gt=0)
     output_max_gib: float = Field(default=0, ge=0)
     # Absolute lifetime of stored audio/transcript files, even when a VOD is

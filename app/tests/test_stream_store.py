@@ -448,6 +448,24 @@ class StreamStoreTests(unittest.TestCase):
             self.assertTrue(self.store.renew_session(db, job, new, record_head_s=80))
             self.assertEqual(db.get(self.Session, job).record_head_s, 100)
 
+    def test_lost_watcher_skips_waiting_and_claimed_backlog(self):
+        job, owner = self.running()
+        cutting = self.add(job, owner, "cutting")
+        with self.factory.begin() as db:
+            self.assertEqual(self.cut(db).id, cutting)
+        ready = self.add(job, owner, "ready")
+        detected = self.add(job, owner, "detected", ready=False)
+        with self.factory.begin() as db:
+            db.execute(update(self.Session).where(self.Session.job_id == job)
+                       .values(lease_until=func.now() - timedelta(minutes=31)))
+        with self.factory.begin() as db:
+            self.assertEqual(self.store.recover(db, self.host), [])
+            self.assertEqual(db.get(self.Job, job).status, "error")
+            self.assertIsNone(db.get(self.Reservation, self.host))
+            for moment in (ready, detected, cutting):
+                row = db.get(self.Moment, moment)
+                self.assertEqual((row.status, row.reason), ("skipped", "watcher_lost"))
+
     def test_z_migration_round_trip_and_data_guard(self):
         self.make_job()
         denied = self.alembic("downgrade", BASE_REVISION, check=False)
