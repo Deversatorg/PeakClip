@@ -2736,6 +2736,372 @@
         "new_synthetic_cases": 8,
         "redis_used": false
       }
+    },
+    "acceptance": {
+      "split": {
+        "sha256": "6fc5368f112bd3e09bdc94c033b0e2ee8479ce8848e33c7efa7049a7a1f142dc",
+        "train": 45,
+        "control": 22
+      },
+      "selection": {
+        "5:baseline": {
+          "variant": "5:baseline",
+          "config": {
+            "density": 5,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 30,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 2.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 15,
+            "percentile_basis": "windows",
+            "token_capacity": 2,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "mad",
+            "sliding_window": false,
+            "hold_seconds": 0,
+            "starting_tokens": 1.0,
+            "decision_budget_seconds": null
+          },
+          "train": {
+            "precision": {
+              "value": 0.73678,
+              "matched": 585,
+              "reference": 1864,
+              "live_clips": 794
+            },
+            "top1": {
+              "recall": 0.46667,
+              "target": 45,
+              "matched": 21,
+              "withheld_peak": 20,
+              "shared_peak": 0,
+              "no_matching_peak": 4
+            },
+            "top2": {
+              "recall": 0.44444,
+              "target": 90,
+              "matched": 40,
+              "withheld_peak": 40,
+              "shared_peak": 0,
+              "no_matching_peak": 10
+            },
+            "clips_per_hour": 4.31717,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true,
+            "passes": false
+          },
+          "control": {
+            "precision": {
+              "value": 0.63804,
+              "matched": 208,
+              "reference": 792,
+              "live_clips": 326
+            },
+            "top1": {
+              "recall": 0.36364,
+              "target": 22,
+              "matched": 8,
+              "withheld_peak": 9,
+              "shared_peak": 0,
+              "no_matching_peak": 5
+            },
+            "top2": {
+              "recall": 0.36364,
+              "target": 44,
+              "matched": 16,
+              "withheld_peak": 21,
+              "shared_peak": 0,
+              "no_matching_peak": 7
+            },
+            "clips_per_hour": 4.10906,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true,
+            "passes": false
+          }
+        },
+        "5:winner": {
+          "variant": "5:bin15/std/z2.5/gap30/peak_rate/H0/4+4",
+          "config": {
+            "density": 5,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 30,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 2.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 15,
+            "percentile_basis": "peak_rate",
+            "token_capacity": 4,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "std",
+            "sliding_window": false,
+            "hold_seconds": 0,
+            "starting_tokens": 4.0,
+            "decision_budget_seconds": null
+          },
+          "train": {
+            "precision": {
+              "value": 0.84354,
+              "matched": 744,
+              "reference": 1864,
+              "live_clips": 882
+            },
+            "top1": {
+              "recall": 0.73333,
+              "target": 45,
+              "matched": 33,
+              "withheld_peak": 11,
+              "shared_peak": 0,
+              "no_matching_peak": 1
+            },
+            "top2": {
+              "recall": 0.73333,
+              "target": 90,
+              "matched": 66,
+              "withheld_peak": 16,
+              "shared_peak": 0,
+              "no_matching_peak": 8
+            },
+            "clips_per_hour": 4.79565,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true,
+            "passes": false
+          },
+          "control": {
+            "precision": {
+              "value": 0.75414,
+              "matched": 273,
+              "reference": 792,
+              "live_clips": 362
+            },
+            "top1": {
+              "recall": 0.5,
+              "target": 22,
+              "matched": 11,
+              "withheld_peak": 6,
+              "shared_peak": 0,
+              "no_matching_peak": 5
+            },
+            "top2": {
+              "recall": 0.52273,
+              "target": 44,
+              "matched": 23,
+              "withheld_peak": 13,
+              "shared_peak": 0,
+              "no_matching_peak": 8
+            },
+            "clips_per_hour": 4.56282,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true,
+            "passes": false
+          }
+        },
+        "10:baseline": {
+          "variant": "10:baseline",
+          "config": {
+            "density": 10,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 30,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 2.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 15,
+            "percentile_basis": "windows",
+            "token_capacity": 2,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "mad",
+            "sliding_window": false,
+            "hold_seconds": 0,
+            "starting_tokens": 1.0,
+            "decision_budget_seconds": null
+          },
+          "train": {
+            "precision": {
+              "value": 0.90139,
+              "matched": 1170,
+              "reference": 3700,
+              "live_clips": 1298
+            },
+            "top1": {
+              "recall": 0.73333,
+              "target": 45,
+              "matched": 33,
+              "withheld_peak": 8,
+              "shared_peak": 0,
+              "no_matching_peak": 4
+            },
+            "top2": {
+              "recall": 0.66667,
+              "target": 90,
+              "matched": 60,
+              "withheld_peak": 20,
+              "shared_peak": 0,
+              "no_matching_peak": 10
+            },
+            "clips_per_hour": 7.05754,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true,
+            "passes": false
+          },
+          "control": {
+            "precision": {
+              "value": 0.87823,
+              "matched": 476,
+              "reference": 1495,
+              "live_clips": 542
+            },
+            "top1": {
+              "recall": 0.40909,
+              "target": 22,
+              "matched": 9,
+              "withheld_peak": 8,
+              "shared_peak": 0,
+              "no_matching_peak": 5
+            },
+            "top2": {
+              "recall": 0.56818,
+              "target": 44,
+              "matched": 25,
+              "withheld_peak": 12,
+              "shared_peak": 0,
+              "no_matching_peak": 7
+            },
+            "clips_per_hour": 6.83162,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true,
+            "passes": false
+          }
+        },
+        "10:winner": {
+          "variant": "10:bin15/std_coverage/z1.5/gap15/peak_rate/H90/4+4/deadline120",
+          "config": {
+            "density": 10,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 15,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 1.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 15,
+            "percentile_basis": "peak_rate",
+            "token_capacity": 4,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "std_coverage",
+            "sliding_window": false,
+            "hold_seconds": 90,
+            "starting_tokens": 4.0,
+            "decision_budget_seconds": 120
+          },
+          "train": {
+            "precision": {
+              "value": 0.93149,
+              "matched": 1482,
+              "reference": 3700,
+              "live_clips": 1591
+            },
+            "top1": {
+              "recall": 0.84444,
+              "target": 45,
+              "matched": 38,
+              "withheld_peak": 6,
+              "shared_peak": 0,
+              "no_matching_peak": 1
+            },
+            "top2": {
+              "recall": 0.83333,
+              "target": 90,
+              "matched": 75,
+              "withheld_peak": 12,
+              "shared_peak": 0,
+              "no_matching_peak": 3
+            },
+            "clips_per_hour": 8.65066,
+            "event_to_confirmation_s": {
+              "p50": 120,
+              "p95": 120
+            },
+            "feasible": true,
+            "passes": false
+          },
+          "control": {
+            "precision": {
+              "value": 0.92188,
+              "matched": 590,
+              "reference": 1495,
+              "live_clips": 640
+            },
+            "top1": {
+              "recall": 0.63636,
+              "target": 22,
+              "matched": 14,
+              "withheld_peak": 4,
+              "shared_peak": 0,
+              "no_matching_peak": 4
+            },
+            "top2": {
+              "recall": 0.70455,
+              "target": 44,
+              "matched": 31,
+              "withheld_peak": 8,
+              "shared_peak": 0,
+              "no_matching_peak": 5
+            },
+            "clips_per_hour": 8.06686,
+            "event_to_confirmation_s": {
+              "p50": 120,
+              "p95": 120
+            },
+            "feasible": true,
+            "passes": false
+          }
+        }
+      },
+      "source_commit": "fe2cbaf8267379005e817165f50d44d00a827ff4",
+      "retuned": false,
+      "limits": {
+        "precision_reference_density_multiplier": 2,
+        "precision": 0.8,
+        "top1_recall": 0.9,
+        "top2_recall": 0.9,
+        "event_to_confirmation_p95_s": 120
+      }
     }
   }
 }

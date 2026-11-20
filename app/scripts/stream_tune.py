@@ -154,16 +154,59 @@ def diagnostic_losses(reference, original, no_gap, longer, both):
     return counts
 
 
-def replay_cases(cases, identities, configurations, diagnostics=False):
+def main_moment_counts(chosen, candidates, reference):
+    """Explain unmatched references with the original live assignments held fixed."""
+    chosen_options = reference_options(chosen, reference)
+    matches = match_options(chosen_options)
+    missed = set(range(len(reference))) - matches.keys()
+    chosen_ids = {moment["candidate_id"] for moment in chosen}
+    withheld = [moment for moment in candidates if moment["candidate_id"] not in chosen_ids]
+    options = [[right for right in edges if right in missed]
+               for edges in reference_options(withheld, reference)]
+    recoverable = match_options(options).keys()
+    has_peak = {right for edges in options for right in edges}
+    has_peak.update(right for edges in chosen_options for right in edges if right in missed)
+    return {
+        "target": len(reference),
+        "matched": len(matches),
+        "withheld_peak": len(recoverable),
+        "shared_peak": len(has_peak - recoverable),
+        "no_matching_peak": len(missed - has_peak),
+    }
+
+
+def acceptance_summary(counts, replay):
+    top = {name: {"recall": rate(row["matched"], row["target"]), **row}
+           for name, row in counts.items() if name != "precision"}
+    accuracy = counts["precision"]
+    clips = replay["clips"]
+    return {
+        "precision": {"value": rate(accuracy["matched"], clips), **accuracy, "live_clips": clips},
+        **top,
+        "clips_per_hour": replay["clips_per_hour"],
+        "event_to_confirmation_s": replay["event_to_confirmation_s"],
+        "feasible": replay["feasible"],
+        "passes": replay["feasible"] and clips > 0 and accuracy["matched"] / clips >= 0.8
+        and all(row["target"] > 0 and row["matched"] / row["target"] >= 0.9
+                for row in top.values()),
+    }
+
+
+def replay_cases(cases, identities, configurations, diagnostics=False, acceptance=False):
     summaries = {key: Aggregate() for key in configurations}
     losses = {key: Counter() for key in configurations} if diagnostics else {}
+    acceptance_counts = {key: {name: Counter() for name in ("precision", "top1", "top2")}
+                         for key in configurations} if acceptance else {}
     with tempfile.TemporaryDirectory(prefix="peakclip-tune-") as temp:
         for ordinal, identity in enumerate(identities, 1):
             duration, intervals, _, rows = best_cache(cases[identity])
             hours = (duration - WARMUP) / 3600
             targets = {density: math.ceil(hours * density) for density in DENSITIES}
+            accuracy_targets = ({density: math.ceil(hours * (2 * density)) for density in DENSITIES}
+                                if acceptance else {})
+            top_n = max(2, *accuracy_targets.values()) if acceptance else max(targets.values())
             source = f"twitch-tune-{ordinal}"
-            reference = batch(source, "twitch", duration, intervals, rows, max(targets.values()), temp)
+            reference = batch(source, "twitch", duration, intervals, rows, top_n, temp)
             references = {density: reference[:target] for density, target in targets.items()}
             for row in rows:
                 row["weight"] = analyzer.message_weight(row["text"])
@@ -192,6 +235,14 @@ def replay_cases(cases, identities, configurations, diagnostics=False):
                     chosen = admit(candidates, config, duration)
                     count = len(match_options([options[moment["candidate_id"]] for moment in chosen]))
                 summaries[key].count(chosen, count, len(fixed), ceiling, hours)
+                if acceptance:
+                    accuracy_reference = reference[:accuracy_targets[density]]
+                    accuracy_matches = match_options(reference_options(chosen, accuracy_reference))
+                    counts = acceptance_counts[key]
+                    counts["precision"].update(matched=len(accuracy_matches),
+                                               reference=len(accuracy_reference))
+                    counts["top1"].update(main_moment_counts(chosen, candidates, reference[:1]))
+                    counts["top2"].update(main_moment_counts(chosen, candidates, reference[:2]))
                 if diagnostics:
                     no_gap = replace(proposal_config, clip_gap=0, enforce_last_end=False)
                     losses[key].update(diagnostic_losses(
@@ -201,9 +252,14 @@ def replay_cases(cases, identities, configurations, diagnostics=False):
                     ))
             if ordinal % 5 == 0:
                 print(f"{ordinal}/{len(identities)} VOD processed", flush=True)
-    return {key: {**value.summary(configurations[key].density),
-                  **({"pool_losses": dict(losses[key])} if diagnostics else {})}
-            for key, value in summaries.items()}
+    results = {key: value.summary(configurations[key].density) for key, value in summaries.items()}
+    if diagnostics:
+        for key, result in results.items():
+            result["pool_losses"] = dict(losses[key])
+    if acceptance:
+        for key, result in results.items():
+            result["acceptance"] = acceptance_summary(acceptance_counts[key], result)
+    return results
 
 
 def training_configurations():
@@ -265,9 +321,27 @@ def write_report(path, data):
     path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
+def evaluate_acceptance(cases, split, frozen):
+    selection = {f"{density}:{name}": frozen["selection"][f"{density}:{name}"]
+                 for density in DENSITIES for name in ("baseline", "winner")}
+    configurations = {key: DetectorConfig(**entry["config"]) for key, entry in selection.items()}
+    results = {key: {"variant": entry["variant"], "config": entry["config"]}
+               for key, entry in selection.items()}
+    for group, identities in split.items():
+        print(f"Measuring acceptance on {group}: {len(identities)} VOD", flush=True)
+        replayed = replay_cases(cases, identities, configurations, acceptance=True)
+        for key, metrics in replayed.items():
+            checked = metrics.pop("acceptance")
+            saved = selection[key].get(group)
+            if saved and any(value != saved[field] for field, value in metrics.items()):
+                raise ValueError(f"{group} replay differs from previous frozen metrics for {key}")
+            results[key][group] = checked
+    return {"split": frozen["split"], "selection": results}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("train", "refine", "control"))
+    parser.add_argument("phase", choices=("train", "refine", "control", "acceptance"))
     parser.add_argument("--cache-dir", action="append", required=True, type=Path)
     parser.add_argument("--frozen", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
@@ -301,6 +375,10 @@ def main():
         frozen = json.loads(args.frozen.read_text(encoding="utf-8"))
         if frozen["split"] != identity:
             parser.error("frozen selection does not match this VOD split")
+        if args.phase == "acceptance":
+            report = evaluate_acceptance(cases, split, frozen)
+            write_report(args.report, report)
+            return
         configs = {entry["variant"]: DetectorConfig(**entry["config"])
                    for entry in frozen["selection"].values()}
         results = replay_cases(cases, split["control"], configs, diagnostics=True)

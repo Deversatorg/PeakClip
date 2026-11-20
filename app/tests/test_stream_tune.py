@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from stream_tune import admit, diagnostic_losses, fixed_split, split_metadata
+from stream_tune import acceptance_summary, admit, diagnostic_losses, fixed_split, main_moment_counts, split_metadata
 from stream.detector import DetectorConfig, PeakAdmission, StreamDetector
 
 
@@ -81,6 +81,29 @@ class StreamTuneTests(unittest.TestCase):
             "matched": 1, "gap_or_last_end": 1, "peak_cap": 1,
             "requires_both_relaxations": 1, "no_matching_peak_after_relaxation": 1,
         })
+
+    def test_main_moment_attribution_keeps_live_matches_and_counts_shared_peaks(self):
+        chosen = [peak("live", 105, 130)]
+        candidates = chosen + [peak("withheld", 215, 240)]
+        reference = [peak(f"ref-{event}", event, 0) for event in (100, 116, 208, 224, 300)]
+        self.assertEqual(main_moment_counts(chosen, candidates, reference), {
+            "target": 5, "matched": 1, "withheld_peak": 1, "shared_peak": 2,
+            "no_matching_peak": 1,
+        })
+
+    def test_acceptance_uses_unrounded_ratios(self):
+        counts = {
+            "precision": {"matched": 799999, "reference": 1200000},
+            "top1": {"matched": 9, "target": 10},
+            "top2": {"matched": 18, "target": 20},
+        }
+        replay = {"clips": 1000000, "clips_per_hour": 5, "feasible": True,
+                  "event_to_confirmation_s": {"p95": 120}}
+        result = acceptance_summary(counts, replay)
+        self.assertEqual(result["precision"]["value"], 0.8)
+        self.assertFalse(result["passes"])
+        counts["precision"]["matched"] += 1
+        self.assertTrue(acceptance_summary(counts, replay)["passes"])
 
 
 if __name__ == "__main__":
