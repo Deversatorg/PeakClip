@@ -20,7 +20,8 @@ import vertical
 from config import FFMPEG, OUTPUT_DIR, YT_DLP, yt_dlp_cmd, yt_dlp_cookies
 from utils import get_output_dir, sanitize_filename, get_vod_title
 import speech
-from clip_contract import final_window, clip_version, highlight_buffer_window, save_version
+from clip_contract import (POST_ROLL, PRE_ROLL, clip_version, final_window,
+                           highlight_buffer_window, save_version)
 import youtube_captions
 # Aliased: create_clips takes a boolean parameter named `subtitles`, which would
 # shadow the module inside the function body and turn every call into
@@ -637,7 +638,8 @@ def _buffer_window(event_sec, target_start_abs, target_end_abs, max_duration, mo
         # дробное начало сдвигало бы все буферные отсчёты на долю секунды.
         return (max(0, math.floor(target_start_abs - SEQ_PRE_ROLL)),
                 math.ceil(target_end_abs + SEQ_POST_ROLL))
-    return highlight_buffer_window(event_sec, target_start_abs, target_end_abs, max_duration)
+    return highlight_buffer_window(event_sec, target_start_abs, target_end_abs, max_duration,
+                                   pre_roll=PRE_ROLL, post_roll=POST_ROLL)
 
 
 SEQ_PRE_ROLL = 10

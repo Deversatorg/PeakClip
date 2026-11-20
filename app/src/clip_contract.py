@@ -116,6 +116,11 @@ def save_version(output_dir, version):
     return os.path.basename(path)
 
 
-def highlight_buffer_window(event, start, end, max_duration):
+PRE_ROLL = 25
+POST_ROLL = 15
+
+
+def highlight_buffer_window(event, start, end, max_duration, *,
+                            pre_roll=PRE_ROLL, post_roll=POST_ROLL):
     """Media needed on either side of a highlight for phrase snapping."""
-    return max(0, min(event - 25, start - 10)), max(event + max_duration, end) + 15
+    return max(0, min(event - pre_roll, start - 10)), max(event + max_duration, end) + post_roll
