@@ -116,12 +116,19 @@ def replay_bins(source, duration, bins, config):
     moments = []
     for number, (votes, coverage) in enumerate(bins):
         detector.clock = min(duration, (number + 1) * config.window_seconds + config.allowed_lateness)
+        while detector.admission.deadline < detector.clock:
+            moments.extend(detector.admission.release(detector.admission.deadline))
         candidate = detector._close(number, votes, coverage)
         if candidate:
-            moments.append(candidate)
+            moments.extend(detector.admission.offer(candidate))
+        else:
+            moments.extend(detector.admission.release(detector.clock))
     detector.clock = duration
+    while detector.admission.deadline < duration:
+        moments.extend(detector.admission.release(detector.admission.deadline))
     if candidate := detector._confirm():
-        moments.append(candidate)
+        moments.extend(detector.admission.offer(candidate))
+    moments.extend(detector.admission.release(duration, finish=True))
     return moments
 
 
@@ -165,6 +172,14 @@ def batch(source, platform, duration, intervals, rows, top_n, directory):
 
 def match_count(live, reference):
     """Maximum one-to-one matches under window overlap or a 15 s event tolerance."""
+    return len(matched_reference(live, reference))
+
+
+def matched_reference(live, reference):
+    return match_options(reference_options(live, reference)).keys()
+
+
+def reference_options(live, reference):
     options = []
     for moment in live:
         candidates = []
@@ -175,6 +190,10 @@ def match_count(live, reference):
             if overlap or delta <= 15:
                 candidates.append((delta, index))
         options.append([index for _, index in sorted(candidates)])
+    return options
+
+
+def match_options(options):
     owners = {}
 
     def assign(left, visited):
@@ -187,7 +206,9 @@ def match_count(live, reference):
                 return True
         return False
 
-    return sum(assign(left, set()) for left in range(len(live)))
+    for left in range(len(options)):
+        assign(left, set())
+    return owners
 
 
 def percentiles(values):

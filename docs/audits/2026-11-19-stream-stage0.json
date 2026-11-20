@@ -2248,6 +2248,494 @@
           "temporary_spool_removed": true
         }
       }
+    },
+    "tune70": {
+      "split": {
+        "sha256": "6fc5368f112bd3e09bdc94c033b0e2ee8479ce8848e33c7efa7049a7a1f142dc",
+        "train": 45,
+        "control": 22
+      },
+      "selection": {
+        "5:baseline": {
+          "variant": "5:baseline",
+          "config": {
+            "density": 5,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 30,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 2.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 15,
+            "percentile_basis": "windows",
+            "token_capacity": 2,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "mad",
+            "sliding_window": false,
+            "hold_seconds": 0,
+            "starting_tokens": 1.0,
+            "decision_budget_seconds": null
+          },
+          "train": {
+            "target_recall": 0.40021,
+            "matched": 377,
+            "target": 942,
+            "clips": 794,
+            "clips_per_hour": 4.31717,
+            "pool_target_recall": 0.74628,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true
+          },
+          "control": {
+            "target_recall": 0.32108,
+            "matched": 131,
+            "target": 408,
+            "clips": 326,
+            "clips_per_hour": 4.10906,
+            "pool_target_recall": 0.64951,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true,
+            "pool_losses": {
+              "matched": 265,
+              "gap_or_last_end": 9,
+              "peak_cap": 1,
+              "requires_both_relaxations": 0,
+              "no_matching_peak_after_relaxation": 133
+            }
+          }
+        },
+        "5:bins": {
+          "variant": "5:bin15/std/z2.5/gap30/peak_rate/H0/4+4",
+          "config": {
+            "density": 5,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 30,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 2.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 15,
+            "percentile_basis": "peak_rate",
+            "token_capacity": 4,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "std",
+            "sliding_window": false,
+            "hold_seconds": 0,
+            "starting_tokens": 4.0,
+            "decision_budget_seconds": null
+          },
+          "train": {
+            "target_recall": 0.56157,
+            "matched": 529,
+            "target": 942,
+            "clips": 882,
+            "clips_per_hour": 4.79565,
+            "pool_target_recall": 0.73992,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true
+          },
+          "control": {
+            "target_recall": 0.44118,
+            "matched": 180,
+            "target": 408,
+            "clips": 362,
+            "clips_per_hour": 4.56282,
+            "pool_target_recall": 0.6152,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true,
+            "pool_losses": {
+              "matched": 251,
+              "gap_or_last_end": 9,
+              "peak_cap": 1,
+              "requires_both_relaxations": 0,
+              "no_matching_peak_after_relaxation": 147
+            }
+          }
+        },
+        "5:sliding": {
+          "variant": "5:slide15x5/std_coverage/z2.5/gap30/peak_rate/H90/4+4/deadline120",
+          "config": {
+            "density": 5,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 30,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 2.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 5,
+            "percentile_basis": "peak_rate",
+            "token_capacity": 4,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "std_coverage",
+            "sliding_window": true,
+            "hold_seconds": 90,
+            "starting_tokens": 4.0,
+            "decision_budget_seconds": 120
+          },
+          "train": {
+            "target_recall": 0.50849,
+            "matched": 479,
+            "target": 942,
+            "clips": 917,
+            "clips_per_hour": 4.98595,
+            "pool_target_recall": 0.75902,
+            "event_to_confirmation_s": {
+              "p50": 120,
+              "p95": 120
+            },
+            "feasible": true
+          },
+          "control": {
+            "target_recall": 0.44608,
+            "matched": 182,
+            "target": 408,
+            "clips": 363,
+            "clips_per_hour": 4.57542,
+            "pool_target_recall": 0.66176,
+            "event_to_confirmation_s": {
+              "p50": 120,
+              "p95": 120
+            },
+            "feasible": true,
+            "pool_losses": {
+              "matched": 270,
+              "gap_or_last_end": 14,
+              "peak_cap": 2,
+              "requires_both_relaxations": 0,
+              "no_matching_peak_after_relaxation": 122
+            }
+          }
+        },
+        "5:winner": {
+          "variant": "5:bin15/std/z2.5/gap30/peak_rate/H0/4+4",
+          "config": {
+            "density": 5,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 30,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 2.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 15,
+            "percentile_basis": "peak_rate",
+            "token_capacity": 4,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "std",
+            "sliding_window": false,
+            "hold_seconds": 0,
+            "starting_tokens": 4.0,
+            "decision_budget_seconds": null
+          },
+          "train": {
+            "target_recall": 0.56157,
+            "matched": 529,
+            "target": 942,
+            "clips": 882,
+            "clips_per_hour": 4.79565,
+            "pool_target_recall": 0.73992,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true
+          },
+          "control": {
+            "target_recall": 0.44118,
+            "matched": 180,
+            "target": 408,
+            "clips": 362,
+            "clips_per_hour": 4.56282,
+            "pool_target_recall": 0.6152,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true,
+            "pool_losses": {
+              "matched": 251,
+              "gap_or_last_end": 9,
+              "peak_cap": 1,
+              "requires_both_relaxations": 0,
+              "no_matching_peak_after_relaxation": 147
+            }
+          }
+        },
+        "10:baseline": {
+          "variant": "10:baseline",
+          "config": {
+            "density": 10,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 30,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 2.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 15,
+            "percentile_basis": "windows",
+            "token_capacity": 2,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "mad",
+            "sliding_window": false,
+            "hold_seconds": 0,
+            "starting_tokens": 1.0,
+            "decision_budget_seconds": null
+          },
+          "train": {
+            "target_recall": 0.4603,
+            "matched": 858,
+            "target": 1864,
+            "clips": 1298,
+            "clips_per_hour": 7.05754,
+            "pool_target_recall": 0.60515,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true
+          },
+          "control": {
+            "target_recall": 0.41035,
+            "matched": 325,
+            "target": 792,
+            "clips": 542,
+            "clips_per_hour": 6.83162,
+            "pool_target_recall": 0.55051,
+            "event_to_confirmation_s": {
+              "p50": 77,
+              "p95": 77
+            },
+            "feasible": true,
+            "pool_losses": {
+              "matched": 436,
+              "gap_or_last_end": 13,
+              "peak_cap": 1,
+              "requires_both_relaxations": 1,
+              "no_matching_peak_after_relaxation": 341
+            }
+          }
+        },
+        "10:bins": {
+          "variant": "10:bin15/std_coverage/z1.5/gap15/peak_rate/H90/4+4/deadline120",
+          "config": {
+            "density": 10,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 15,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 1.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 15,
+            "percentile_basis": "peak_rate",
+            "token_capacity": 4,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "std_coverage",
+            "sliding_window": false,
+            "hold_seconds": 90,
+            "starting_tokens": 4.0,
+            "decision_budget_seconds": 120
+          },
+          "train": {
+            "target_recall": 0.61964,
+            "matched": 1155,
+            "target": 1864,
+            "clips": 1591,
+            "clips_per_hour": 8.65066,
+            "pool_target_recall": 0.78916,
+            "event_to_confirmation_s": {
+              "p50": 120,
+              "p95": 120
+            },
+            "feasible": true
+          },
+          "control": {
+            "target_recall": 0.53535,
+            "matched": 424,
+            "target": 792,
+            "clips": 640,
+            "clips_per_hour": 8.06686,
+            "pool_target_recall": 0.69571,
+            "event_to_confirmation_s": {
+              "p50": 120,
+              "p95": 120
+            },
+            "feasible": true,
+            "pool_losses": {
+              "matched": 551,
+              "gap_or_last_end": 3,
+              "peak_cap": 0,
+              "requires_both_relaxations": 0,
+              "no_matching_peak_after_relaxation": 238
+            }
+          }
+        },
+        "10:sliding": {
+          "variant": "10:slide15x5/std_coverage/z1.5/gap15/peak_rate/H90/4+4/deadline120",
+          "config": {
+            "density": 10,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 15,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 1.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 5,
+            "percentile_basis": "peak_rate",
+            "token_capacity": 4,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "std_coverage",
+            "sliding_window": true,
+            "hold_seconds": 90,
+            "starting_tokens": 4.0,
+            "decision_budget_seconds": 120
+          },
+          "train": {
+            "target_recall": 0.58637,
+            "matched": 1093,
+            "target": 1864,
+            "clips": 1663,
+            "clips_per_hour": 9.04214,
+            "pool_target_recall": 0.82564,
+            "event_to_confirmation_s": {
+              "p50": 120,
+              "p95": 120
+            },
+            "feasible": true
+          },
+          "control": {
+            "target_recall": 0.50253,
+            "matched": 398,
+            "target": 792,
+            "clips": 653,
+            "clips_per_hour": 8.23072,
+            "pool_target_recall": 0.73737,
+            "event_to_confirmation_s": {
+              "p50": 120,
+              "p95": 120
+            },
+            "feasible": true,
+            "pool_losses": {
+              "matched": 584,
+              "gap_or_last_end": 1,
+              "peak_cap": 0,
+              "requires_both_relaxations": 0,
+              "no_matching_peak_after_relaxation": 207
+            }
+          }
+        },
+        "10:winner": {
+          "variant": "10:bin15/std_coverage/z1.5/gap15/peak_rate/H90/4+4/deadline120",
+          "config": {
+            "density": 10,
+            "warmup": 300,
+            "allowed_lateness": 2,
+            "clip_gap": 15,
+            "delay_compensation": 15,
+            "min_authors": 3,
+            "min_coverage": 0.5,
+            "min_z": 1.5,
+            "mad_floor": 1.0,
+            "max_peak_seconds": 60,
+            "window_seconds": 15,
+            "percentile_basis": "peak_rate",
+            "token_capacity": 4,
+            "percentile_history_seconds": 0,
+            "early_min_z": 4.0,
+            "scale_model": "std_coverage",
+            "sliding_window": false,
+            "hold_seconds": 90,
+            "starting_tokens": 4.0,
+            "decision_budget_seconds": 120
+          },
+          "train": {
+            "target_recall": 0.61964,
+            "matched": 1155,
+            "target": 1864,
+            "clips": 1591,
+            "clips_per_hour": 8.65066,
+            "pool_target_recall": 0.78916,
+            "event_to_confirmation_s": {
+              "p50": 120,
+              "p95": 120
+            },
+            "feasible": true
+          },
+          "control": {
+            "target_recall": 0.53535,
+            "matched": 424,
+            "target": 792,
+            "clips": 640,
+            "clips_per_hour": 8.06686,
+            "pool_target_recall": 0.69571,
+            "event_to_confirmation_s": {
+              "p50": 120,
+              "p95": 120
+            },
+            "feasible": true,
+            "pool_losses": {
+              "matched": 551,
+              "gap_or_last_end": 3,
+              "peak_cap": 0,
+              "requires_both_relaxations": 0,
+              "no_matching_peak_after_relaxation": 238
+            }
+          }
+        }
+      },
+      "training_configurations": 1282,
+      "configurations_with_deadline_refinement": 1522,
+      "limits": {
+        "target_recall": 0.7,
+        "densities_per_hour": [
+          5,
+          10
+        ],
+        "event_to_confirmation_p95_s": 120
+      },
+      "tests": {
+        "targeted_pytest_modules_passed": 8,
+        "new_synthetic_cases": 8,
+        "redis_used": false
+      }
     }
   }
 }
