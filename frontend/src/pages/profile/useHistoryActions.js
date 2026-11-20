@@ -200,7 +200,7 @@ export function useHistoryActions({ runs, t, onChanged }) {
   }, [runs]);
 
   /* Отложенное удаление: общий ход для нарезки и клипа. */
-  const schedule = useCallback(({ id, text, url, hide, restore, refusals, done, onUndo }) => {
+  const schedule = useCallback(({ id, text, url, hide, restore, refusals, done, onUndo, accepted }) => {
     if (active.current.has(id)) return;
     hide();
     setEmptied(true);
@@ -213,6 +213,12 @@ export function useHistoryActions({ runs, t, onChanged }) {
       dismiss(toastId);
       const response = await send(url, { method: 'DELETE', keepalive });
       active.current.delete(id);
+      if (response?.status === 202 && accepted) {
+        done();
+        toast(accepted);
+        if (changed.current) changed.current();
+        return;
+      }
       // 404 — на сервере этого уже нет (удалили из другой вкладки): цель достигнута.
       if (response && (response.status === 204 || response.status === 404)) {
         done();
@@ -247,6 +253,7 @@ export function useHistoryActions({ runs, t, onChanged }) {
       restore: () => setGoneRuns((prev) => without(prev, run.runId)),
       refusals: RUN_REFUSALS,
       done: () => forgetStored(run.runId),
+      accepted: run.kind === 'stream' ? t('stream_deleting', 'Завершаем и удаляем') : null,
       onUndo,
     });
   }, [schedule, t]);

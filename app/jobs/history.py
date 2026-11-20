@@ -158,7 +158,8 @@ def _run(job, clips, progress=None, ratings=None):
     favorites = set(getattr(job, "favorite_clips", None) or [])
     return {
         "runId": str(job.id),
-        **({"kind": "stream"} if getattr(job, "kind", "run") == "stream" else {}),
+        **({"kind": "stream", "endReason": (job.facts or {}).get("end_reason")}
+           if getattr(job, "kind", "run") == "stream" else {}),
         "vodId": job.vod_id,
         "platform": job.platform,
         "title": _resolve_title(job, clips, vod),
@@ -184,6 +185,7 @@ def _run(job, clips, progress=None, ratings=None):
             # Оценка беты (jobs/clip_feedback) или null — ещё не оценён.
             "rating": ratings.get(clip_files.clip_key(clip)),
             "candidateId": clip.get("candidate_id") or clip.get("clip"),
+            **({"alreadyFromLive": True} if clip.get("already_from_live") is True else {}),
             "atSec": _seconds(clip.get("event_time")),
             "durationSec": float(clip.get("duration_s") or 0),
             "title": clip.get("title") or "",

@@ -69,3 +69,11 @@ it('nothing for a guest, before the account is known, or without a run', () => {
   view.rerender(<MemoryRouter><ActiveJobNotice /></MemoryRouter>)
   expect(screen.queryByRole('status')).toBeNull()
 })
+
+it('links a live session directly to its progress without a percent', () => {
+  hooks.run = { ...emptyRunState, active: true, jobId: 'live-1', jobKind: 'stream', status: 'running', percent: 37 }
+  show()
+  expect(screen.getByRole('status')).toHaveTextContent('Идёт лайв-нарезка')
+  expect(screen.getByRole('status')).not.toHaveTextContent('37%')
+  expect(screen.getByRole('link', { name: 'Открыть прогресс' })).toHaveAttribute('href', '/?streamJob=live-1#status-section')
+})
