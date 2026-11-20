@@ -15,6 +15,7 @@ JOB_TIMEOUT = 3600
 RESULT_TTL = 24 * 3600
 
 QUEUE_NAME = "gpu"
+STREAM_QUEUE = "stream"
 
 _queue = None
 

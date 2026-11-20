@@ -286,6 +286,24 @@ def _dispatchable(host_id, now):
                             StreamDiskReservation.lease_until > now))
 
 
+def has_ready(db, host_id):
+    now = _now(db)
+    query = select(StreamSession.job_id).join(Job, Job.id == StreamSession.job_id)
+    return bool(db.scalar(select(query.where(*_dispatchable(host_id, now)).exists())))
+
+
+def cut_is_live(db, moment_id, token):
+    now = _now(db)
+    query = select(StreamMoment.id).join(StreamSession, StreamSession.job_id == StreamMoment.job_id)
+    query = (query
+        .where(StreamMoment.id == moment_id, StreamMoment.status == "cutting",
+               StreamMoment.claim_token == token, StreamMoment.claim_until > now,
+               StreamMoment.abort.is_(False),
+               or_(StreamSession.stop_requested_at.is_(None),
+                   StreamSession.stop_requested_at > now - finalize_limit())))
+    return bool(db.scalar(select(query.exists())))
+
+
 def claim_moment(db, host_id, *, reserve_bytes, available_bytes):
     """Reserve scratch before marking exactly one ready moment as cutting.
 
@@ -404,18 +422,18 @@ def stream_directory(job_id):
     return folder
 
 
-def stage_moment(db, moment_id, token, record):
+def stage_moment(db, moment_id, token, record, *, prepare=None):
     """Make publication visible, distinguishing contention from rejection."""
     try:
         with db.begin_nested():
-            return _stage_moment(db, moment_id, token, record)
+            return _stage_moment(db, moment_id, token, record, prepare)
     except OperationalError as error:
         if getattr(error.orig, "sqlstate", None) == "55P03":
             raise StageBusy("stream_stage_busy") from error
         raise
 
 
-def _stage_moment(db, moment_id, token, record):
+def _stage_moment(db, moment_id, token, record, prepare):
     from jobs.publication import normalize_record, output_directory
 
     job = db.scalar(select(Job).join(StreamMoment, StreamMoment.job_id == Job.id)
@@ -434,7 +452,10 @@ def _stage_moment(db, moment_id, token, record):
     if _stop_due(session, now):
         _settle_cut(db, row, "skipped", "stop_deadline")
         return None
-    clean = normalize_record(record, output_directory(job.id))
+    folder = output_directory(job.id)
+    if prepare is not None:
+        prepare(folder)
+    clean = normalize_record(record, folder)
     ordinal = db.scalar(select(func.max(PublicationItem.ordinal)).where(
         PublicationItem.job_id == job.id, PublicationItem.kind == "clip"))
     item = PublicationItem(job_id=job.id, moment_id=row.id, kind="clip",

@@ -119,15 +119,25 @@ def _closed(db, host_id, ids):
     )).all())
 
 
-def _log_drain(job_id):
-    LOG.info("stream_drain_ready job=%s", job_id)
+async def _enqueue_drain(host_id):
+    from jobs.stream_cut import signal_drain
+
+    await on_disk(signal_drain, host_id)
+
+
+async def _notify(callback, host_id):
+    result = callback(host_id)
+    if inspect.isawaitable(result):
+        await result
 
 
 class Recording:
-    def __init__(self, job_id, token, started_at, params, folder, shutdown, *, db=db_call):
+    def __init__(self, job_id, token, started_at, params, folder, shutdown, *,
+                 db=db_call, on_ready=None):
         self.job_id, self.token, self.started_at = job_id, token, started_at
         self.max_duration = int(params.get("max_duration", 45))
         self.folder, self.shutdown, self.db = folder, shutdown, db
+        self.on_ready = on_ready
         self.state_path = folder / "recording.json"
         self.snapshot_path = folder / "detector.json"
         self.spool_path = folder / "ring"
@@ -216,8 +226,10 @@ class Recording:
                 head = await on_disk(lambda: self.store.durable_head)
                 for row in rows:
                     if row.status == "detected" and pins[str(row.id)][1] <= head:
-                        await self.db(stream_store.mark_ready, self.job_id, self.token, row.id,
-                                      max_duration=self.max_duration, record_head_s=head)
+                        ready = await self.db(stream_store.mark_ready, self.job_id, self.token, row.id,
+                                              max_duration=self.max_duration, record_head_s=head)
+                        if ready and self.on_ready is not None:
+                            await self.on_ready()
             except SQLAlchemyError:
                 # The heartbeat owns the lease deadline. Preserve pending candidates.
                 pass
@@ -402,14 +414,14 @@ class Recording:
         await self.db(stream_store.release_session, self.job_id, self.token)
 
 
-async def _session(claim, shutdown):
+async def _session(claim, shutdown, on_ready):
     job_id, token, platform, url, started_at, params = claim
     folder = stream_store.stream_directory(job_id)
     with _local_owner(folder) as acquired:
         if not acquired:
             await db_call(stream_store.release_session, job_id, token)
             return
-        recording = Recording(job_id, token, started_at, params, folder, shutdown)
+        recording = Recording(job_id, token, started_at, params, folder, shutdown, on_ready=on_ready)
         channel = urlsplit(url).path.strip("/").split("/", 1)[0]
         try:
             async with httpx.AsyncClient(trust_env=False, timeout=8) as bootstrap:
@@ -454,10 +466,7 @@ def _reap(folder, pins):
 
 async def recovery(host_id, shutdown, notify):
     while not shutdown.is_set():
-        for job_id in await db_call(stream_store.recover, host_id):
-            result = notify(job_id)
-            if inspect.isawaitable(result):
-                await result
+        ready = await db_call(stream_store.recover, host_id)
         local_ids = await on_disk(_local_spools)
         if local_ids:
             for job_id, params in await db_call(_closed, host_id, local_ids):
@@ -467,13 +476,15 @@ async def recovery(host_id, shutdown, notify):
                     await on_disk(_reap, folder, pins)
                 except (OSError, ValueError, SegmentError) as error:
                     LOG.warning("stream_cleanup_retry job=%s reason=%s", job_id, _safe_code(error))
+        if ready:
+            await _notify(notify, host_id)
         try:
             await asyncio.wait_for(shutdown.wait(), RECOVERY)
         except TimeoutError:
             pass
 
 
-async def run(host_id, shutdown, *, notify=_log_drain):
+async def run(host_id, shutdown, *, notify=_enqueue_drain):
     if not host_id or host_id != host_id.strip():
         raise ValueError("Set a stable PEAKCLIP_STREAM_HOST_ID")
     while not shutdown.is_set():
@@ -484,7 +495,7 @@ async def run(host_id, shutdown, *, notify=_log_drain):
                     recovery_task.result()
                 claim = await db_call(_claim, host_id)
                 if claim:
-                    await _session(claim, shutdown)
+                    await _session(claim, shutdown, partial(_notify, notify, host_id))
                 try:
                     await asyncio.wait_for(shutdown.wait(), 3)
                 except TimeoutError:

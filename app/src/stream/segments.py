@@ -138,14 +138,15 @@ class SegmentStore:
     owner has stopped. Paths and the JSON index belong to the spool.
     """
 
-    def __init__(self, root, broadcast_id, *, ring_seconds=RING_SECONDS, byte_budget=SESSION_BYTES):
-        if not broadcast_id or not math.isfinite(ring_seconds) or ring_seconds <= 0 or byte_budget <= 0:
+    def __init__(self, root, broadcast_id=None, *, ring_seconds=RING_SECONDS,
+                 byte_budget=SESSION_BYTES, read_only=False):
+        if ((not broadcast_id and not read_only) or not math.isfinite(ring_seconds)
+                or ring_seconds <= 0 or byte_budget <= 0):
             raise ValueError("invalid spool configuration")
         self.root = Path(root).resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
         self.data = self.root / "pieces"
-        self.data.mkdir(exist_ok=True)
         self.index = self.root / "index.json"
+        self.read_only = read_only
         self.broadcast_id = broadcast_id
         self.ring_seconds, self.byte_budget = ring_seconds, byte_budget
         self._lock = RLock()
@@ -158,11 +159,19 @@ class SegmentStore:
         self._records, self._pins, self._timeline = {}, {}, {}
         self._edge = None
         self._durable_head = 0.0
-        self._files = {path.name: path.stat().st_size for path in self.data.iterdir()
-                       if BLOB.fullmatch(path.name) and path.is_file()}
+        if read_only:
+            self._files = {}
+        else:
+            self.data.mkdir(parents=True, exist_ok=True)
+            self._files = {path.name: path.stat().st_size for path in self.data.iterdir()
+                           if BLOB.fullmatch(path.name) and path.is_file()}
         self._bytes = sum(self._files.values())
         self._restore()
         self._measure()
+
+    def _require_writer(self):
+        if self.read_only:
+            raise SegmentError("read_only")
 
     @property
     def bytes_used(self):
@@ -187,6 +196,7 @@ class SegmentStore:
 
     def sync_pins(self, pins, *, discard_unpinned=False):
         """Reconcile the spool with one snapshot of pending database rows."""
+        self._require_writer()
         for start, end in pins.values():
             _span(start, end)
         pins = {key: tuple(span) for key, span in pins.items()}
@@ -214,6 +224,7 @@ class SegmentStore:
 
     def checkpoint(self, timeline):
         """Save recorder coordinates; this metadata must contain no URLs or secrets."""
+        self._require_writer()
         with self._lock:
             if "t0" in self._timeline and timeline.get("t0") != self._timeline["t0"]:
                 raise SegmentError("t0_changed")
@@ -222,6 +233,7 @@ class SegmentStore:
     @contextmanager
     def batch_index(self):
         """Publish at poll end. Pins and a budget-driven reclaim can flush earlier."""
+        self._require_writer()
         with self._lock:
             self._batch_depth += 1
         try:
@@ -233,6 +245,7 @@ class SegmentStore:
                     self._flush()
 
     def advance(self, end):
+        self._require_writer()
         if not math.isfinite(end):
             raise ValueError("invalid live edge")
         with self._lock:
@@ -246,6 +259,7 @@ class SegmentStore:
                     or any(start < right and left < end for left, right in self._pins.values()))
 
     def pin(self, moment_id, start, end):
+        self._require_writer()
         _span(start, end)
         if not isinstance(moment_id, str) or not moment_id:
             raise ValueError("invalid moment ID")
@@ -254,6 +268,7 @@ class SegmentStore:
             self._prune()
 
     def release(self, moment_id):
+        self._require_writer()
         with self._lock:
             if moment_id in self._pins:
                 pins = dict(self._pins)
@@ -264,6 +279,7 @@ class SegmentStore:
     @contextmanager
     def stage(self, limit):
         """Write within the session budget, including all in-flight bytes."""
+        self._require_writer()
         if limit <= 0:
             raise ValueError("invalid staged segment limit")
         staged = _StagingFile(self, limit)
@@ -277,6 +293,7 @@ class SegmentStore:
                 staged.size = 0
 
     def commit(self, staged, key, start, end, continuity, *, init=None):
+        self._require_writer()
         self._check_segment(key, start, end)
         if staged.store is not self or not staged.size or not staged.path.is_file():
             raise SegmentError("empty_segment")
@@ -309,6 +326,7 @@ class SegmentStore:
             return item
 
     def gap(self, key, start, end, continuity, reason):
+        self._require_writer()
         self._check_segment(key, start, end)
         if not reason:
             raise ValueError("missing gap reason")
@@ -467,31 +485,40 @@ class SegmentStore:
             temp.unlink(missing_ok=True)
 
     def _restore(self):
-        for path in self.data.glob("*.part"):
-            if path.name.startswith(("ingest-", "init-")):
-                path.unlink(missing_ok=True)
-        self.index.with_suffix(".json.part").unlink(missing_ok=True)
-        if self.index.exists():
+        if not self.read_only:
+            for path in self.data.glob("*.part"):
+                if path.name.startswith(("ingest-", "init-")):
+                    path.unlink(missing_ok=True)
+            self.index.with_suffix(".json.part").unlink(missing_ok=True)
+        try:
             payload = json.loads(self.index.read_text(encoding="utf-8"))
-            if payload["version"] != 1 or payload["broadcast_id"] != self.broadcast_id:
+        except FileNotFoundError:
+            if self.read_only:
+                raise SegmentError("window_unavailable", "index_missing") from None
+            self._prune()
+            return
+        if payload["version"] != 1 or not payload["broadcast_id"] or (
+                self.broadcast_id is not None and payload["broadcast_id"] != self.broadcast_id):
+            raise SegmentError("invalid_index")
+        self.broadcast_id = payload["broadcast_id"]
+        self._edge, self._pins, self._timeline = payload["edge"], payload["pins"], payload["timeline"]
+        records, dirty = {}, False
+        for entry in payload["records"]:
+            key = SegmentKey(**entry["key"])
+            item = Segment(**{**entry, "key": key})
+            self._check_segment(key, item.start, item.end)
+            if any(name and not BLOB.fullmatch(name) for name in (item.file, item.init)):
                 raise SegmentError("invalid_index")
-            self._edge, self._pins, self._timeline = payload["edge"], payload["pins"], payload["timeline"]
-            records, dirty = {}, False
-            for entry in payload["records"]:
-                key = SegmentKey(**entry["key"])
-                item = Segment(**{**entry, "key": key})
-                self._check_segment(key, item.start, item.end)
-                if any(name and not BLOB.fullmatch(name) for name in (item.file, item.init)):
-                    raise SegmentError("invalid_index")
-                self._durable_files.update(name for name in (item.file, item.init) if name)
-                if (item.file and self._files.get(item.file) != item.size
-                        or item.init and self._files.get(item.init) != item.init_size):
-                    item = replace(item, file=None, size=0, init=None, init_size=0, gap="missing_segment")
-                    dirty = True
-                records[key] = item
-            self._durable_head = payload.get("head", max((row.end for row in records.values()), default=0.0))
-            if dirty:
-                self._persist(records=records)
-            else:
-                self._records = records
-        self._prune()
+            self._durable_files.update(name for name in (item.file, item.init) if name)
+            if not self.read_only and (item.file and self._files.get(item.file) != item.size
+                    or item.init and self._files.get(item.init) != item.init_size):
+                item = replace(item, file=None, size=0, init=None, init_size=0, gap="missing_segment")
+                dirty = True
+            records[key] = item
+        self._durable_head = payload.get("head", max((row.end for row in records.values()), default=0.0))
+        if dirty:
+            self._persist(records=records)
+        else:
+            self._records = records
+        if not self.read_only:
+            self._prune()
