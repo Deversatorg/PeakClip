@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ClipStage from '../../components/ClipStage'
 import { useI18n } from '../../useI18n'
 import { useDevMode } from '../../useDevMode'
@@ -31,7 +31,8 @@ export default function RunForm() {
   const previousPlatform = useRef(platform)
   const liveEnabled = useHealth().data?.stream === true
   const [draft, setState] = useState<RunFormState>(() => ({ ...DEFAULT_FORM, sourceCredit: readSourceCredit() }))
-  const state: RunFormState = !liveEnabled && draft.mode === 'stream' ? { ...draft, mode: 'highlights' } : draft
+  const state = useMemo<RunFormState>(() => !liveEnabled && draft.mode === 'stream'
+    ? { ...draft, mode: 'highlights' } : draft, [liveEnabled, draft])
   const [youtubeDuration, setYoutubeDuration] = useState<number | null>(null)
   const onSourceInfo = useCallback((info: SourceInfo | null) => setYoutubeDuration(info?.duration ?? null), [])
   const editor = useEditorHost()
