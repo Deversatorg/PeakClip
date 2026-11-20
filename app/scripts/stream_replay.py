@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 from collections import Counter
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,8 +18,9 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import analyzer
+from chat_scoring import keep_best_vote
 from stream.detector import (
-    DENSITY_PERCENTILE, ID_RETENTION_SECONDS, MAX_PEAK_SECONDS, WINDOW, DetectorConfig, StreamDetector,
+    DENSITY_PERCENTILE, ID_RETENTION_SECONDS, MAX_PEAK_SECONDS, STAGE0_CONFIG, WINDOW, DetectorConfig, StreamDetector,
 )
 
 WARMUP = 300
@@ -64,8 +66,8 @@ def read_cache(path, platform, cache_dir, min_coverage):
 
 
 def causal(source, duration, intervals, rows, density, max_peak_seconds=MAX_PEAK_SECONDS):
-    config = DetectorConfig(density=density, warmup=WARMUP, delay_compensation=DELAY,
-                            max_peak_seconds=max_peak_seconds)
+    config = replace(STAGE0_CONFIG, density=density, warmup=WARMUP, delay_compensation=DELAY,
+                     max_peak_seconds=max_peak_seconds)
     detector = StreamDetector(source, config)
     # Boundary events precede messages at that timestamp; clock ticks close
     # bins on schedule even during prolonged silence.
@@ -103,7 +105,7 @@ def observed_bins(duration, intervals, ordered_rows, width):
             continue
         seen[identity] = at
         author = row["uid"]
-        votes[number][author] = max(votes[number].get(author, 0), row["weight"])
+        keep_best_vote(votes[number], author, row["weight"])
     for start, end in intervals:
         for number in range(int(start // width), min(count, math.ceil(end / width))):
             begin = number * width
@@ -140,8 +142,8 @@ def experimental_runs(source, duration, intervals, rows, peak_limit):
         for density in (5, 10):
             target = math.ceil((duration - WARMUP) * density / 3600)
             for name, overrides in EXPERIMENTS.items():
-                config = DetectorConfig(density=density, window_seconds=width,
-                                        max_peak_seconds=peak_limit, **overrides)
+                config = replace(STAGE0_CONFIG, density=density, window_seconds=width,
+                                 max_peak_seconds=peak_limit, **overrides)
                 pool = replay_bins(source, duration, bins, config)
                 moments = (sorted(pool, key=lambda moment: -moment["rank_score"])[:target]
                            if name in ("a", "b") else pool)
@@ -317,19 +319,44 @@ def evaluate(cache_dirs, min_coverage, max_peak_seconds=MAX_PEAK_SECONDS, ablati
             "exclusions": dict(exclusions), "by_platform_density": totals, "cases": cases}
 
 
+def pilot_control(cache_directories):
+    from stream_tune import corpus, fixed_split, replay_cases, split_metadata
+
+    cases = corpus(cache_directories)
+    split = fixed_split(cases)
+    identity = split_metadata(split)
+    expected = {
+        "sha256": "6fc5368f112bd3e09bdc94c033b0e2ee8479ce8848e33c7efa7049a7a1f142dc",
+        "train": 45,
+        "control": 22,
+    }
+    if identity != expected:
+        raise ValueError("pilot regression requires the original 45/22 Twitch VOD split")
+    config = DetectorConfig()
+    result = replay_cases(cases, split["control"], {"pilot": config}, acceptance=True)
+    return {"split": identity, "config": asdict(config), "metrics": result["pilot"]["acceptance"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache-dir", required=True, type=Path, action="append",
                         help="cache directory, repeat to include legacy data")
     parser.add_argument("--min-coverage", default=0.95, type=float)
     parser.add_argument("--peak-limit", default=MAX_PEAK_SECONDS, type=int)
-    parser.add_argument("--ablation", action="store_true", help="compare Twitch detector variants")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ablation", action="store_true", help="compare historical Twitch variants")
+    mode.add_argument("--pilot-control", action="store_true", help="replay pilot defaults on the frozen split")
     parser.add_argument("--report", required=True, type=Path)
     args = parser.parse_args()
     if (not all(path.is_dir() for path in args.cache_dir) or not 0 < args.min_coverage <= 1
             or not (15 if args.ablation else WINDOW) <= args.peak_limit <= MAX_PEAK_SECONDS):
         parser.error("invalid cache directory, coverage or peak limit")
-    report = evaluate(args.cache_dir, args.min_coverage, args.peak_limit, args.ablation)
+    if args.pilot_control:
+        if args.min_coverage != 0.95 or args.peak_limit != MAX_PEAK_SECONDS:
+            parser.error("the pilot regression uses frozen coverage and detector defaults")
+        report = pilot_control(args.cache_dir)
+    else:
+        report = evaluate(args.cache_dir, args.min_coverage, args.peak_limit, args.ablation)
     args.report.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(json.dumps({key: value for key, value in report.items() if key != "cases"}, indent=2))
 

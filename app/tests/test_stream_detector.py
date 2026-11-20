@@ -3,17 +3,18 @@
 import json
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from stream_replay import observed_bins, replay_bins
-from stream.detector import DetectorConfig, StreamDetector
+from stream.detector import STAGE0_CONFIG, DetectorConfig, StreamDetector
 
 
 def detector(**settings):
-    return StreamDetector("test-broadcast", DetectorConfig(**settings), connected=True)
+    return StreamDetector("test-broadcast", replace(STAGE0_CONFIG, **settings), connected=True)
 
 
 def spike(target, at, count=5, *, text="KEKW 😂", received_at=None):
@@ -123,6 +124,73 @@ class StreamDetectorTests(unittest.TestCase):
         self.assertEqual(original.advance(370), restored.advance(370))
         self.assertEqual(original.snapshot(), restored.snapshot())
 
+    def test_pilot_std_floor_works_after_constant_silence(self):
+        target = StreamDetector("pilot", connected=True)
+        self.assertEqual(spike(target, 305, count=3, text="plain"), [])
+        self.assertEqual(target.advance(317), [])
+        self.assertEqual(target.advance(332), [])
+        emitted = target.advance(405)
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0]["raw_score"], 3)
+        self.assertEqual(emitted[0]["z"], 10)
+        self.assertEqual(emitted[0]["confirmed_at"] - emitted[0]["event_seconds"], 120)
+
+    def test_pilot_restore_during_hold_and_debt_preserves_the_next_decisions(self):
+        config = DetectorConfig(warmup=0, starting_tokens=1)
+        original = StreamDetector("pilot", config, connected=True)
+        original.weighted_message("earlier", "one", 5, 36, 36)
+        original.weighted_message("other", "two", 2, 36, 36)
+
+        def offer(target, identity, now, rank):
+            self.assertEqual(target.advance(now), [])
+            return target.admission.offer({
+                "candidate_id": identity, "rank_score": rank,
+                "event_seconds": now - 15, "confirmed_at": now,
+            })
+
+        self.assertEqual(offer(original, "first", 100, 10), [])
+        restored = StreamDetector.restore(json.loads(json.dumps(original.snapshot(), allow_nan=False)))
+        self.assertEqual(original.admission.deadline, 190)
+        self.assertEqual(original.advance(190), restored.advance(190))
+        for target in original, restored:
+            self.assertEqual(offer(target, "record", 200, 20), [])
+        self.assertEqual(original.advance(290), restored.advance(290))
+        self.assertLess(original.admission.tokens, 0)
+        self.assertEqual(original.admission.borrowed, 1)
+        self.assertEqual(original.snapshot(), restored.snapshot())
+
+        self.assertEqual(offer(original, "next-record", 570, 30), [])
+        self.assertLess(original.admission.tokens, 0)
+        snapshot = original.snapshot()
+        self.assertGreater(snapshot["score_moments"][0], 0)
+        self.assertGreater(snapshot["score_moments"][1], 0)
+        self.assertGreater(snapshot["score_moments"][2], 0)
+        self.assertEqual(len(snapshot["record_ranks"]), 3)
+        self.assertTrue(snapshot["pending_admission"][0][2])
+        resumed = StreamDetector.restore(json.loads(json.dumps(snapshot, allow_nan=False)))
+        chosen = original.advance(660)
+        self.assertEqual(chosen, resumed.advance(660))
+        self.assertEqual([item["candidate_id"] for item in chosen], ["next-record"])
+        self.assertEqual(resumed.admission.borrowed, 2)
+        self.assertEqual(original.snapshot(), resumed.snapshot())
+
+    def test_v1_checkpoint_preserves_legacy_defaults_and_a_pending_decision(self):
+        config = replace(STAGE0_CONFIG, hold_seconds=30)
+        original = StreamDetector("legacy", config, connected=True)
+        spike(original, 305)
+        self.assertEqual(original.advance(345), [])
+        old = original.snapshot()
+        self.assertTrue(old["pending_admission"])
+        old["version"] = 1
+        old["config"] = {"hold_seconds": 30}
+        old["pending_admission"] = [(at, candidate) for at, candidate, _ in old["pending_admission"]]
+        old.pop("record_ranks")
+        old.pop("borrowed")
+        restored = StreamDetector.restore(json.loads(json.dumps(old, allow_nan=False)))
+        self.assertEqual(restored.config, config)
+        self.assertEqual(original.advance(375), restored.advance(375))
+        self.assertEqual(original.snapshot(), restored.snapshot())
+
     def test_fifteen_second_windows_take_the_best_vote_per_author(self):
         target = detector(window_seconds=15)
         target.message("a", "one", "", 300, 300)
@@ -168,7 +236,7 @@ class StreamDetectorTests(unittest.TestCase):
         ]
         for width in (5, 15):
             with self.subTest(width=width):
-                config = DetectorConfig(window_seconds=width, token_capacity=None)
+                config = replace(STAGE0_CONFIG, window_seconds=width, token_capacity=None)
                 online = StreamDetector("safe", config)
                 events = [(start, 0, None) for start, _ in intervals]
                 events += [(end, 1, None) for _, end in intervals]

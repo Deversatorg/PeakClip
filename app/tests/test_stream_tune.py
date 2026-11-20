@@ -3,13 +3,14 @@
 import json
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from stream_tune import acceptance_summary, admit, diagnostic_losses, fixed_split, main_moment_counts, split_metadata
-from stream_record_peak import RecordAdmission, RecordRule, paired_positions
-from stream.detector import DetectorConfig, PeakAdmission, StreamDetector
+from stream_record_peak import RecordRule, paired_positions, record_config
+from stream.detector import STAGE0_CONFIG, DetectorConfig, PeakAdmission, StreamDetector
 
 
 def peak(identity, event, confirmed, rank=10):
@@ -28,7 +29,7 @@ class StreamTuneTests(unittest.TestCase):
         self.assertFalse(set(first["train"]) & set(first["control"]))
 
     def test_stronger_peak_gets_token_within_hold(self):
-        selector = PeakAdmission(DetectorConfig(hold_seconds=30))
+        selector = PeakAdmission(replace(STAGE0_CONFIG, hold_seconds=30))
         self.assertEqual(selector.offer(peak("first", 280, 300)), [])
         self.assertEqual(selector.offer(peak("strong", 310, 320, rank=20)), [])
         self.assertEqual(selector.release(329), [])
@@ -37,22 +38,22 @@ class StreamTuneTests(unittest.TestCase):
         self.assertEqual(selector.pending, [])
 
     def test_candidate_after_deadline_cannot_replace_the_first(self):
-        config = DetectorConfig(hold_seconds=30)
+        config = replace(STAGE0_CONFIG, hold_seconds=30)
         chosen = admit([peak("first", 280, 300), peak("future", 315, 331, rank=20)], config, 400)
         self.assertEqual([(item["candidate_id"], item["confirmed_at"]) for item in chosen], [("first", 330)])
 
     def test_budget_shortens_long_hold_without_leaking_future_peak(self):
-        config = DetectorConfig(hold_seconds=90, decision_budget_seconds=120)
+        config = replace(STAGE0_CONFIG, hold_seconds=90, decision_budget_seconds=120)
         chosen = admit([peak("first", 250, 330), peak("future", 335, 371, rank=20)], config, 500)
         self.assertEqual([(item["candidate_id"], item["confirmed_at"]) for item in chosen], [("first", 370)])
 
     def test_initial_balance_only_admits_its_configured_burst(self):
-        selector = PeakAdmission(DetectorConfig(token_capacity=3, starting_tokens=3))
+        selector = PeakAdmission(replace(STAGE0_CONFIG, token_capacity=3, starting_tokens=3))
         counts = [len(selector.offer(peak(str(i), 280 + i * 5, 300 + i * 5))) for i in range(4)]
         self.assertEqual(counts, [1, 1, 1, 0])
 
     def test_rate_gate_uses_recent_arrival_rate_and_keeps_rejected_ranks(self):
-        selector = PeakAdmission(DetectorConfig(percentile_basis="peak_rate", token_capacity=None))
+        selector = PeakAdmission(replace(STAGE0_CONFIG, percentile_basis="peak_rate", token_capacity=None))
         self.assertTrue(selector.offer(peak("first", 300, 315, rank=20)))
         self.assertEqual(selector.offer(peak("low", 335, 350, rank=3)), [])
         self.assertEqual(len(selector.recent_ranks), 2)
@@ -60,7 +61,7 @@ class StreamTuneTests(unittest.TestCase):
         self.assertEqual(len(selector.recent_ranks), 1)
 
     def test_sliding_windows_and_pending_admissions_survive_checkpoint(self):
-        config = DetectorConfig(sliding_window=True, scale_model="std", hold_seconds=30)
+        config = replace(STAGE0_CONFIG, sliding_window=True, scale_model="std", hold_seconds=30)
         source = StreamDetector("public-test", config, connected=True)
         for i, at in enumerate((305, 307, 309, 311)):
             source.weighted_message(str(i), str(i if i < 3 else 0), 4, at, at)
@@ -107,8 +108,8 @@ class StreamTuneTests(unittest.TestCase):
         self.assertTrue(acceptance_summary(counts, replay)["passes"])
 
     def test_records_use_debt_and_ordinary_clips_wait_for_refill(self):
-        config = DetectorConfig(warmup=0, density=10, percentile_basis="off")
-        selector = RecordAdmission(config, RecordRule("max", 30, 1))
+        config = replace(STAGE0_CONFIG, warmup=0, density=10, percentile_basis="off")
+        selector = PeakAdmission(record_config(config, RecordRule("max", 30, 1)))
         for at, rank, emitted in (
                 (0, 20, 1), (1, 19, 0), (2, 20, 0), (3, 21, 1), (4, 22, 0),
                 (365, 2, 0), (721, 2, 1)):
@@ -117,16 +118,16 @@ class StreamTuneTests(unittest.TestCase):
         self.assertEqual(selector.borrowed, 1)
 
     def test_debt_two_is_capped_at_two(self):
-        config = DetectorConfig(warmup=0, density=10, percentile_basis="off")
-        selector = RecordAdmission(config, RecordRule("max", 30, 2))
+        config = replace(STAGE0_CONFIG, warmup=0, density=10, percentile_basis="off")
+        selector = PeakAdmission(record_config(config, RecordRule("max", 30, 2)))
         chosen = [selector.offer(peak(str(at), at, at, rank=at + 1)) for at in range(4)]
         self.assertEqual([len(clips) for clips in chosen], [1, 1, 1, 0])
         self.assertEqual(selector.borrowed, 2)
         self.assertGreaterEqual(selector.tokens, -2)
 
     def test_record_spends_only_at_the_original_decision_time(self):
-        config = DetectorConfig(warmup=0, density=10, percentile_basis="off", hold_seconds=30)
-        selector = RecordAdmission(config, RecordRule("max", 30, 1))
+        config = replace(STAGE0_CONFIG, warmup=0, density=10, percentile_basis="off", hold_seconds=30)
+        selector = PeakAdmission(record_config(config, RecordRule("max", 30, 1)))
         chosen = admit([peak("ordinary", 0, 0, rank=20),
                         peak("record", 35, 40, rank=21)], config, 100, selector=selector)
         self.assertEqual([(item["candidate_id"], item["confirmed_at"]) for item in chosen],
@@ -134,18 +135,31 @@ class StreamTuneTests(unittest.TestCase):
         self.assertEqual(selector.borrowed, 1)
 
     def test_record_horizon_and_percentile_use_only_prior_peaks(self):
-        config = DetectorConfig(warmup=0, token_capacity=None, percentile_basis="off")
-        short, long = (RecordAdmission(config, RecordRule("max", length, 1))
+        config = DetectorConfig(warmup=0)
+        short, long = (PeakAdmission(record_config(config, RecordRule("max", length, 1)))
                        for length in (30, 60))
-        percentile = RecordAdmission(config, RecordRule("p98", 60, 1))
+        percentile = PeakAdmission(record_config(config, RecordRule("p98", 60, 1)))
         for selector in (short, long, percentile):
-            self.assertFalse(selector.offer(peak("first", 0, 0, 100))[0]["record_peak"])
+            self.assertFalse(selector._record_peak(0, 100))
             for at in range(1, 50):
-                selector.offer(peak(str(at), at * 38, at * 38, rank=10))
-        other = peak("other", 2000, 2000, rank=11)
-        self.assertTrue(short.offer(other)[0]["record_peak"])
-        self.assertFalse(long.offer(other)[0]["record_peak"])
-        self.assertTrue(percentile.offer(other)[0]["record_peak"])
+                self.assertFalse(selector._record_peak(at * 38, 10))
+        self.assertTrue(short._record_peak(2000, 11))
+        self.assertFalse(long._record_peak(2000, 11))
+        self.assertTrue(percentile._record_peak(2000, 11))
+
+    def test_long_strong_peak_series_uses_refill_budget_in_steady_state(self):
+        config = DetectorConfig(warmup=0)
+        hours = 24
+        duration = (hours + 2) * 3600
+        pool = [peak(str(at), max(0, at - 30), at, rank=at + 1)
+                for at in range(0, duration, 45)]
+        selector = PeakAdmission(config)
+        chosen = admit(pool, config, duration, selector=selector)
+        steady = sum(3600 <= item["confirmed_at"] < (hours + 1) * 3600 for item in chosen)
+        self.assertEqual(steady, hours * config.density)
+        self.assertLessEqual(len(chosen), (hours + 2) * config.density
+                             + config.starting_tokens + config.record_debt_limit)
+        self.assertGreater(selector.borrowed, 0)
 
     def test_paired_top_misses_count_swaps_even_when_total_is_unchanged(self):
         baseline = {"matched": {0}, "withheld_peak": {1}}

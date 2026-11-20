@@ -1,6 +1,5 @@
 import argparse
 import glob
-import hashlib
 import json
 import math
 import os
@@ -18,6 +17,8 @@ import pandas as pd
 import progress
 import requests
 from candidate_cache_store import vod_lease
+from chat_scoring import candidate_id as _candidate_id
+from chat_scoring import keep_best_vote, message_weight
 from chat_transport import ChatSession
 from config import CACHE_DIR
 from utils import get_output_dir, get_vod_info
@@ -25,64 +26,6 @@ from utils import get_output_dir, get_vod_info
 # Fine-grained chat evidence for the optional post-selection timing stage.
 TIMING_TRACE_VERSION = "chat-timing-trace-v1"
 TIMING_TRACE_STRIDE = 5
-
-# High-value "funny" signals: laughter emotes & words across supported languages
-# (EN, DE, ES, FR, PL, RU, UK).
-# \b and repeat minimums matter: single 'ja' is German for 'yes', 'ah' is generic.
-# Repeats like (?:ja){2,} or (?:ha){2,} correctly match laughter without false positives.
-_LAUGH_PATTERN = re.compile(
-    r'\b(?:'
-    # Global / Twitch emotes
-    r'kekw+|omegalul|lulw?|kekl|lmf?ao+|rofl|rotfl|icant|pepelaugh|4head|xd+|xdd+'
-    # Latin laughter (EN/DE/FR/ES/PL)
-    r'|(?:ha){2,}\w*|(?:ah){2,}\w*|(?:ja){2,}\w*|(?:je){2,}\w*|(?:he){2,}\w*'
-    # French
-    r'|mdr+|ptdr+|xptdr+'
-    # Polish
-    r'|beka|smieszne'
-    # Cyrillic laughter (RU/UK)
-    r'|(?:ах){2,}\w*|(?:ха){2,}\w*|(?:гх){2,}\w*'
-    r'|ор+у|пха+ха*|ржу|ржак\w*|уга+р\w*|кек\w*|ло+л+|жиза|смешн\w*|смішн\w*'
-    r')\b',
-    re.IGNORECASE,
-)
-_LAUGH_EMOJI = ('😂', '🤣', '💀', '☠', '😹', '😭')
-
-# Lower-value "hype / surprise" signals across languages.
-_HYPE_PATTERN = re.compile(
-    r'\b(?:'
-    # EN / Global
-    r'pog+(?:ers|u)?|omg+|wtf+|wth+|letsgo+|sheesh+|holy\s+shit'
-    # ES
-    r'|ostia+|madre\s+mia|increible|lpm'
-    # FR
-    r'|ouah+|dingue|incroyable'
-    # DE
-    r'|krass+|wahnsinn|heftig|alter'
-    # PL
-    r'|masakra|kozak|niezle'
-    # RU / UK
-    r'|о[гб]о+|ниче[сг]е\w*|нічого\s+собі|ва+у|вот\s+это|капець|капєц|пздц'
-    r')\b',
-    re.IGNORECASE,
-)
-
-
-def message_weight(text, reaction_weight=4):
-    """Graded weight for one chat message from its laughter/emote intensity.
-
-    Plain message -> 1.0. The more (and the funnier) the reactions, the closer
-    to (1 + reaction_weight). Laughter counts double vs generic hype, and the
-    score saturates so a single spam message can't dominate a window.
-    """
-    if not text:
-        return 1.0
-    laugh_hits = len(_LAUGH_PATTERN.findall(text))
-    laugh_hits += sum(text.count(e) for e in _LAUGH_EMOJI)
-    hype_hits = len(_HYPE_PATTERN.findall(text))
-    intensity = min(1.0, (2 * laugh_hits + hype_hits) / 4.0)
-    return 1.0 + reaction_weight * intensity
-
 
 _GQL_URL = "https://gql.twitch.tv/gql"
 _GQL_HEADERS = {"Client-Id": "kimne78kx3ncx6brgo4mv6wki5h1ko"}
@@ -600,30 +543,27 @@ def score_windows(raw, intervals, duration, ignore_start, ignore_end=0, window_s
     initial scan to pick candidates, then again after those candidates have
     been re-sampled at higher resolution.
     """
-    data = [{
-        'time_in_seconds': m['t'],
-        'weight': message_weight(m['text'], reaction_weight),
-        'user_id': m['uid'],
-    } for m in raw]
-
-    df = pd.DataFrame(data)
     end_limit = duration - ignore_end
-    df = df[(df['time_in_seconds'] >= ignore_start) & (df['time_in_seconds'] < end_limit)]
-    if df.empty:
+    has_messages = False
+    votes = {}
+    for message in raw:
+        at = message['t']
+        if at is None or at is pd.NA or not ignore_start <= at < end_limit:
+            continue
+        has_messages = True
+        author = message['uid']
+        if pd.isna(author):
+            continue
+        # Anchor bins to ignore_start, including non-aligned offsets.
+        window = ignore_start + ((at - ignore_start) // window_seconds) * window_seconds
+        weight = message_weight(message['text'], reaction_weight)
+        keep_best_vote(votes, (window, author), weight)
+    if not has_messages:
         return None
 
-    # Anchor every bin to ignore_start. pandas.Grouper anchors timedeltas to
-    # zero, which made a run starting at e.g. 307 seconds aggregate into
-    # 300/315/... while the reindex grid expected 307/322/... and consequently
-    # replaced every real value with zero.
-    df['window_start_seconds'] = (
-        ignore_start +
-        ((df['time_in_seconds'] - ignore_start) // window_seconds) * window_seconds
-    )
-
-    # One vote per user per window (at their best message), so a single spammer
-    # can't manufacture a peak.
-    grouped = df.groupby(['window_start_seconds', 'user_id'])['weight'].max()
+    # Preserve pandas' original group order and summation.
+    index = pd.MultiIndex.from_tuples(votes, names=['window_start_seconds', 'user_id'])
+    grouped = pd.Series(list(votes.values()), index=index, name="weight", dtype=float).sort_index()
     resampled = grouped.groupby(level=0).sum().sort_index()
     unique_chatters = grouped.groupby(level=0).size().astype(float)
     reaction_users = grouped.gt(1.0).groupby(level=0).sum().astype(float)
@@ -762,12 +702,6 @@ def _spike_extent(values, baselines, index_seconds, pos, window_seconds, max_spa
         right += 1
 
     return index_seconds[left], index_seconds[right] + window_seconds
-
-
-def _candidate_id(video_id, peak_seconds, window_seconds):
-    """Stable identity independent of rank, prompt, or reranker version."""
-    payload = f"{video_id}|{float(peak_seconds):.3f}|{int(window_seconds)}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
 
 
 def _timing_trace(scores, start_chat, end_chat, source_delay,

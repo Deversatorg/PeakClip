@@ -15,11 +15,11 @@ from stream_replay import (
     reference_options, replay_bins,
 )
 
-from stream.detector import DetectorConfig, PeakAdmission
+from stream.detector import STAGE0_CONFIG, PeakAdmission
 
 DENSITIES = (5, 10)
 P95_LIMIT = 120
-DEFAULT_CONFIG = DetectorConfig(window_seconds=15, max_peak_seconds=60)
+DEFAULT_CONFIG = replace(STAGE0_CONFIG, window_seconds=15, max_peak_seconds=60)
 
 
 def fixed_split(ids):
@@ -78,7 +78,7 @@ def policies(feature, density):
 
 def pool_config(config):
     return replace(config, density=5, percentile_basis="off", token_capacity=None,
-                   starting_tokens=1.0, hold_seconds=0, decision_budget_seconds=None)
+                   starting_tokens=1.0, hold_seconds=0, decision_budget_seconds=None, record_debt_limit=0)
 
 
 def admit(pool, config, duration, *, selector=None):
@@ -232,7 +232,7 @@ def replay_cases(cases, identities, configurations, diagnostics=False, acceptanc
                 if (proposal_config, density) not in matched:
                     matched[proposal_config, density] = match_pool(candidates, fixed)
                 options, ceiling = matched[proposal_config, density]
-                if config.percentile_basis == "windows":
+                if config.percentile_basis == "windows" or config.record_debt_limit:
                     chosen = pool(config)
                     count = len(match_options(reference_options(chosen, fixed)))
                 else:
@@ -328,7 +328,7 @@ def write_report(path, data):
 def evaluate_acceptance(cases, split, frozen):
     selection = {f"{density}:{name}": frozen["selection"][f"{density}:{name}"]
                  for density in DENSITIES for name in ("baseline", "winner")}
-    configurations = {key: DetectorConfig(**entry["config"]) for key, entry in selection.items()}
+    configurations = {key: replace(STAGE0_CONFIG, **entry["config"]) for key, entry in selection.items()}
     results = {key: {"variant": entry["variant"], "config": entry["config"]}
                for key, entry in selection.items()}
     for group, identities in split.items():
@@ -383,7 +383,7 @@ def main():
             report = evaluate_acceptance(cases, split, frozen)
             write_report(args.report, report)
             return
-        configs = {entry["variant"]: DetectorConfig(**entry["config"])
+        configs = {entry["variant"]: replace(STAGE0_CONFIG, **entry["config"])
                    for entry in frozen["selection"].values()}
         results = replay_cases(cases, split["control"], configs, diagnostics=True)
         for entry in frozen["selection"].values():

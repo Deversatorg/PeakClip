@@ -1,0 +1,72 @@
+{
+  "split": {
+    "sha256": "6fc5368f112bd3e09bdc94c033b0e2ee8479ce8848e33c7efa7049a7a1f142dc",
+    "train": 45,
+    "control": 22
+  },
+  "config": {
+    "density": 10,
+    "warmup": 300,
+    "allowed_lateness": 2,
+    "clip_gap": 15,
+    "delay_compensation": 15,
+    "min_authors": 3,
+    "min_coverage": 0.5,
+    "min_z": 1.5,
+    "mad_floor": 1.0,
+    "max_peak_seconds": 60,
+    "window_seconds": 15,
+    "percentile_basis": "peak_rate",
+    "token_capacity": 4,
+    "percentile_history_seconds": 0,
+    "early_min_z": 4.0,
+    "scale_model": "std_coverage",
+    "sliding_window": false,
+    "hold_seconds": 90,
+    "starting_tokens": 4.0,
+    "decision_budget_seconds": 120,
+    "enforce_last_end": true,
+    "record_history_seconds": 1800,
+    "record_debt_limit": 1,
+    "record_percentile": null
+  },
+  "metrics": {
+    "precision": {
+      "value": 0.922,
+      "matched": 591,
+      "reference": 1495,
+      "live_clips": 641
+    },
+    "top1": {
+      "recall": 0.81818,
+      "target": 22,
+      "matched": 18,
+      "withheld_peak": 0,
+      "shared_peak": 0,
+      "no_matching_peak": 4
+    },
+    "top2": {
+      "recall": 0.86364,
+      "target": 44,
+      "matched": 38,
+      "withheld_peak": 1,
+      "shared_peak": 0,
+      "no_matching_peak": 5
+    },
+    "clips_per_hour": 8.07946,
+    "event_to_confirmation_s": {
+      "p50": 120,
+      "p95": 120
+    },
+    "feasible": true,
+    "passes": false
+  },
+  "reference_commit": "76dbba4ea4b9fe53896e79375e4d2a4d2c1b32d0",
+  "tests": {
+    "docker_image": "peakclip-app:dev",
+    "network": "none",
+    "redis_used": false,
+    "pytest_passed": 10,
+    "elapsed_seconds": 121.75
+  }
+}

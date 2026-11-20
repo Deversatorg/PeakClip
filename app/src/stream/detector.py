@@ -3,11 +3,11 @@
 import math
 from bisect import bisect_left, bisect_right, insort
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import timedelta
 from statistics import median
 
-from analyzer import _candidate_id, message_weight
+from chat_scoring import candidate_id, keep_best_vote, message_weight
 
 WINDOW = 5
 BASELINE_SECONDS = 180
@@ -19,27 +19,30 @@ DENSITY_PERCENTILE = {2: 0.96, 5: 0.90, 10: 0.80}
 
 @dataclass(frozen=True)
 class DetectorConfig:
-    density: int = 5
+    density: int = 10
     warmup: int = 300
     allowed_lateness: float = 2
-    clip_gap: int = 30
+    clip_gap: int = 15
     delay_compensation: float = 15
     min_authors: int = 3
     min_coverage: float = 0.5
-    min_z: float = 2.5
+    min_z: float = 1.5
     mad_floor: float = 1.0
-    max_peak_seconds: int = MAX_PEAK_SECONDS
-    window_seconds: int = WINDOW
-    percentile_basis: str = "windows"
-    token_capacity: int | None = 2
+    max_peak_seconds: int = 60
+    window_seconds: int = 15
+    percentile_basis: str = "peak_rate"
+    token_capacity: int | None = 4
     percentile_history_seconds: int = 0
     early_min_z: float = 4.0
-    scale_model: str = "mad"
+    scale_model: str = "std_coverage"
     sliding_window: bool = False
-    hold_seconds: int = 0
-    starting_tokens: float = 1.0
-    decision_budget_seconds: int | None = None
+    hold_seconds: int = 90
+    starting_tokens: float = 4.0
+    decision_budget_seconds: int | None = 120
     enforce_last_end: bool = True
+    record_history_seconds: int = 1800
+    record_debt_limit: int = 1
+    record_percentile: float | None = None
 
     def __post_init__(self):
         if (self.density not in DENSITY_PERCENTILE or self.warmup < 0
@@ -55,11 +58,23 @@ class DetectorConfig:
                 or self.hold_seconds not in (0, 30, 60, 90)
                 or (self.decision_budget_seconds is not None and self.decision_budget_seconds <= 0)
                 or not 1 <= self.starting_tokens <= (self.token_capacity or 4)
+                or not 0 < self.record_history_seconds <= RANK_SECONDS
+                or self.record_debt_limit not in (0, 1, 2)
+                or (self.record_percentile is not None and not 0 < self.record_percentile <= 1)
                 or not 0 <= self.percentile_history_seconds <= RANK_SECONDS
                 or not math.isfinite(self.early_min_z) or self.early_min_z <= 0
                 or not math.isfinite(self.min_z) or self.min_z <= 0
                 or not math.isfinite(self.mad_floor) or self.mad_floor <= 0):
             raise ValueError("invalid detector configuration")
+
+
+# Prior v1 snapshots and historical offline experiments use these defaults.
+STAGE0_CONFIG = DetectorConfig(
+    density=5, clip_gap=30, min_z=2.5, window_seconds=WINDOW,
+    max_peak_seconds=MAX_PEAK_SECONDS, percentile_basis="windows",
+    token_capacity=2, scale_model="mad", hold_seconds=0, starting_tokens=1.0,
+    decision_budget_seconds=None, record_debt_limit=0,
+)
 
 
 @dataclass
@@ -90,6 +105,8 @@ class PeakAdmission:
         self.token_at = float(config.warmup)
         self.pending = []
         self.recent_ranks = deque()
+        self.record_ranks = deque()
+        self.borrowed = 0
 
     @property
     def deadline(self):
@@ -97,6 +114,7 @@ class PeakAdmission:
 
     def offer(self, candidate):
         now = candidate["confirmed_at"]
+        record = self._record_peak(now, candidate["rank_score"])
         emitted = self.release(now, inclusive=False) if self.deadline < now else []
         if self.config.percentile_basis == "peak_rate":
             horizon = max(self.config.window_seconds, min(RANK_SECONDS, now - self.config.warmup))
@@ -115,39 +133,55 @@ class PeakAdmission:
         if self.config.decision_budget_seconds is not None:
             deadline = max(now, min(deadline, candidate["event_seconds"] + self.config.decision_budget_seconds))
         offset = bisect_right(self.pending, deadline, key=lambda item: item[0])
-        self.pending.insert(offset, (deadline, candidate))
+        self.pending.insert(offset, (deadline, candidate, record))
         return emitted + self.release(now)
 
     def release(self, now, *, inclusive=True, finish=False):
         if finish:
             emitted = []
-            for _, candidate in sorted(self.pending, key=lambda item: -item[1]["rank_score"]):
-                if self._spend(now, candidate):
+            for _, candidate, record in sorted(self.pending, key=lambda item: -item[1]["rank_score"]):
+                if self._spend(now, record):
                     emitted.append({**candidate, "confirmed_at": now})
             self.pending.clear()
             return emitted
         if not (self.deadline < now or inclusive and self.deadline == now):
             return []
         winner = max(self.pending, key=lambda item: item[1]["rank_score"])
-        chosen = self._spend(now, winner[1])
+        chosen = self._spend(now, winner[2])
         self.pending = [item for item in self.pending
                         if (item[0] > now or not inclusive and item[0] == now)
                         and (not chosen or item is not winner)]
         return [{**winner[1], "confirmed_at": now}] if chosen else []
 
-    def _spend(self, now, candidate):
+    def _record_peak(self, now, rank):
+        if not self.config.record_debt_limit or self.config.token_capacity is None:
+            return False
+        earlier = self.record_ranks
+        cutoff = now - self.config.record_history_seconds
+        while earlier and earlier[0][0] < cutoff:
+            earlier.popleft()
+        is_record = False
+        if earlier:
+            if self.config.record_percentile is None:
+                is_record = rank > max(previous for _, previous in earlier)
+            else:
+                strictly_below = sum(previous < rank for _, previous in earlier)
+                is_record = strictly_below >= math.ceil(len(earlier) * self.config.record_percentile)
+        earlier.append((now, rank))
+        return is_record
+
+    def _spend(self, now, record):
         if self.config.token_capacity is None:
             return True
         self.tokens = min(self.config.token_capacity,
                           self.tokens + max(0.0, now - self.token_at) * self.config.density / 3600)
         self.token_at = now
-        if self.tokens < 1 and not self._can_borrow(candidate):
-            return False
+        if self.tokens < 1:
+            if not record or self.tokens - 1 < -self.config.record_debt_limit:
+                return False
+            self.borrowed += 1
         self.tokens -= 1
         return True
-
-    def _can_borrow(self, candidate):
-        return False
 
 
 class StreamDetector:
@@ -224,7 +258,7 @@ class StreamDetector:
         if number >= self.next_bin:
             self.seen[message_id] = received_at
             window = self.votes.setdefault(number, {})
-            window[author] = max(window.get(author, 0.0), weight)
+            keep_best_vote(window, author, weight)
         return emitted
 
     def finish(self, now):
@@ -262,7 +296,7 @@ class StreamDetector:
             votes = {}
             for bucket, _ in self.recent_windows:
                 for author, weight in bucket.items():
-                    votes[author] = max(votes.get(author, 0), weight)
+                    keep_best_vote(votes, author, weight)
         if start < self.suppressed_until or coverage < self.config.min_coverage:
             self.peak = None
             return None
@@ -343,8 +377,8 @@ class StreamDetector:
         delay = self.config.delay_compensation
         event = max(0.0, peak.best - delay)
         return {
-            "candidate_id": _candidate_id(self.source_id, peak.best,
-                                          15 if self.config.sliding_window else self.config.window_seconds),
+            "candidate_id": candidate_id(self.source_id, peak.best,
+                                         15 if self.config.sliding_window else self.config.window_seconds),
             "vod_id": self.source_id,
             "vod_duration": None,
             "time": str(timedelta(seconds=int(event))),
@@ -370,7 +404,7 @@ class StreamDetector:
 
     def snapshot(self):
         return {
-            "version": 1,
+            "version": 2,
             "source_id": self.source_id,
             "config": asdict(self.config),
             "connected": self.connected,
@@ -385,8 +419,11 @@ class StreamDetector:
             "peak": asdict(self.peak) if self.peak else None,
             "tokens": self.admission.tokens,
             "token_at": self.admission.token_at,
-            "pending_admission": list(self.admission.pending),
+            "pending_admission": [(at, dict(candidate), record)
+                                  for at, candidate, record in self.admission.pending],
             "admission_ranks": list(self.admission.recent_ranks),
+            "record_ranks": list(self.admission.record_ranks),
+            "borrowed": self.admission.borrowed,
             "score_moments": (self.scored_count, self.scored_mean, self.scored_m2),
             "recent_windows": [(dict(votes), coverage) for votes, coverage in self.recent_windows],
             "last_end": self.last_end if math.isfinite(self.last_end) else None,
@@ -394,10 +431,14 @@ class StreamDetector:
 
     @classmethod
     def restore(cls, state):
-        if state["version"] != 1:
+        version = state["version"]
+        if version == 1:
+            config = replace(STAGE0_CONFIG, **state["config"])
+        elif version == 2:
+            config = DetectorConfig(**state["config"])
+        else:
             raise ValueError("unsupported detector snapshot")
-        detector = cls(state["source_id"], DetectorConfig(**state["config"]),
-                       connected=state["connected"])
+        detector = cls(state["source_id"], config, connected=state["connected"])
         detector.clock = state["clock"]
         detector.next_bin = state["next_bin"]
         detector.suppressed_until = state["suppressed_until"]
@@ -410,8 +451,13 @@ class StreamDetector:
         detector.peak = Peak(**state["peak"]) if state["peak"] else None
         detector.admission.tokens = state["tokens"]
         detector.admission.token_at = state["token_at"]
-        detector.admission.pending = [(at, candidate) for at, candidate in state.get("pending_admission", ())]
+        pending = state.get("pending_admission", ())
+        if version == 1:
+            pending = ((at, candidate, False) for at, candidate in pending)
+        detector.admission.pending = [(at, dict(candidate), record) for at, candidate, record in pending]
         detector.admission.recent_ranks.extend(tuple(item) for item in state.get("admission_ranks", ()))
+        detector.admission.record_ranks.extend(tuple(item) for item in state.get("record_ranks", ()))
+        detector.admission.borrowed = state.get("borrowed", 0)
         detector.scored_count, detector.scored_mean, detector.scored_m2 = state.get("score_moments", (0, 0.0, 0.0))
         detector.recent_windows.extend((dict(votes), coverage)
                                        for votes, coverage in state.get("recent_windows", ()))

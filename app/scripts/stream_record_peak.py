@@ -4,8 +4,8 @@ import argparse
 import json
 import math
 import tempfile
-from collections import Counter, deque
-from dataclasses import asdict, dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from itertools import product
 from pathlib import Path
 
@@ -16,7 +16,7 @@ from stream_tune import (
     DENSITIES, acceptance_summary, admit, best_cache, corpus, fixed_split, main_moment_positions,
     pool_config, release_summary, split_metadata, write_report,
 )
-from stream.detector import DetectorConfig, PeakAdmission
+from stream.detector import STAGE0_CONFIG, PeakAdmission
 
 
 @dataclass(frozen=True)
@@ -36,35 +36,10 @@ RULES = {rule.label: rule for rule in (
 )}
 
 
-class RecordAdmission(PeakAdmission):
-    """Keep the original selector, with an offline-only exception for spending."""
-
-    def __init__(self, config, rule):
-        super().__init__(config)
-        self.rule = rule
-        self.history = deque()
-        self.borrowed = 0
-
-    def offer(self, candidate):
-        now, rank = candidate["confirmed_at"], candidate["rank_score"]
-        cutoff = now - self.rule.history_minutes * 60
-        while self.history and self.history[0][0] < cutoff:
-            self.history.popleft()
-        record = False
-        if self.history:
-            if self.rule.method == "max":
-                record = rank > max(previous for _, previous in self.history)
-            else:
-                strictly_below = sum(previous < rank for _, previous in self.history)
-                record = strictly_below >= math.ceil(len(self.history) * 0.98)
-        self.history.append((now, rank))
-        return super().offer({**candidate, "record_peak": record})
-
-    def _can_borrow(self, candidate):
-        if candidate["record_peak"] and self.tokens - 1 >= -self.rule.max_debt:
-            self.borrowed += 1
-            return True
-        return False
+def record_config(config, rule):
+    return replace(config, record_history_seconds=rule.history_minutes * 60,
+                   record_debt_limit=rule.max_debt,
+                   record_percentile=0.98 if rule.method == "p98" else None)
 
 
 def paired_positions(baseline, changed):
@@ -144,7 +119,7 @@ def evaluate(cases, ids, configs, rules):
                 metrics[density]["baseline"].count(original, baseline, reference,
                                                    targets[density], hours)
                 for name in rules[density]:
-                    selector = RecordAdmission(config, RULES[name])
+                    selector = PeakAdmission(record_config(config, RULES[name]))
                     chosen = admit(candidates, config, duration, selector=selector)
                     positions = top_positions(chosen, candidates, reference)
                     row = metrics[density][name]
@@ -182,14 +157,16 @@ def main():
     parser.add_argument("--report", required=True, type=Path)
     args = parser.parse_args()
     baseline = json.loads(args.audit.read_text(encoding="utf-8"))["followup"]["acceptance"]
-    configs = {density: DetectorConfig(**baseline["selection"][f"{density}:winner"]["config"])
+    configs = {density: replace(STAGE0_CONFIG, **baseline["selection"][f"{density}:winner"]["config"])
                for density in DENSITIES}
     cases = corpus(args.cache_dir)
     split = fixed_split(cases)
     identity = split_metadata(split)
     if baseline["split"] != identity:
         parser.error("baseline does not match VOD split")
-    manifest = {"split": identity, "configs": {str(d): asdict(cfg) for d, cfg in configs.items()}}
+    manifest = {"split": identity, "configs": {
+        str(density): baseline["selection"][f"{density}:winner"]["config"] for density in DENSITIES
+    }}
     if args.phase == "train":
         rules = dict.fromkeys(DENSITIES, tuple(RULES))
     else:
