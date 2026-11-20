@@ -32,7 +32,7 @@ export function StreamStatus({ state, cancelling, onCancel, cancelError, watchEv
   const elapsed = progress.broadcast_elapsed_s ?? progress.elapsed_s
   return <section id="status-section" className="panel status-panel" aria-label={say('stream_mode', 'Лайв', 'Live')}>
     <div className="panel__head">
-      <h2 className="panel__title" role="status">{headline}</h2>
+      <h2 className="panel__title" aria-live="polite">{headline}</h2>
       {!done && onCancel && <button className="btn btn--sm btn--ghost" type="button" onClick={onCancel}
         disabled={finishing || watchEvent?.kind === 'gone'}>
         {say('stream_stop', 'Закончить поиск моментов', 'Stop finding moments')}
