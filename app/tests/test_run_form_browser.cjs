@@ -1371,9 +1371,12 @@ test('лайв: канал, публикация по одному, остано
     await page.getByText('Завершаем клипы', { exact: true }).waitFor();
     stage = 'done';
     await page.getByText('Остановлено вами', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Нарезать ещё и запись эфира?' }).click();
+    assert.equal(await page.locator('#url').inputValue(), archiveUrl);
+    assert.equal(archive, null);
     await Promise.all([
       page.waitForResponse(response => response.url().endsWith('/api/jobs') && response.request().method() === 'POST'),
-      page.getByRole('button', { name: 'Нарезать ещё и запись эфира?' }).click(),
+      page.locator('#startBtn').click(),
     ]);
     assert.deepEqual([archive.url, archive.mode, archive.source_stream_job_id, archive.resolution, archive.ignore_start],
       [archiveUrl, 'highlights', job.job_id, '1080p', 0]);

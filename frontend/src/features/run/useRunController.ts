@@ -182,7 +182,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     try {
       const result = await startRun(input, { epoch: snapshot.epoch,
         currentEpoch: () => runStore.getSnapshot().epoch, owner: snapshot.owner,
-        actor: null, quotaBlock: input.sourceStreamJobId ? '' : quota.quotaBlock, devMode, staged,
+        actor: null, quotaBlock: quota.quotaBlock, devMode, staged,
         headers: devHeaders() as Record<string, string>,
       })
       if (result.kind === 'accepted') {
@@ -230,7 +230,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     setCancelError(t('err_cancel_failed', 'Остановить не получилось: сервер не ответил. Попробуйте ещё раз.'))
   }, [cancelling, t])
 
-  return { run, ready, sending, cancelling, error, resend, note, watchEvent, logs, cancelError, submitForm,
+  return { run, ready, sending, cancelling, error, resend, note, watchEvent, logs, cancelError,
     healthNote: healthNotice(health, t),
     quotaHint: quota.hint?.text || null, limits: quota.limits, launch, cancel, setStaged,
   }

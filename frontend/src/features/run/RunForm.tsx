@@ -101,7 +101,9 @@ export default function RunForm() {
       sourceStreamJobId: liveJobId,
     }
     applyRetry(form)
-    void controller.submitForm(form)
+    const input = document.getElementById('url')
+    input?.focus({ preventScroll: true })
+    document.getElementById('run')?.scrollIntoView?.({ block: 'start' })
   }
 
   return <section className="section section--line" id="run" aria-labelledby="run-title">
