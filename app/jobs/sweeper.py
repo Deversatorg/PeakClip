@@ -42,7 +42,7 @@ def _lost_queued_ids(db, edge):
     from models import Job
 
     candidates = [str(job_id) for job_id in db.scalars(
-        select(Job.id).where(Job.status == "queued", Job.queued_at < edge))]
+        select(Job.id).where(Job.kind != "stream", Job.status == "queued", Job.queued_at < edge))]
     if not candidates:
         return []
 
@@ -88,7 +88,7 @@ def sweep_stale(db) -> int:
     finished_at = now()
     edge = finished_at - STALE_AFTER
     candidates = list(db.scalars(select(Job.id).where(
-        Job.status == "running", Job.heartbeat_at < edge)))
+        Job.kind != "stream", Job.status == "running", Job.heartbeat_at < edge)))
     missing = [job_id for job_id in candidates if bus.worker_alive(job_id) is False]
     if missing:
         # A Redis restart can erase leases while a worker keeps running. Give
@@ -126,7 +126,7 @@ def sweep_stale(db) -> int:
     if lost_queue_ids:
         lost_ids = list(db.scalars(
             update(Job)
-            .where(Job.id.in_(lost_queue_ids), Job.status == "queued",
+            .where(Job.id.in_(lost_queue_ids), Job.kind != "stream", Job.status == "queued",
                    Job.queued_at < edge)
             .values(status="error", error=QUEUE_LOST_MESSAGE,
                     error_kind="QueueLost", finished_at=finished_at)

@@ -47,7 +47,7 @@ def _run(db, job_id, user, live=False):
     """
     allowed = FINISHED + ACTIVE if live else FINISHED
     job = locked_job(db, job_id, user)
-    if job is None or job.kind != "run" or job.status not in allowed:
+    if job is None or job.kind not in ("run", "stream") or job.status not in allowed:
         raise ClipManageError(404, "not_found", "Нарезка не найдена")
     return job
 
@@ -172,7 +172,7 @@ def clear_all(user):
 
     with _session() as db:
         ids = list(db.execute(
-            select(Job.id).where(Job.user_id == user.id, Job.kind == "run",
+            select(Job.id).where(Job.user_id == user.id, Job.kind.in_(("run", "stream")),
                                  Job.status.in_(FINISHED))
         ).scalars())
     deleted = skipped = 0

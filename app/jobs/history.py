@@ -158,6 +158,7 @@ def _run(job, clips, progress=None, ratings=None):
     favorites = set(getattr(job, "favorite_clips", None) or [])
     return {
         "runId": str(job.id),
+        **({"kind": "stream"} if getattr(job, "kind", "run") == "stream" else {}),
         "vodId": job.vod_id,
         "platform": job.platform,
         "title": _resolve_title(job, clips, vod),
@@ -210,12 +211,12 @@ def _run(job, clips, progress=None, ratings=None):
 def _finished_runs(user):
     """Законченные прогоны человека — то, из чего состоит история.
 
-    Только прогоны: дорезка (kind='extend') кладёт клипы в свой прогон и
+    Прогоны записей и эфиров. Дорезка (kind='extend') кладёт клипы в свой прогон и
     отдельной строкой истории не бывает — человек нарезал одну запись.
     """
     from models import Job
     return select(Job).where(Job.user_id == user.id, Job.status.in_(FINISHED),
-                             Job.kind == "run")
+                             Job.kind.in_(("run", "stream")))
 
 
 def count_for(user):

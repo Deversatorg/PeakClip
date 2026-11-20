@@ -366,6 +366,13 @@ def cancel(job_id, user):
             return None
         if job.status not in ACTIVE:
             return {"ok": False, "status": job.status}
+        if job.kind == "stream":
+            from jobs.stream_store import request_stop
+
+            if not request_stop(db, job.id):
+                raise HTTPException(409, "stream_session_missing")
+            db.commit()
+            return {"ok": True, "status": job.status}
         if job.status == "publishing":
             handoff = dict(job.publication_data or {})
             handoff["cancel_requested"] = True
