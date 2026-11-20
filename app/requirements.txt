@@ -1,6 +1,7 @@
 -c constraints.txt
 # Core pipeline
 requests
+httpx  # async HLS with a total response deadline
 pandas
 matplotlib
 numpy
