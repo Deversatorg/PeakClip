@@ -122,29 +122,32 @@ class PeakAdmission:
         if finish:
             emitted = []
             for _, candidate in sorted(self.pending, key=lambda item: -item[1]["rank_score"]):
-                if self._spend(now):
+                if self._spend(now, candidate):
                     emitted.append({**candidate, "confirmed_at": now})
             self.pending.clear()
             return emitted
         if not (self.deadline < now or inclusive and self.deadline == now):
             return []
         winner = max(self.pending, key=lambda item: item[1]["rank_score"])
-        chosen = self._spend(now)
+        chosen = self._spend(now, winner[1])
         self.pending = [item for item in self.pending
                         if (item[0] > now or not inclusive and item[0] == now)
                         and (not chosen or item is not winner)]
         return [{**winner[1], "confirmed_at": now}] if chosen else []
 
-    def _spend(self, now):
+    def _spend(self, now, candidate):
         if self.config.token_capacity is None:
             return True
         self.tokens = min(self.config.token_capacity,
                           self.tokens + max(0.0, now - self.token_at) * self.config.density / 3600)
         self.token_at = now
-        if self.tokens < 1:
+        if self.tokens < 1 and not self._can_borrow(candidate):
             return False
         self.tokens -= 1
         return True
+
+    def _can_borrow(self, candidate):
+        return False
 
 
 class StreamDetector:

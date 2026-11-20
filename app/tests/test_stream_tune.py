@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from stream_tune import acceptance_summary, admit, diagnostic_losses, fixed_split, main_moment_counts, split_metadata
+from stream_record_peak import RecordAdmission, RecordRule, paired_positions
 from stream.detector import DetectorConfig, PeakAdmission, StreamDetector
 
 
@@ -104,6 +105,54 @@ class StreamTuneTests(unittest.TestCase):
         self.assertFalse(result["passes"])
         counts["precision"]["matched"] += 1
         self.assertTrue(acceptance_summary(counts, replay)["passes"])
+
+    def test_records_use_debt_and_ordinary_clips_wait_for_refill(self):
+        config = DetectorConfig(warmup=0, density=10, percentile_basis="off")
+        selector = RecordAdmission(config, RecordRule("max", 30, 1))
+        for at, rank, emitted in (
+                (0, 20, 1), (1, 19, 0), (2, 20, 0), (3, 21, 1), (4, 22, 0),
+                (365, 2, 0), (721, 2, 1)):
+            self.assertEqual(len(selector.offer(peak(str(at), at, at, rank))), emitted)
+            self.assertGreaterEqual(selector.tokens, -1)
+        self.assertEqual(selector.borrowed, 1)
+
+    def test_debt_two_is_capped_at_two(self):
+        config = DetectorConfig(warmup=0, density=10, percentile_basis="off")
+        selector = RecordAdmission(config, RecordRule("max", 30, 2))
+        chosen = [selector.offer(peak(str(at), at, at, rank=at + 1)) for at in range(4)]
+        self.assertEqual([len(clips) for clips in chosen], [1, 1, 1, 0])
+        self.assertEqual(selector.borrowed, 2)
+        self.assertGreaterEqual(selector.tokens, -2)
+
+    def test_record_spends_only_at_the_original_decision_time(self):
+        config = DetectorConfig(warmup=0, density=10, percentile_basis="off", hold_seconds=30)
+        selector = RecordAdmission(config, RecordRule("max", 30, 1))
+        chosen = admit([peak("ordinary", 0, 0, rank=20),
+                        peak("record", 35, 40, rank=21)], config, 100, selector=selector)
+        self.assertEqual([(item["candidate_id"], item["confirmed_at"]) for item in chosen],
+                         [("ordinary", 30), ("record", 70)])
+        self.assertEqual(selector.borrowed, 1)
+
+    def test_record_horizon_and_percentile_use_only_prior_peaks(self):
+        config = DetectorConfig(warmup=0, token_capacity=None, percentile_basis="off")
+        short, long = (RecordAdmission(config, RecordRule("max", length, 1))
+                       for length in (30, 60))
+        percentile = RecordAdmission(config, RecordRule("p98", 60, 1))
+        for selector in (short, long, percentile):
+            self.assertFalse(selector.offer(peak("first", 0, 0, 100))[0]["record_peak"])
+            for at in range(1, 50):
+                selector.offer(peak(str(at), at * 38, at * 38, rank=10))
+        other = peak("other", 2000, 2000, rank=11)
+        self.assertTrue(short.offer(other)[0]["record_peak"])
+        self.assertFalse(long.offer(other)[0]["record_peak"])
+        self.assertTrue(percentile.offer(other)[0]["record_peak"])
+
+    def test_paired_top_misses_count_swaps_even_when_total_is_unchanged(self):
+        baseline = {"matched": {0}, "withheld_peak": {1}}
+        changed = {"matched": {1}}
+        self.assertEqual(paired_positions(baseline, changed), {
+            "recovered_withheld": 1, "recovered_other": 0, "new_misses": 1,
+        })
 
 
 if __name__ == "__main__":

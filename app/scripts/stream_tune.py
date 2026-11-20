@@ -81,8 +81,9 @@ def pool_config(config):
                    starting_tokens=1.0, hold_seconds=0, decision_budget_seconds=None)
 
 
-def admit(pool, config, duration):
-    selector = PeakAdmission(config)
+def admit(pool, config, duration, *, selector=None):
+    if selector is None:
+        selector = PeakAdmission(config)
     chosen = []
     for candidate in pool:
         stamp = candidate["confirmed_at"]
@@ -121,14 +122,17 @@ class Aggregate:
         self.lag.update(moment["confirmed_at"] - moment["event_seconds"] for moment in chosen)
 
     def summary(self, density):
-        latency = percentiles(self.lag.elements())
-        clip_rate = self.clips / self.hours if self.hours else 0
         return {"target_recall": rate(self.matched, self.target), "matched": self.matched,
-                "target": self.target, "clips": self.clips, "clips_per_hour": round(clip_rate, 5),
+                "target": self.target,
                 "pool_target_recall": rate(self.pool_matches, self.target),
-                "event_to_confirmation_s": latency,
-                "feasible": clip_rate <= density and latency["p95"] is not None
-                and latency["p95"] <= P95_LIMIT}
+                **release_summary(self.clips, self.hours, self.lag, density)}
+
+
+def release_summary(clips, hours, lag, density):
+    latency = percentiles(lag.elements())
+    clip_rate = clips / hours if hours else 0
+    return {"clips": clips, "clips_per_hour": round(clip_rate, 5), "event_to_confirmation_s": latency,
+            "feasible": clip_rate <= density and latency["p95"] is not None and latency["p95"] <= P95_LIMIT}
 
 
 def match_pool(pool, reference):
@@ -154,7 +158,7 @@ def diagnostic_losses(reference, original, no_gap, longer, both):
     return counts
 
 
-def main_moment_counts(chosen, candidates, reference):
+def main_moment_positions(chosen, candidates, reference):
     """Explain unmatched references with the original live assignments held fixed."""
     chosen_options = reference_options(chosen, reference)
     matches = match_options(chosen_options)
@@ -166,13 +170,13 @@ def main_moment_counts(chosen, candidates, reference):
     recoverable = match_options(options).keys()
     has_peak = {right for edges in options for right in edges}
     has_peak.update(right for edges in chosen_options for right in edges if right in missed)
-    return {
-        "target": len(reference),
-        "matched": len(matches),
-        "withheld_peak": len(recoverable),
-        "shared_peak": len(has_peak - recoverable),
-        "no_matching_peak": len(missed - has_peak),
-    }
+    return {"matched": matches.keys(), "withheld_peak": recoverable,
+            "shared_peak": has_peak - recoverable, "no_matching_peak": missed - has_peak}
+
+
+def main_moment_counts(chosen, candidates, reference):
+    return {"target": len(reference), **{name: len(positions) for name, positions in
+                                        main_moment_positions(chosen, candidates, reference).items()}}
 
 
 def acceptance_summary(counts, replay):
