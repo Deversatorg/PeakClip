@@ -1,6 +1,7 @@
 """Live metrics derived from retained Postgres rows and the shared RQ queue."""
 from datetime import datetime, timezone
 
+from rq.exceptions import NoSuchJobError
 from sqlalchemy import text as sql
 
 from jobs.stream_status import CAPTURE_PAUSE_REASONS
@@ -17,12 +18,17 @@ def drain_wait_seconds(queue, *, now=None):
     """Age of the oldest queued drain, skipping stale Redis entries."""
     now = now or datetime.now(timezone.utc)
     for job_id in queue.get_job_ids(0, 16):
-        job = queue.fetch_job(job_id)
-        if job is not None and job.enqueued_at is not None:
-            entered = job.enqueued_at
-            if entered.tzinfo is None:
-                entered = entered.replace(tzinfo=timezone.utc)
-            return max(0.0, (now - entered).total_seconds())
+        # Queue.fetch_job() removes missing IDs. Scraping metrics only reads Redis.
+        try:
+            job = queue.job_class.fetch(job_id, connection=queue.connection, serializer=queue.serializer)
+        except NoSuchJobError:
+            continue
+        if job.origin != queue.name or job.enqueued_at is None:
+            continue
+        entered = job.enqueued_at
+        if entered.tzinfo is None:
+            entered = entered.replace(tzinfo=timezone.utc)
+        return max(0.0, (now - entered).total_seconds())
     return 0.0
 
 

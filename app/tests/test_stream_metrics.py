@@ -9,6 +9,7 @@ from unittest.mock import patch
 APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP), str(APP / "src")]
 
+from rq.exceptions import NoSuchJobError
 from sqlalchemy import delete, func, select
 
 from obs import metrics, stream_metrics
@@ -116,9 +117,16 @@ class StreamMetricsTests(StreamPostgresTestCase):
 class DrainMetricsTests(unittest.TestCase):
     def test_uses_first_real_queued_entry_and_tolerates_naive_rq_dates(self):
         stamp = datetime(2026, 11, 21, tzinfo=timezone.utc)
-        queue = SimpleNamespace(get_job_ids=lambda *_: ["stale", "job"],
-            fetch_job=lambda key: None if key == "stale" else
-            SimpleNamespace(enqueued_at=(stamp - timedelta(seconds=12)).replace(tzinfo=None)))
+        def fetch(key, **_):
+            if key == "stale":
+                raise NoSuchJobError(key)
+            if key == "moved":
+                return SimpleNamespace(origin="gpu", enqueued_at=stamp)
+            return SimpleNamespace(origin="stream",
+                enqueued_at=(stamp - timedelta(seconds=12)).replace(tzinfo=None))
+
+        queue = SimpleNamespace(name="stream", connection=None, serializer=None,
+            get_job_ids=lambda *_: ["stale", "moved", "job"], job_class=SimpleNamespace(fetch=fetch))
         self.assertEqual(stream_metrics.drain_wait_seconds(queue, now=stamp), 12)
         self.assertEqual(stream_metrics.drain_wait_seconds(
             SimpleNamespace(get_job_ids=lambda *_: []), now=stamp), 0)
