@@ -1395,6 +1395,6 @@ test('лайв: канал, публикация по одному, остано
     await page.getByText(/Лайв · Остановлено вами/).waitFor();
     assert.deepEqual(mock.errors, []);
   } finally {
-    await closeBrowserSite(browser, site);
+    await closeBrowserSite(browser, site, { browserTimeoutMs: 25_000 });
   }
 });
