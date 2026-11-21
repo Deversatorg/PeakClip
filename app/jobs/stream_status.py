@@ -10,6 +10,11 @@ from models import Job, StreamMoment, StreamSession
 
 TERMINAL = ("done", "error", "cancelled")
 HEALTH = ("ok", "reconnecting", "offline")
+CAPTURE_PAUSE_REASONS = ("disk_low", "budget_exceeded")
+
+
+def chat_gap_count(value):
+    return value if type(value) is int and 0 <= value <= 2**31 - 1 else 0
 
 
 def deletion_requested(job):

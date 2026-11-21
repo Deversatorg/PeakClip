@@ -151,8 +151,8 @@ groups:
               refId: QUERY
               instant: true
               expr: >-
-                (sum(increase(peakclip_jobs_total{status="error"}[1h]))
-                 / clamp_min(sum(increase(peakclip_jobs_total[1h])), 5))
+                (sum(increase(peakclip_jobs_total{status="error",kind!="stream"}[1h]))
+                 / clamp_min(sum(increase(peakclip_jobs_total{kind!="stream"}[1h])), 5))
           - refId: REDUCE
             datasourceUid: __expr__
             model:
@@ -327,3 +327,143 @@ groups:
               expression: REDUCE
               conditions:
                 - evaluator: { type: gt, params: [0] }
+
+      - uid: peakclip-stream-clip-lag
+        title: Лайв-клипы публикуются с задержкой больше 5 минут
+        condition: THRESHOLD
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 от события до опубликованного клипа выше 5 минут"
+          description: "Сверить лаг от готовности, ожидание stream drain, GPU и ошибки publisher."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: peakclip_stream_clip_lag_seconds
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [300] }
+
+      - uid: peakclip-stream-watcher-lost
+        title: Watcher не продлевает аренду лайва
+        condition: THRESHOLD
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Есть сессия записи с просроченной арендой"
+          description: "Проверить stream-watcher, Postgres и совпадение PEAKCLIP_STREAM_HOST_ID с API и worker."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: peakclip_stream_watcher_overdue
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
+      - uid: peakclip-stream-disk-paused
+        title: Захват эфира на паузе из-за диска
+        condition: THRESHOLD
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Запись эфира приостановлена не менее 5 минут"
+          description: "Проверить свободное место и объём spool, закреплённые сегменты и состояние drain."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: 'sum(peakclip_stream_capture_paused{reason=~"disk_low|budget_exceeded"})'
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
+      - uid: peakclip-stream-skips
+        title: Высокая доля пропущенных лайв-моментов
+        condition: THRESHOLD
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Больше 40% пропусков среди как минимум пяти исходов за час"
+          description: "Проверить причины пропуска, состояние источника, диск и отставание очереди."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: peakclip_stream_skip_ratio and (peakclip_stream_outcomes_window >= 5)
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [0.4] }

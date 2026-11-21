@@ -199,6 +199,10 @@ def _record_snapshot(job, snapshot, source, origin):
             progress = stream_status.telemetry(snapshot)
             if progress["quality"] is None:
                 progress["quality"] = stream_status.telemetry(job.progress)["quality"]
+            reason = snapshot.get("capture_pause_reason")
+            progress["capture_pause_reason"] = reason if reason in stream_status.CAPTURE_PAUSE_REASONS else None
+            progress["chat_gaps"] = max(stream_status.chat_gap_count(snapshot.get("chat_gaps")),
+                                        stream_status.chat_gap_count((job.progress or {}).get("chat_gaps")))
             job.progress = progress
         stream_status.record_source(job, source, origin)
 
