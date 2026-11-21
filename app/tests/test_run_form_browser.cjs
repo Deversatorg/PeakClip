@@ -1305,6 +1305,7 @@ test('лайв: канал, публикация по одному, остано
   try {
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ serviceWorkers: 'block' });
+    page.setDefaultTimeout(12_000);
     await page.route('**/files/**', route => route.abort());
     const health = { ...fixture('GET /api/health', 'guest').response.body, ok: true, pilotPaused: false, stream: true };
     const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
@@ -1314,12 +1315,15 @@ test('лайв: канал, публикация по одному, остано
       queued_at: '2026-11-20T10:00:00Z', started_at: '2026-11-20T10:00:02Z',
       params: { platform: 'twitch', mode: 'stream', url: source, max_duration: 45,
         resolution: '1080p', vertical: 'off', burn_subs: false, subtitle_style: 'tiktok_classic' } };
-    let count = 0, stage = 'watching', launch = null, archive = null;
+    let count = 0, stage = 'watching', launch = null, archive = null, remainingMinutes = 10;
+    const quota = fixture('GET /api/account/quota', 'owner').response.body;
     const history = { runId: job.job_id, kind: 'stream', endReason: 'user_stop',
       title: 'Live demo', sourceUrl: source, platform: 'twitch', status: 'ok',
       startedAt: job.started_at, vodDurationSec: 0, elapsedSec: 42, clips: [] };
     const mock = await mockHome(page, site.base, {
       'GET /api/health': { status: 200, body: health },
+      'GET /api/account/quota': () => ({ status: 200, body: { ...quota, unlimited: false, remainingMinutes } }),
+      'GET /api/twitch/info': { status: 200, body: { title: 'Archive fixture', duration: 1200 } },
       'GET /api/jobs/active': () => ({ status: 200, body: {
         job: launch && stage !== 'done' ? { ...job, status: 'running' } : null,
       } }),
@@ -1374,8 +1378,14 @@ test('лайв: канал, публикация по одному, остано
     await page.getByRole('button', { name: 'Нарезать ещё и запись эфира?' }).click();
     assert.equal(await page.locator('#url').inputValue(), archiveUrl);
     assert.equal(archive, null);
+    await page.locator('#quotaLine').filter({ hasText: /Этой записи нужно/ }).waitFor({ timeout: 10_000 });
+    assert.equal(await page.locator('#startBtn').isDisabled(), true);
+    assert.equal(archive, null);
+    remainingMinutes = 100;
+    await page.evaluate(() => window.dispatchEvent(new Event('peakclip:devmode')));
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled, null, { timeout: 10_000 });
     await Promise.all([
-      page.waitForResponse(response => response.url().endsWith('/api/jobs') && response.request().method() === 'POST'),
+      page.waitForResponse(response => response.url().endsWith('/api/jobs') && response.request().method() === 'POST', { timeout: 10_000 }),
       page.locator('#startBtn').click(),
     ]);
     assert.deepEqual([archive.url, archive.mode, archive.source_stream_job_id, archive.resolution, archive.ignore_start],
