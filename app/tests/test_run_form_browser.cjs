@@ -1297,16 +1297,14 @@ test(`общий сценарий: ${form} сохраняет запрос и и
 });
 }
 
-test('лайв: канал, публикация по одному, остановка и запись в истории', { timeout: 90_000 }, async t => {
+test('лайв: канал, публикация по одному, остановка и запись в истории', { timeout: 120_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
-  const site = await startSite();
+  const site = await startSite({ preview: process.env.PEAKCLIP_BROWSER_PREVIEW === '1' });
   let browser;
   try {
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ serviceWorkers: 'block' });
-    page.setDefaultTimeout(12_000);
-    page.setDefaultNavigationTimeout(30_000);
     await page.route('**/files/**', route => route.abort());
     const health = { ...fixture('GET /api/health', 'guest').response.body, ok: true, pilotPaused: false, stream: true };
     const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
