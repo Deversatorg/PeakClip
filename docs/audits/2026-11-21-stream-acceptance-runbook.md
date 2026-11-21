@@ -16,11 +16,14 @@
 На закрытом хосте без других резок подготовьте локальную модель ASR, абсолютный путь к аудиофайлу с различимой речью (`SPEECH`), и `MODEL` — путь к каталогу модели с `model.bin` **внутри** контейнера. Создайте `/app/output/acceptance` с правами пользователя контейнера. Запустите `pc exec worker nvidia-smi` и следующие команды:
 
 ```bash
+pc exec -T worker mkdir -p /app/output/acceptance
+pc exec -T worker sh -c 'cat > /app/output/acceptance/speech.wav' < "$SPEECH"
+pc exec -T worker sh -c 'cat > /app/output/acceptance/stream_cut_bench.py' < scripts/stream_cut_bench.py
 for seconds in 45 60; do
-  pc run --rm --no-deps \
-    -e TMPDIR=/app/output -e PEAKCLIP_ASR_DEVICE=auto -e PEAKCLIP_ENCODER=nvenc \
-    -v "$SPEECH:/fixtures/speech.wav:ro" worker \
-    python scripts/stream_cut_bench.py --model "$MODEL" --speech /fixtures/speech.wav \
+  pc exec -T -e TMPDIR=/app/output -e PYTHONPATH=/app:/app/src \
+    -e PEAKCLIP_ASR_DEVICE=auto -e PEAKCLIP_ENCODER=nvenc worker \
+    python /app/output/acceptance/stream_cut_bench.py --model "$MODEL" \
+    --speech /app/output/acceptance/speech.wav \
     --duration "$seconds" --vertical crop --report "/app/output/acceptance/crop-$seconds.json"
 done
 ```
