@@ -23,7 +23,7 @@ export type RunNote = 'live' | 'resumed' | 'conflict' | 'finished' | null
 
 /** React owns the launch and status UI. RunStore owns discovery and one poller;
  * the page editor provider keeps result delivery until its lazy renderer loads. */
-export function useRunController(form: RunFormState, youtubeDuration: number | null, results: ResultsPort) {
+export function useRunController(form: RunFormState, youtubeDuration: number | null, results: ResultsPort, liveEnabled: boolean) {
   const { t } = useI18n()
   const devMode = useDevMode()
   const health = useHealth()
@@ -136,7 +136,6 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     return () => { mounted = false; watchStop.current?.(); watchStop.current = null }
   }, [restore, run.epoch, results])
 
-  const liveEnabled = health.data?.stream === true
   const ready = Boolean(form.platform) && (form.mode !== 'stream' || liveEnabled) && canStart({ healthReady: health.status === 'ready',
     sending, watching: run.active, quotaBlocked: !!quota.quotaBlock })
 
