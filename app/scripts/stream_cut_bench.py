@@ -14,7 +14,7 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP), str(APP / "src")]
-os.environ["PEAKCLIP_ASR_DEVICE"] = "cpu"
+os.environ.setdefault("PEAKCLIP_ASR_DEVICE", "cpu")
 
 import cutter
 import progress
@@ -108,11 +108,11 @@ def main():
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--speech", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--duration", type=int, choices=(45, 90, 180), default=180)
+    parser.add_argument("--duration", type=int, choices=(45, 60, 90, 180), default=180)
     parser.add_argument("--vertical", choices=("crop", "smart"), default="crop")
     args = parser.parse_args()
     if not (args.model / "model.bin").is_file() or not speech.is_available():
-        raise ValueError("A local faster-whisper CPU model is required")
+        raise ValueError("A local faster-whisper model is required")
     with tempfile.TemporaryDirectory(prefix="peakclip-cut-bench-") as path:
         root = Path(path)
         store = fixture(root, args.speech, args.duration + 50)
