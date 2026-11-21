@@ -77,6 +77,8 @@ x-app-env: &app-env
     PEAKCLIP_RELOAD: "false"
     PEAKCLIP_PROD_STACK: "true"
     PEAKCLIP_LAB: "false"
+    PEAKCLIP_STREAM: "${PEAKCLIP_STREAM:-false}"
+    PEAKCLIP_STREAM_HOST_ID: "${PEAKCLIP_STREAM_HOST_ID:-peakclip-prod-primary}"
     PEAKCLIP_MUSIC_TRENDS: "false"
     PEAKCLIP_INVITES_REQUIRED: "true"
     PEAKCLIP_SITE_ADDRESS: ${PEAKCLIP_SITE_ADDRESS:-localhost}
@@ -163,15 +165,38 @@ services:
         ipv4_address: 172.31.240.19
     deploy: *gpu
     restart: unless-stopped
-    # Пилот на одной карте: обе очереди выполняет один процесс. После
-    # завершения текущего прогона короткая правка клипа идёт первой.
-    command: ["python", "worker.py", "render", "gpu"]
+    # Одна карта обслуживает render, stream и gpu по политике StreamWorker.
+    command: ["python", "worker.py", "stream", "render", "gpu"]
     logging: *logging
     volumes: *data
     # По сигналу остановки RQ дорабатывает текущую задачу и не берёт новую.
     # Прогон идёт до часа (JOB_TIMEOUT), поэтому и ждать его — до часа:
     # выкат посреди прогона не должен его обрывать (приёмка 6.10).
     stop_grace_period: 1h
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  stream-watcher:
+    <<: [*image, *app-env]
+    init: true
+    networks:
+      default:
+        ipv4_address: 172.31.240.25
+    restart: unless-stopped
+    # Продолжает обслуживать начатые сессии, когда API закрыт для новых лайвов.
+    command: ["python", "stream_watcher.py"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1g
+    volumes:
+      - peakclip_output:/app/output
+    stop_grace_period: 30s
+    logging: *logging
     depends_on:
       migrate:
         condition: service_completed_successfully

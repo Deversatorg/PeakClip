@@ -76,4 +76,18 @@ with patch.dict(os.environ, {**public, "PEAKCLIP_PROD_STACK": "true"}, clear=Tru
     assert any("POSTGRES_PASSWORD" in issue for issue in service.service_problems())
     assert any("PEAKCLIP_REDIS_PASSWORD" in issue for issue in service.service_problems())
 
-print("public sample credentials rejected; local rehearsal and distinct production values accepted")
+irc = dict(good, PEAKCLIP_TWITCH_IRC_LOGIN="fixture_bot", PEAKCLIP_TWITCH_IRC_TOKEN="oauth:fixture-token")
+assert secret_problems(irc) == []
+for changed in ({"PEAKCLIP_TWITCH_IRC_LOGIN": ""}, {"PEAKCLIP_TWITCH_IRC_TOKEN": "oauth:"},
+                {"PEAKCLIP_TWITCH_IRC_TOKEN": "oauth:private\r\nVALUE"}):
+    issues = secret_problems({**irc, **changed})
+    assert issues and all("PEAKCLIP_TWITCH_IRC_" in issue for issue in issues)
+    assert all("fixture-token" not in issue and "private" not in issue for issue in issues)
+with patch.dict(os.environ, irc, clear=True):
+    service = Settings(_env_file=None)
+    assert service.twitch_irc_login == "fixture_bot"
+    assert service.twitch_irc_token.get_secret_value() == "oauth:fixture-token"
+    assert "fixture-token" not in repr(service)
+    assert "fixture-token" not in service.model_dump_json()
+
+print("public sample credentials rejected, optional Twitch credentials validated and redacted")

@@ -6,7 +6,6 @@ import hashlib
 import inspect
 import json
 import logging
-import os
 import signal
 import sys
 import time
@@ -461,8 +460,8 @@ async def _session(claim, shutdown, on_ready):
                     if platform == "twitch":
                         lookup = partial(twitch_live.get_source, bootstrap, channel, with_archive=True)
                         chat = lambda source: twitch_live.TwitchChat(
-                            channel, login=os.getenv("PEAKCLIP_TWITCH_IRC_LOGIN"),
-                            oauth_token=os.getenv("PEAKCLIP_TWITCH_IRC_TOKEN"))
+                            channel, login=settings.twitch_irc_login or None,
+                            oauth_token=settings.twitch_irc_token.get_secret_value() or None)
                     else:
                         lookup = partial(kick_live.get_source, channel)
                         chat = lambda source: kick_live.KickChat(source.channel_id, source.room_id,
