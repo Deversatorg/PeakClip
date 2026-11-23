@@ -7,6 +7,7 @@ import re
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 
 import csv
 import json
@@ -16,7 +17,7 @@ import encoder
 import progress
 import timings
 import vertical
-from config import FFMPEG, YT_DLP, yt_dlp_cmd, yt_dlp_cookies
+from config import FFMPEG, OUTPUT_DIR, YT_DLP, yt_dlp_cmd, yt_dlp_cookies
 from utils import get_output_dir, sanitize_filename, get_vod_title
 import speech
 from clip_contract import final_window, clip_version, save_version
@@ -34,6 +35,7 @@ PADDING = 0.3          # seconds of breathing room added to each boundary
 SETUP_LEAD = 6         # lead-in before the chat reaction starts (chat reacts AFTER
                        # the punchline, so the setup sits just before the spike)
 DEFAULT_NOISE_DB = -30  # fallback silence threshold if loudness can't be measured
+MIN_CLIP_DURATION = 5.0  # threshold of the original short-window guard
 MIN_SILENCE = 0.35     # min pause length (s) counted as a cut point
 SILENCE_PROBE_TIMEOUT = 120  # audio-only probe of a bounded clip buffer
 
@@ -791,7 +793,7 @@ def _cut_local(path, buffer_file, buffer_start_sec, buffer_end_sec):
 
 
 def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p",
-                  info_json=None, audio_language=None, local_source=None):
+                  info_json=None, audio_language=None, local_source=None, source_provider=None):
     """Скачивает один буфер: Popen + wait, поднимает исключение при ошибке.
 
     Вынесено из create_clips, чтобы им можно было пользоваться и синхронно
@@ -805,6 +807,12 @@ def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution
     С `local_source` площадка не трогается: буфер режется из этого файла
     (готовый Twitch Clip без субтитров Twitch, twitch_clip.prepare_clip_file).
     """
+    if source_provider is not None:
+        start, end = source_provider(buffer_start_sec, buffer_end_sec, buffer_file)
+        start, end = float(start), float(end)
+        if not (math.isfinite(start) and math.isfinite(end) and start < end):
+            raise ValueError("Invalid bounds from source_provider")
+        return start, end
     if local_source:
         _cut_local(local_source, buffer_file, buffer_start_sec, buffer_end_sec)
         return
@@ -1064,6 +1072,15 @@ class _AsrAhead:
         return result
 
 
+def _provider_skip(moment, reason, requested, available, candidate_window=None):
+    print(f"Skipping clip: {reason}")
+    return {"status": "skipped", "reason": reason, "candidate_id": moment['candidate_id'],
+            "event_time": moment['label'], "requested_window": dict(zip(("start", "end"), requested)),
+            "buffer_window": dict(zip(("start", "end"), available)),
+            "candidate_window": (dict(zip(("start", "end"), candidate_window))
+                                 if candidate_window is not None else None)}
+
+
 def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=True,
                  use_asr=True, asr_model="large-v3-turbo", language=None,
                  subtitles=True, burn_subs=False, auto_title=True,
@@ -1071,7 +1088,18 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                  audio_filter="clean", resolution="1080p",
                  dynamic_duration=False, neutral_filenames=False, on_clip=None,
                  description="", used_titles=None, write_index=True, audio_language=None,
-                 local_source=None):
+                 local_source=None, *, source_provider=None, source_metadata=None):
+    """Cut clips. A provider writes dest and returns source bounds in seconds.
+
+    Provider calls can pass url=None and metadata with title, platform, and
+    broadcast_id. They return successful clip records and explicit skipped
+    records in input order. Only successful clips reach on_clip and clips.csv.
+    """
+    from_provider = source_provider is not None
+    if from_provider and local_source is not None:
+        raise ValueError("Choose local_source or source_provider")
+    metadata = dict(source_metadata or {}) if from_provider else None
+    version_source = {"source_metadata": metadata} if from_provider else {}
     # Validate every explicit window before downloads or partial output. Copy
     # mode seeks to keyframes and cannot honour the final-window contract.
     for item in timestamps:
@@ -1079,12 +1107,17 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
         if locked is not None and not re_encode:
             raise ValueError("Final windows require re_encode=True for frame-accurate cuts")
     yt_dlp = YT_DLP
-    if not os.path.exists(yt_dlp):
+    if not from_provider and not os.path.exists(yt_dlp):
         print(f"yt-dlp.exe not found at {yt_dlp}")
         return
 
     if output_dir is None:
-        output_dir = get_output_dir(url)
+        if from_provider:
+            broadcast_id = sanitize_filename(str(metadata.get("broadcast_id") or "stream"))[:80]
+            output_dir = os.path.join(OUTPUT_DIR, f"live_{broadcast_id}")
+            os.makedirs(output_dir, exist_ok=True)
+        else:
+            output_dir = get_output_dir(url)
 
     # Sequential clips are chronological pieces of ONE video, so its own
     # YouTube captions (one request, whole video) cover every clip's
@@ -1099,7 +1132,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     youtube_segments = None
     captions_language = None
     info_json = None
-    if timestamps and _normalize_moment(timestamps[0]).get('mode') == 'sequential':
+    if not from_provider and timestamps and _normalize_moment(timestamps[0]).get('mode') == 'sequential':
         with timings.track("captions"):
             info_path = os.path.join(output_dir, "_ytinfo.json")
             info = youtube_captions.fetch_info(url, save_to=info_path)
@@ -1126,6 +1159,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
               "      Install with:  py -m pip install faster-whisper")
 
     clip_records = []
+    results = [] if from_provider else clip_records
     # Названия, которые уже есть в наборе: дорезка не должна повторять
     # названия клипов своего прогона.
     session_titles = list(used_titles or [])
@@ -1169,7 +1203,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     prefetcher = _Prefetcher(
         url, timestamps, output_dir, max_duration=max_duration,
         dynamic_duration=dynamic_duration, resolution=resolution, info_json=info_json,
-        depth=_prefetch_depth() if PREFETCH_NEXT_BUFFER else 0, audio_language=audio_language,
+        depth=_prefetch_depth() if PREFETCH_NEXT_BUFFER and not from_provider else 0,
+        audio_language=audio_language,
         local_source=local_source)
 
     with prefetcher, _AsrAhead(asr_on and prefetcher.depth > 0) as asr_ahead:
@@ -1187,6 +1222,10 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             # Buffer must cover the whole target window plus room to extend outward.
             buffer_start_sec, buffer_end_sec = _buffer_window(
                 event_sec, target_start_abs, target_end_abs, max_duration, mode)
+
+            if from_provider:
+                target_start_abs = max(0, target_start_abs)
+            requested = (target_start_abs, target_end_abs)
 
             # Начало этого клипа теперь известно точно — от него прогноз окон
             # для следующих. Текущий клип встаёт в очередь первым.
@@ -1210,14 +1249,17 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                               'subtitles': subtitles, 'burn_subs': burn_subs,
                               'subtitle_style': subtitle_style, 'auto_title': auto_title,
                               # Только при дубляже: у прежних клипов id версии не меняется.
-                              **({'audio_language': audio_language} if audio_language else {})})['version_id']
+                              **({'audio_language': audio_language} if audio_language else {})},
+                    **version_source)['version_id']
                 base_name += f"_v{edit_id}"
 
-            progress.set_cutting(i + 1, len(timestamps), t, "скачиваю фрагмент")
+            progress.set_cutting(i + 1, len(timestamps), t,
+                                 "собираю буфер" if from_provider else "скачиваю фрагмент")
             print(f"\n--- Processing Clip {i+1} for event at {t} ---")
 
             # Копии субтитров и шрифтов под нейтральными именами для прожига.
             burn_assets = []
+            pending_outputs = ()
             try:
                 # Замеряется ожидание, а не работа: у предзагруженного буфера
                 # скачивание уже прошло фоном под обработкой прошлого клипа, и
@@ -1248,14 +1290,26 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                   f"window, downloading it again.")
                             prefetcher.discard(ready)
                             buffer_file = prefetcher.buffer_path(i, "_retry")
-                        print(f"Downloading buffer {format_time_int(buffer_start_sec)} "
-                              f"to {format_time_int(buffer_end_sec)}...")
-                        _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec,
-                                      resolution=resolution, info_json=info_json,
-                                      audio_language=audio_language,
-                                      local_source=local_source)
+                        if from_provider:
+                            print(f"Assembling buffer {format_time_int(buffer_start_sec)} "
+                                  f"to {format_time_int(buffer_end_sec)}...")
+                            buffer_start_sec, buffer_end_sec = _run_download(
+                                url, buffer_file, buffer_start_sec, buffer_end_sec,
+                                source_provider=source_provider,
+                            )
+                        else:
+                            print(f"Downloading buffer {format_time_int(buffer_start_sec)} "
+                                  f"to {format_time_int(buffer_end_sec)}...")
+                            _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec,
+                                          resolution=resolution, info_json=info_json,
+                                          audio_language=audio_language,
+                                          local_source=local_source)
 
                 progress.check_cancelled()
+                if from_provider and not buffer_start_sec <= event_sec < buffer_end_sec:
+                    results.append(_provider_skip(m, "event_outside_window", requested,
+                                                  (buffer_start_sec, buffer_end_sec)))
+                    continue
 
                 progress.set_cut_step("ищу границы")
 
@@ -1263,6 +1317,10 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 relative_event = event_sec - buffer_start_sec
                 target_start = max(0, target_start_abs - buffer_start_sec)
                 target_end = target_end_abs - buffer_start_sec
+                if from_provider:
+                    buffer_duration = buffer_end_sec - buffer_start_sec
+                    target_start = min(buffer_duration, target_start)
+                    target_end = min(buffer_duration, max(0.0, target_end))
                 print(f"Chat-reaction target: {target_start:.1f}s -> {target_end:.1f}s "
                       f"(event at {relative_event:.1f}s)")
 
@@ -1279,7 +1337,11 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 elif not asr_on:
                     segments, detected_lang = [], None
                 else:
-                    window = _asr_window(target_start_abs, target_end_abs, buffer_start_sec)
+                    if from_provider:
+                        window = (max(0.0, target_start - ASR_WINDOW_MARGIN),
+                                  min(buffer_duration, target_end + ASR_WINDOW_MARGIN))
+                    else:
+                        window = _asr_window(target_start_abs, target_end_abs, buffer_start_sec)
                     with timings.track("asr"):
                         # Засчитывается ожидание: фоновое распознавание шло
                         # под кодированием прошлого клипа.
@@ -1366,8 +1428,23 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         latest_start = clip_end - max_duration
                         clip_start = min(max(relative_event - lead, clip_start), latest_start)
                         clip_end = clip_start + max_duration
-                if locked is None and clip_end - clip_start < 5:
+                if not from_provider and locked is None and clip_end - clip_start < MIN_CLIP_DURATION:
                     clip_end = clip_start + min(15, max_duration)
+
+                if from_provider:
+                    # Whole HLS segments can start before the session origin.
+                    clip_start = max(0.0, -buffer_start_sec, min(clip_start, buffer_duration))
+                    clip_end = max(clip_start, min(clip_end, buffer_duration))
+                    reason = None
+                    if not clip_start <= relative_event < clip_end:
+                        reason = "event_outside_window"
+                    elif clip_end - clip_start < MIN_CLIP_DURATION - 1e-6:
+                        reason = "window_too_short"
+                    if reason:
+                        results.append(_provider_skip(
+                            m, reason, requested, (buffer_start_sec, buffer_end_sec),
+                            (buffer_start_sec + clip_start, buffer_start_sec + clip_end)))
+                        continue
 
                 # Границы этого клипа окончательны, значит, известно и окно
                 # следующего: его речь распознаётся, пока этот кодируется.
@@ -1388,7 +1465,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 # --- D3: title from contextual engine (chat + ASR transcript) ---
                 title = None
                 if _part_title(m):
-                    vod_title = get_vod_title(url) or "Video"
+                    vod_title = (metadata.get("title") if from_provider else get_vod_title(url)) or "Video"
                     title = f"Часть {m['part_number']}. {vod_title}"
                 elif auto_title:
                     if llm_warmup is not None:
@@ -1403,7 +1480,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     with timings.track("title"):
                         title = speech.pick_title(clip_segments or segments, punchline,
                                                   chat_messages=chat_msgs,
-                                                  vod_title=get_vod_title(url),
+                                                  vod_title=(metadata.get("title") if from_provider
+                                                             else get_vod_title(url)),
                                                   used_titles=session_titles,
                                                   llm_available=llm_available,
                                                   language=clip_language)
@@ -1456,6 +1534,10 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 vert_out = vertical.vertical_path(output_file)
                 clean_v_file = os.path.splitext(vert_out)[0] + ".clean.mp4"
                 meta_args = metadata_args(description)
+                if from_provider:
+                    pending_outputs = tuple(path for path in (output_file, clean_output_file, words_path,
+                                                               vert_out, clean_v_file)
+                                            if not os.path.exists(path))
 
                 # Чистые мастера горизонтали и вертикали кодируются одним
                 # проходом ffmpeg (vertical.build_multi_output_cmd): горизонталь
@@ -1648,11 +1730,13 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 if vertical_file and os.path.isfile(vert_out):
                     print(f"  Vertical [{vertical_used}] -> {vertical_file} ({report.get('analysis_seconds', 0) if report else 0}s)")
 
+                if from_provider:
+                    progress.check_cancelled()
                 last_snapped_end_abs = buffer_start_sec + clip_end
 
                 version = clip_version(
                     m, url,
-                    {'start': target_start_abs, 'end': target_end_abs},
+                    dict(zip(("start", "end"), requested)),
                     {'start': buffer_start_sec + clip_start,
                      'end': buffer_start_sec + clip_end},
                     boundary_source=source,
@@ -1663,7 +1747,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                               'vertical_mode': vertical_mode, 'subtitles': subtitles,
                               'subtitle_style': subtitle_style, 'burn_subs': burn_subs,
                               'auto_title': auto_title, 'dynamic_duration': dynamic_duration,
-                              **({'audio_language': audio_language} if audio_language else {})})
+                              **({'audio_language': audio_language} if audio_language else {})},
+                    **version_source)
                 clip_records.append({
                     'clip_version': version,
                     'version_manifest': save_version(output_dir, version),
@@ -1710,6 +1795,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 # прогон из пяти клипов идёт минуты, и всё это время смотреть
                 # было не на что. Сбой обработчика не должен ронять нарезку —
                 # он касается показа, а не результата.
+                if from_provider:
+                    results.append(clip_records[-1])
                 if on_clip:
                     try:
                         on_clip(clip_records[-1])
@@ -1718,7 +1805,12 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
 
             except subprocess.CalledProcessError as e:
                 print(f"Failed to create clip: {e}")
-            except (InterruptedError, MemoryError, SourceBlocked):
+            except InterruptedError:
+                for path in pending_outputs:
+                    with suppress(OSError):
+                        os.unlink(path)
+                raise
+            except (MemoryError, SourceBlocked):
                 # SourceBlocked — площадка закрыла всё видео: следующие клипы
                 # получат тот же отказ, и пробовать их — только тратить время.
                 raise
@@ -1757,9 +1849,9 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             } for record in clip_records)
         print(f"\nClip index saved to {index_path}")
 
-    if not clip_records and first_error is not None:
+    if not results and first_error is not None:
         raise first_error
-    return clip_records
+    return results
 
 
 if __name__ == "__main__":

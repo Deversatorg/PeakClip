@@ -1,0 +1,309 @@
+{
+  "source_commit": "376508f16c6e846dce1a35dc944f970f9c532460",
+  "tests": {
+    "collection_without_hook": "146 tests collected in 27.87s",
+    "direct": "27 passed, 11 subtests passed in 62.99s (0:01:02)",
+    "full": "13 passed in 88.30s (0:01:28)"
+  },
+  "live": {
+    "twitch": {
+      "status": "duration_reached",
+      "elapsed_s": 1200.19,
+      "variant": {
+        "width": 1920,
+        "height": 1080,
+        "bitrate": 8042999,
+        "fps": 60.0,
+        "codecs": [
+          "avc1.4d401f",
+          "mp4a.40.2"
+        ],
+        "reason": "full_hd"
+      },
+      "capture": {
+        "messages": 1491,
+        "polls": 287,
+        "segments": 521,
+        "ad_seconds": 181.41000000000003,
+        "gaps": 96,
+        "undated": 0
+      },
+      "errors": {},
+      "chat_connections": 1,
+      "chat_reconnects": 0,
+      "chat_errors": 0,
+      "chat_last_error": null,
+      "chat_coverage_s": 1199.1,
+      "moments": [
+        {
+          "event_s": 615,
+          "requested_s": [
+            600,
+            660
+          ],
+          "actual_s": [
+            598.101,
+            660.101
+          ],
+          "ready_delay_s": 121.945,
+          "container": "fmp4",
+          "ffprobe_first_pts_s": 4854.033,
+          "ffprobe_duration_s": 62.0
+        },
+        {
+          "event_s": 795,
+          "requested_s": [
+            780,
+            840
+          ],
+          "actual_s": [
+            778.101,
+            798.101
+          ],
+          "ready_delay_s": 60.418,
+          "container": "fmp4",
+          "ffprobe_first_pts_s": 5034.033,
+          "ffprobe_duration_s": 20.0
+        }
+      ],
+      "peak_spool_bytes": 347513183,
+      "index_write_ms": {
+        "p50": 11.83,
+        "p95": 73.532,
+        "p99": 225.791
+      },
+      "index_writes": 1578,
+      "index_total_ms_per_segment": 87.311,
+      "loop_delay_ms": {
+        "p50": 0.743,
+        "p95": 4.726,
+        "p99": 77.514
+      }
+    },
+    "kick": {
+      "status": "duration_reached",
+      "elapsed_s": 1200.15,
+      "variant": {
+        "width": 1920,
+        "height": 1080,
+        "bitrate": 7367333,
+        "fps": 60.0,
+        "codecs": [
+          "avc1.64002a",
+          "mp4a.40.2"
+        ],
+        "reason": "full_hd"
+      },
+      "capture": {
+        "messages": 5029,
+        "polls": 291,
+        "segments": 293,
+        "ad_seconds": 0,
+        "gaps": 0,
+        "undated": 0
+      },
+      "errors": {},
+      "chat_connections": 1,
+      "chat_reconnects": 0,
+      "chat_errors": 0,
+      "chat_last_error": null,
+      "chat_coverage_s": 1198.74,
+      "moments": [
+        {
+          "event_s": 345,
+          "requested_s": [
+            330,
+            390
+          ],
+          "actual_s": [
+            328.528,
+            391.028
+          ],
+          "ready_delay_s": 64.856,
+          "container": "ts",
+          "ffprobe_first_pts_s": 8518.966,
+          "ffprobe_duration_s": 62.5
+        },
+        {
+          "event_s": 645,
+          "requested_s": [
+            630,
+            690
+          ],
+          "actual_s": [
+            628.526,
+            691.026
+          ],
+          "ready_delay_s": 123.942,
+          "container": "ts",
+          "ffprobe_first_pts_s": 8818.966,
+          "ffprobe_duration_s": 62.5
+        },
+        {
+          "event_s": 870,
+          "requested_s": [
+            855,
+            930
+          ],
+          "actual_s": [
+            853.525,
+            932.69
+          ],
+          "ready_delay_s": 120.327,
+          "container": "ts",
+          "ffprobe_first_pts_s": 9043.966,
+          "ffprobe_duration_s": 79.167
+        },
+        {
+          "event_s": 1020,
+          "requested_s": [
+            1005,
+            1065
+          ],
+          "actual_s": [
+            1003.523,
+            1066.023
+          ],
+          "ready_delay_s": 120.201,
+          "container": "ts",
+          "ffprobe_first_pts_s": 9193.966,
+          "ffprobe_duration_s": 62.5
+        }
+      ],
+      "peak_spool_bytes": 313091252,
+      "index_write_ms": {
+        "p50": 9.9,
+        "p95": 76.585,
+        "p99": 186.007
+      },
+      "index_writes": 1039,
+      "index_total_ms_per_segment": 101.091,
+      "loop_delay_ms": {
+        "p50": 0.743,
+        "p95": 4.715,
+        "p99": 77.487
+      }
+    }
+  },
+  "batch_commit": "833da8b9dfe7d4b31ddfc31779cbdad8580afcac",
+  "live_batched": {
+    "twitch": {
+      "status": "duration_reached",
+      "elapsed_s": 480.22,
+      "variant": {
+        "width": 1920,
+        "height": 1080,
+        "bitrate": 8042999,
+        "fps": 60.0,
+        "codecs": [
+          "avc1.4d401f",
+          "mp4a.40.2"
+        ],
+        "reason": "full_hd"
+      },
+      "capture": {
+        "messages": 260,
+        "polls": 123,
+        "segments": 223,
+        "ad_seconds": 60.47,
+        "gaps": 32,
+        "undated": 0
+      },
+      "errors": {},
+      "chat_connections": 1,
+      "chat_reconnects": 0,
+      "chat_errors": 0,
+      "chat_last_error": null,
+      "chat_coverage_s": 479.08,
+      "moments": [
+        {
+          "event_s": 360,
+          "requested_s": [
+            345,
+            405
+          ],
+          "actual_s": [
+            344.722,
+            350.722
+          ],
+          "ready_delay_s": 120.094,
+          "container": "fmp4",
+          "ffprobe_first_pts_s": 5880.033,
+          "ffprobe_duration_s": 6.0
+        }
+      ],
+      "peak_spool_bytes": 354885040,
+      "index_write_ms": {
+        "p50": 11.618,
+        "p95": 96.782,
+        "p99": 327.311
+      },
+      "index_writes": 125,
+      "index_total_ms_per_segment": 14.889,
+      "loop_delay_ms": {
+        "p50": 0.699,
+        "p95": 2.068,
+        "p99": 15.517
+      }
+    },
+    "kick": {
+      "status": "duration_reached",
+      "elapsed_s": 480.21,
+      "variant": {
+        "width": 1920,
+        "height": 1080,
+        "bitrate": 7367333,
+        "fps": 60.0,
+        "codecs": [
+          "avc1.64002a",
+          "mp4a.40.2"
+        ],
+        "reason": "full_hd"
+      },
+      "capture": {
+        "messages": 1882,
+        "polls": 128,
+        "segments": 122,
+        "ad_seconds": 0,
+        "gaps": 0,
+        "undated": 0
+      },
+      "errors": {},
+      "chat_connections": 1,
+      "chat_reconnects": 0,
+      "chat_errors": 0,
+      "chat_last_error": null,
+      "chat_coverage_s": 478.5,
+      "moments": [
+        {
+          "event_s": 360,
+          "requested_s": [
+            345,
+            420
+          ],
+          "actual_s": [
+            341.207,
+            420.373
+          ],
+          "ready_delay_s": 120.45,
+          "container": "ts",
+          "ffprobe_first_pts_s": 9810.633,
+          "ffprobe_duration_s": 79.167
+        }
+      ],
+      "peak_spool_bytes": 316400240,
+      "index_write_ms": {
+        "p50": 9.899,
+        "p95": 224.079,
+        "p99": 478.413
+      },
+      "index_writes": 116,
+      "index_total_ms_per_segment": 33.346,
+      "loop_delay_ms": {
+        "p50": 0.698,
+        "p95": 2.068,
+        "p99": 14.898
+      }
+    }
+  }
+}
