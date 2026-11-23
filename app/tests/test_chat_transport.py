@@ -80,9 +80,12 @@ class ChatTransportTests(unittest.TestCase):
         progress.bind()
 
     def test_slow_drip_has_total_deadline_and_reaps_process_and_reader(self):
-        client = chat_transport.ChatSession(lambda: False, deadline_seconds=1.5)
-        start = time.monotonic()
+        client = chat_transport.ChatSession(lambda: False)
         try:
+            response = client.post(self.url + "fast", headers={}, json={}, timeout=(5, 5))
+            self.assertEqual(response.status_code, 200)
+            client.deadline_seconds = 1.5
+            start = time.monotonic()
             with self.assertRaises(requests.Timeout):
                 client.post(self.url, headers={}, json={}, timeout=(5, 5))
             self.assertTrue(self.started.is_set(), "exercise the active HTTP body read")
@@ -176,3 +179,7 @@ class ChatTransportTests(unittest.TestCase):
                     finally:
                         progress.request_cancel()
                         thread.join(5)
+
+
+if __name__ == "__main__":
+    unittest.main()

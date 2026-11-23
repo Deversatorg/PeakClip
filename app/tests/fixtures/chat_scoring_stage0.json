@@ -1,0 +1,36 @@
+{
+  "5": {
+    "grid": "a1a3734cb90930c28196e3c5bf440fa8aaa38c5f6dabdba324aecb3e18f6cc16",
+    "scores": {
+      "scored": "28755040b2882fddabdc3304554ddb53ad1d4c3fefd57c0b24456a86aa3ad7dc",
+      "coverage": "3e02a65ca1d1cc5e500193e42bb79deeb80d7ef5b26c602cb1e7ac5b2acf2710",
+      "known": "97dc0524a4b43d51cb1655e08e2f68edf670636a0ed430a13666eb9164c5a9c3",
+      "z_scores": "988421bfa1c8bea627b09bb4973703b59571c398a03965b30365a656cd769f1c",
+      "ranking": "36cb1224b45cb95a501b3c3fe90af40093b6b1476bbde5e37bf1a1b5fbb1c4de",
+      "rolling_baseline": "6744a4445c02da10e6b74b97cb573b232035e0a408c1d38909e33ce9ccd7cbaa",
+      "neutral_baseline": "6744a4445c02da10e6b74b97cb573b232035e0a408c1d38909e33ce9ccd7cbaa",
+      "unique_chatters": "f653718eed77939515c37462b2db9a0e370da78ef3e729eae2cd7baae13201ec",
+      "reaction_users": "7ca05fd6442120627dde74e240e6a71bce9f8589cd9164b2f75e8f4c66771098",
+      "reaction_share": "319873b9cfc0845fa0d1675b90287ffec3b237374b6bd7ed1d5c779c49860b4c"
+    },
+    "candidate_count": 4,
+    "candidates": "de27905eec2c406a88399462be74944fda691a7198de4fc969445ad5c75606ea"
+  },
+  "15": {
+    "grid": "af207c1eb5ea06a1765afc1ebfaaec2960f9977cbbc8d04ae86971abbcc696ef",
+    "scores": {
+      "scored": "2be7830f94afc8a61b128bec9aac424ae029177a3acff0150daa4566e1f9f35e",
+      "coverage": "3351792fd8509cb0ad22a4084675d3c83906a1808d588ff10992bcda9d740b2a",
+      "known": "eaec50a16b2d776c03c5ef4070fae2ff2eb1f8fb6908b98d26bb51ae2381420a",
+      "z_scores": "75054b9aa5a6fb5a5644fd36213209c675e620a49e684b9a243abf7b08c7ca1e",
+      "ranking": "130401cefbe5d464ff0b5657052b214ca844273c6659d20a43f0ea0afdcc5fe5",
+      "rolling_baseline": "ca5359de70c0a113cc45af1002ae39882421984bfecef7b81209e966ce36c77b",
+      "neutral_baseline": "ca5359de70c0a113cc45af1002ae39882421984bfecef7b81209e966ce36c77b",
+      "unique_chatters": "bb501937207ee174e45806385b0d134584ed1d22bf2367fd1708dabf2e2151f1",
+      "reaction_users": "76064b0ae35574ddc584d2afc2f24485e28dcab2407b437f0028c45a472dacd3",
+      "reaction_share": "cbd316119bf7e710838baa2eb3aa7ad9593e7760632279b7c29de6802bd76c1d"
+    },
+    "candidate_count": 3,
+    "candidates": "44969b4e46f25e985e4123f383d67ef88facdd66c4fe0689289b28efd75feb74"
+  }
+}
