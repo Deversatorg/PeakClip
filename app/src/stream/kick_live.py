@@ -35,7 +35,18 @@ def _numeric_id(value):
     return value if value.isascii() and value.isdecimal() and len(value) <= 20 else ""
 
 
-def parse_source(payload):
+def _archive_url(live, channel):
+    if not channel:
+        return None
+    video_id = identity(object_at(live, "video").get("uuid"))
+    try:
+        parsed = uuid.UUID(video_id)
+    except ValueError:
+        return None
+    return f"{ORIGIN}/{channel}/videos/{parsed}" if str(parsed) == video_id.lower() else None
+
+
+def parse_source(payload, channel_slug=None):
     live = object_at(payload, "livestream")
     if not live or live.get("is_live") is False:
         return None
@@ -45,7 +56,10 @@ def parse_source(payload):
     if not broadcast or not room or not channel or not isinstance(playback, str) or not playback:
         raise ChatError("kick_live_metadata_incomplete")
     checked_url(playback, "kick")
-    return LiveSource(broadcast, playback, epoch(live.get("created_at"), assume_utc=True), channel, room)
+    started_at = (epoch(live.get("start_time"), assume_utc=True) or
+                  epoch(live.get("created_at"), assume_utc=True))
+    return LiveSource(broadcast, playback, started_at, channel, room,
+                      _archive_url(live, channel_slug))
 
 
 def _metadata(channel):
@@ -64,7 +78,19 @@ def _metadata(channel):
 
 
 async def get_source(channel):
-    return parse_source(await asyncio.to_thread(_metadata, channel_name(channel)))
+    channel = channel_name(channel)
+    return parse_source(await asyncio.to_thread(_metadata, channel), channel)
+
+
+async def get_archive(channel, broadcast_id):
+    channel = channel_name(channel)
+    payload = await asyncio.to_thread(_metadata, channel)
+    for field in ("livestream", "previous_livestream"):
+        live = object_at(payload, field)
+        if identity(live.get("id")) == broadcast_id:
+            if archive := _archive_url(live, channel):
+                return archive
+    return None
 
 
 def _check_socket(url):

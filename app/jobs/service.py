@@ -44,6 +44,16 @@ def _job_or_none(db, job_id, user, *, for_update=False):
     return job
 
 
+def _active_launch_conflict(db, user_id):
+    from models import Job
+
+    active = db.scalar(select(Job).where(Job.user_id == user_id, Job.status.in_(ACTIVE)))
+    if active is None:
+        return None
+    return HTTPException(409, {"code": "active_job", "job_id": str(active.id),
+                               "kind": active.kind, "message": "Уже выполняется другой запуск."})
+
+
 def _idempotency_row(db, user_id, key_hash):
     from models import Job
     return db.execute(select(Job).where(
@@ -72,7 +82,7 @@ def idempotent_job(user, key_hash, request_hash):
             _idempotency_row(db, user.id, key_hash), request_hash, now())
 
 
-def create(req, user, unmetered=False, *, idempotency=None, admit=None):
+def create(req, user, unmetered=False, *, idempotency=None, admit=None, stream_source=None):
     """Строка в базе плюс задача в очереди. Возвращает идентификатор.
 
     `unmetered` — лимиты сняты режимом разработчика. Флаг едет к воркеру в
@@ -81,7 +91,8 @@ def create(req, user, unmetered=False, *, idempotency=None, admit=None):
     """
     from models import Job, User
 
-    params = req.model_dump(mode="json")
+    params = req.launch_params()
+    stream = stream_source is not None
     if unmetered:
         params["unmetered"] = True
 
@@ -118,44 +129,59 @@ def create(req, user, unmetered=False, *, idempotency=None, admit=None):
                 prior.idempotency_expires_at = None
                 db.flush()
 
-        if not queue.available():
-            raise HTTPException(503, "queue_unavailable")
-
-        # Ограничение ёмкости очереди: не накапливаем хвост задач при загруженном воркере
-        queued_count = db.scalar(select(func.count()).select_from(Job).where(Job.status == "queued")) or 0
-        if queued_count >= settings.queue_max_waiting:
-            raise HTTPException(503, "queue_full",
-                                headers={"Retry-After": "30"})
+        if stream:
+            if owner.role != "admin":
+                raise HTTPException(403, "stream_admin_required")
+            if conflict := _active_launch_conflict(db, owner.id):
+                raise conflict
+        else:
+            if not queue.available():
+                raise HTTPException(503, "queue_unavailable")
+            queued_count = db.scalar(select(func.count()).select_from(Job).where(
+                Job.status == "queued", Job.kind != "stream")) or 0
+            if queued_count >= settings.queue_max_waiting:
+                raise HTTPException(503, "queue_full", headers={"Retry-After": "30"})
 
         if admit is not None:
             admit(db)
 
         from utils import get_cached_vod_title
-        cached_title = get_cached_vod_title(req.url)
+        title = (req.url.rsplit("/", 1)[-1] if stream else get_cached_vod_title(req.url)) or ""
 
         job = Job(
             user_id=user.id,
             status="queued",
+            kind="stream" if stream else "run",
             platform=req.platform,
             source_url=req.url,
-            vod_id=_vod_id(req.url),
-            title=cached_title or "",
+            vod_id="" if stream else _vod_id(req.url),
+            title=title,
             params=params,
             idempotency_key_hash=idempotency[0] if idempotency else None,
             idempotency_request_hash=idempotency[1] if idempotency else None,
             idempotency_expires_at=moment + IDEMPOTENCY_WINDOW if idempotency else None,
         )
-        db.add(job)
         try:
+            if stream:
+                from jobs import stream_store
+
+                stream_store.admit_session(db, job, stream_source, settings.stream_host_id)
+            else:
+                db.add(job)
             db.commit()
         except IntegrityError:
             db.rollback()
+            conflict = _active_launch_conflict(db, user.id)
+            if conflict is not None and (stream or conflict.detail["kind"] == "stream"):
+                raise conflict from None
             # Уникальный частичный индекс: один активный прогон на человека.
             # Два запроса в одну секунду проверку в коде обошли бы, а его — нет.
             raise HTTPException(409, "Уже выполняется другой запуск. "
                                      "Дождитесь его завершения.") from None
         job_id = str(job.id)
 
+    if stream:
+        return job_id
     try:
         enqueued = queue.enqueue(job_id)
     except Exception as exc:  # noqa: BLE001 — Redis may fail after DB commit
@@ -242,6 +268,11 @@ def view(job_id, user, log_from=0):
         if job is None:
             return None
         meta = describe(job)
+        is_stream = job.kind == "stream"
+        if is_stream:
+            from jobs.stream_status import public_progress
+
+            stream_progress = public_progress(db, job)
         if job.kind == "run" and job.status in ("done", "error", "cancelled"):
             from jobs.store import retry_params
             meta["retry_params"] = retry_params(job.params)
@@ -261,7 +292,7 @@ def view(job_id, user, log_from=0):
         # Оценки беты — окно клипа показывает выбранное слово сразу.
         ratings = clip_feedback.ratings_for(db, job.user_id, [job.id]).get(job.id, {})
 
-    lines, total = bus.read_log(job_id, log_from)
+    lines, total = ([], 0) if is_stream else bus.read_log(job_id, log_from)
     # Redis may still contain lines written before worker-side redaction (or
     # by another producer). Enforce the public boundary when reading too.
     lines = [failures.strip_paths(line) for line in lines]
@@ -270,7 +301,7 @@ def view(job_id, user, log_from=0):
     # The GPU worker's Redis snapshot may still say "finished" while the
     # independent publisher is transferring files. The DB snapshot is the
     # authoritative state for this handoff.
-    live = None if status in ("publishing", "error") else bus.read_progress(job_id)
+    live = None if is_stream or status in ("publishing", "error") else bus.read_progress(job_id)
     from jobs.rerender import restore_available
     for clip in clips:
         clip["restorable"] = restore_available(folder, clip)
@@ -288,7 +319,7 @@ def view(job_id, user, log_from=0):
         "plot_url": (None if status == "error" else
                      (signed_plot if blobs.enabled() else result.get("plot_url"))),
         "feedback_submitted": bool(submitted),
-        "progress": ({k: v for k, v in (stored_progress or {}).items()
+        "progress": stream_progress if is_stream else ({k: v for k, v in (stored_progress or {}).items()
                       if k not in ("clips", "partial", "plot_url")}
                      if status == "error" else live or stored_progress or {}),
         "log_lines": lines,
@@ -366,6 +397,13 @@ def cancel(job_id, user):
             return None
         if job.status not in ACTIVE:
             return {"ok": False, "status": job.status}
+        if job.kind == "stream":
+            from jobs.stream_store import request_stop
+
+            if not request_stop(db, job.id):
+                raise HTTPException(409, "stream_session_missing")
+            db.commit()
+            return {"ok": True, "status": "finishing"}
         if job.status == "publishing":
             handoff = dict(job.publication_data or {})
             handoff["cancel_requested"] = True
@@ -534,12 +572,13 @@ def active_for(user):
             return None
         job_id = str(row.id)
         status = row.status
+        is_stream = row.kind == "stream"
         platform = row.platform
         title = row.title
         queued_at = row.queued_at.isoformat()
         stored_progress = row.progress or {}
 
-    progress = bus.read_progress(job_id) or stored_progress
+    progress = stored_progress if is_stream else bus.read_progress(job_id) or stored_progress
     if not isinstance(progress, dict):
         progress = {}
     try:
@@ -551,6 +590,7 @@ def active_for(user):
         vod = {}
     return {
         "jobId": job_id,
+        **({"kind": "stream"} if is_stream else {}),
         "status": status,
         "platform": platform,
         "title": title or vod.get("title") or "",

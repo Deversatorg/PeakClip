@@ -41,13 +41,11 @@ def _run(db, job_id, user, live=False):
     """Нарезка из истории этого человека под блокировкой строки.
 
     Дорезка, чужой и кривой идентификатор отвечают одинаково: в истории
-    такой нарезки нет. Идущий прогон — тоже, кроме `live=True`: звезду клипу
-    можно поставить, пока нарезка ещё идёт (решение 2026-10-07), а закрепить
-    или удалить — только законченную.
+    такой нарезки нет. Для `live=True` доступны и активные прогоны.
     """
     allowed = FINISHED + ACTIVE if live else FINISHED
     job = locked_job(db, job_id, user)
-    if job is None or job.kind != "run" or job.status not in allowed:
+    if job is None or job.kind not in ("run", "stream") or job.status not in allowed:
         raise ClipManageError(404, "not_found", "Нарезка не найдена")
     return job
 
@@ -129,7 +127,14 @@ def delete_run(job_id, user):
             raise ClipManageError(409, "version_active",
                                   "Клип сейчас переключает версию — попробуйте позже")
         lock_owner(db, user)
-        job = _run(db, job_id, user)
+        job = _run(db, job_id, user, live=True)
+        if job.status in ACTIVE:
+            if job.kind != "stream":
+                raise ClipManageError(404, "not_found", "Нарезка не найдена")
+            from jobs.stream_store import request_stop
+            request_stop(db, job.id, delete=True)
+            db.commit()
+            return {"status": "finishing"}
         refusal = _busy(db, job)
         if refusal is not None:
             raise refusal
@@ -158,6 +163,27 @@ def _purge(task_id):
     return process_one(task_id) or {"removed_objects": 0, "removed_folder": False}
 
 
+def purge_stopped_streams(limit=50):
+    """Finish history deletions requested before a live run stopped."""
+    from models import Job, User
+
+    with _session() as db:
+        rows = db.execute(select(Job.id, User).join(User).where(
+            Job.kind == "stream", Job.status.in_(FINISHED),
+            Job.facts["stream_delete_requested"].as_boolean().is_(True),
+            User.deleted_at.is_(None),
+        ).order_by(Job.finished_at).limit(limit)).all()
+    removed = 0
+    for job_id, owner in rows:
+        try:
+            delete_run(job_id, owner)
+        except ClipManageError:
+            # Concurrent deletion or editing. An outstanding row stays eligible.
+            continue
+        removed += 1
+    return removed
+
+
 def clear_all(user):
     """Удалить всю историю человека. Возвращает {"deleted", "skipped"}.
 
@@ -172,7 +198,7 @@ def clear_all(user):
 
     with _session() as db:
         ids = list(db.execute(
-            select(Job.id).where(Job.user_id == user.id, Job.kind == "run",
+            select(Job.id).where(Job.user_id == user.id, Job.kind.in_(("run", "stream")),
                                  Job.status.in_(FINISHED))
         ).scalars())
     deleted = skipped = 0

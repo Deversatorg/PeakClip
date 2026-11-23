@@ -33,6 +33,7 @@ class LiveSource:
     started_at: float | None = None
     channel_id: str | None = None
     room_id: str | None = None
+    archive_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -173,3 +174,16 @@ async def refresh_master(source_lookup, broadcast_id):
     if source.broadcast_id != broadcast_id:
         raise ChatError("broadcast_changed", permanent=True)
     return source.master_url
+
+
+async def lookup_source(platform, channel):
+    if platform == "twitch":
+        from . import twitch_live
+
+        async with httpx.AsyncClient(trust_env=False, timeout=8) as client:
+            return await twitch_live.get_source(client, channel)
+    if platform == "kick":
+        from . import kick_live
+
+        return await kick_live.get_source(channel)
+    raise ValueError("invalid_stream_platform")

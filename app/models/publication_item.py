@@ -15,6 +15,8 @@ class PublicationItem(Base):
     id: Mapped[uuid.UUID] = uuid_pk()
     job_id: Mapped[uuid.UUID] = mapped_column(
         UUID_PK, ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False)
+    moment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID_PK, ForeignKey("stream_moments.id", ondelete="CASCADE"))
     kind: Mapped[str] = mapped_column(String(16), nullable=False)  # clip or plot
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     source_name: Mapped[str] = mapped_column(Text, nullable=False)
@@ -32,6 +34,8 @@ class PublicationItem(Base):
     created_at: Mapped[datetime] = now_column()
 
     __table_args__ = (
+        Index("uq_publication_items_moment_id", "moment_id", unique=True,
+              postgresql_where=text("moment_id IS NOT NULL")),
         UniqueConstraint("job_id", "kind", "ordinal",
                          name="uq_publication_items_job_kind_ordinal"),
         UniqueConstraint("job_id", "kind", "source_name",

@@ -387,6 +387,7 @@ def health(user=Depends(optional_user)):
         # кнопку входа вообще.
         "auth": bool(settings.database_url),
         "pilotPaused": settings.pilot_paused,
+        "stream": bool(settings.stream and accounts_enabled()),
         # Можно ли войти через Google: заданы ли ключи клиента. Без них кнопки
         # в окне входа нет — она вела бы в отказ.
         "google": settings.google_enabled,
@@ -630,6 +631,21 @@ def job_moments(job_id: str, user=Depends(current_user)):
 @router.post("/api/jobs", status_code=202)
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
+    if req.mode == "stream":
+        if not store.service_mode():
+            raise HTTPException(501, "stream_requires_service")
+        if not settings.stream:
+            raise HTTPException(404, "stream_unavailable")
+        if user is None or user.role != "admin":
+            raise HTTPException(403, "stream_admin_required")
+        try:
+            channel_url = sources.normalize_stream(req.url, req.platform)
+        except sources.SourceError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if req.density != 10 or req.max_duration > 60 or req.vertical not in ("off", "crop"):
+            raise HTTPException(422, "stream_options_not_supported")
+        req = req.model_copy(update={"url": channel_url, "dynamic_duration": False})
+        return _create_job(req, request, user, idempotency_key)
     with _job_key_slot(user, idempotency_key):
         return _create_job(req, request, user, idempotency_key)
 
@@ -708,13 +724,16 @@ def _create_job_after_charge(req, request, user, idempotency_key, rate_refusal):
         if len(idempotency_key) > 128:
             raise HTTPException(400, "invalid_idempotency_key")
         key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
-        request_bytes = json.dumps(req.model_dump(mode="json"), sort_keys=True,
+        request_bytes = json.dumps(req.launch_params(), sort_keys=True,
                                    separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         request_hash = hashlib.sha256(request_bytes).hexdigest()
         idempotency = (key_hash, request_hash)
         existing = store.idempotent_job(user, key_hash, request_hash)
         if existing is not None:
             return {"job_id": existing}
+
+    if req.mode == "stream":
+        return _create_stream(req, user, idempotency, rate_refusal)
 
     if req.platform == "kick" and req.mode != "highlights":
         raise HTTPException(400, "Kick поддерживает только завершённые записи с поиском моментов по чату")
@@ -814,6 +833,40 @@ def _create_job_after_charge(req, request, user, idempotency_key, rate_refusal):
 
     # 202, а не 200: задача принята, но ещё не сделана. Ответ приходит до того,
     # как воркер вообще её увидел.
+    return {"job_id": job_id}
+
+
+def _create_stream(req, user, idempotency, rate_refusal):
+    from jobs import service
+    from stream.chat import ChatError, lookup_source
+    from stream.hls import HlsError
+    from stream.segments import SESSION_BYTES
+
+    def admit(db=None):
+        if rate_refusal is not None:
+            raise rate_refusal
+        if not settings.stream_host_id or settings.stream_host_id != settings.stream_host_id.strip():
+            raise HTTPException(503, "stream_host_unavailable")
+        if settings.pilot_paused:
+            raise HTTPException(503, "pilot_paused")
+        reserve = SESSION_BYTES + settings.stream_cut_reserve_mib * 1024**2
+        floor = int(settings.min_free_disk_gib * 1024**3)
+        try:
+            require_free_disk(paths=(OUTPUT_DIR,), min_free_bytes=reserve + floor)
+        except DiskCapacityError as error:
+            raise HTTPException(503, error.code, headers={"Retry-After": "300"}) from None
+        if db is not None:
+            _require_output_admission(user, db=db)
+
+    admit()
+    try:
+        source = asyncio.run(lookup_source(req.platform, req.url.rsplit("/", 1)[-1]))
+    except (ChatError, HlsError, TimeoutError, OSError, ValueError):
+        raise HTTPException(503, "stream_source_unavailable", headers={"Retry-After": "10"}) from None
+    if source is None:
+        raise HTTPException(409, {"code": "stream_offline", "message": "Канал сейчас не в эфире."})
+    job_id = service.create(req, user, unmetered=True, idempotency=idempotency,
+                            admit=admit, stream_source=source)
     return {"job_id": job_id}
 
 

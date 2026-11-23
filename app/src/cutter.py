@@ -20,7 +20,8 @@ import vertical
 from config import FFMPEG, OUTPUT_DIR, YT_DLP, yt_dlp_cmd, yt_dlp_cookies
 from utils import get_output_dir, sanitize_filename, get_vod_title
 import speech
-from clip_contract import final_window, clip_version, save_version
+from clip_contract import (POST_ROLL, PRE_ROLL, clip_version, final_window,
+                           highlight_buffer_window, save_version)
 import youtube_captions
 # Aliased: create_clips takes a boolean parameter named `subtitles`, which would
 # shadow the module inside the function body and turn every call into
@@ -29,8 +30,6 @@ import youtube_captions
 import subtitles as subs
 
 # --- Level 1 tuning constants -------------------------------------------------
-PRE_ROLL = 25          # seconds downloaded before the event (room for the setup)
-POST_ROLL = 15         # seconds downloaded after event+max_duration (room for reaction)
 PADDING = 0.3          # seconds of breathing room added to each boundary
 SETUP_LEAD = 6         # lead-in before the chat reaction starts (chat reacts AFTER
                        # the punchline, so the setup sits just before the spike)
@@ -639,9 +638,8 @@ def _buffer_window(event_sec, target_start_abs, target_end_abs, max_duration, mo
         # дробное начало сдвигало бы все буферные отсчёты на долю секунды.
         return (max(0, math.floor(target_start_abs - SEQ_PRE_ROLL)),
                 math.ceil(target_end_abs + SEQ_POST_ROLL))
-    buffer_start_sec = max(0, min(event_sec - PRE_ROLL, target_start_abs - 10))
-    buffer_end_sec = max(event_sec + max_duration + POST_ROLL, target_end_abs + POST_ROLL)
-    return buffer_start_sec, buffer_end_sec
+    return highlight_buffer_window(event_sec, target_start_abs, target_end_abs, max_duration,
+                                   pre_roll=PRE_ROLL, post_roll=POST_ROLL)
 
 
 SEQ_PRE_ROLL = 10
@@ -1088,7 +1086,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                  audio_filter="clean", resolution="1080p",
                  dynamic_duration=False, neutral_filenames=False, on_clip=None,
                  description="", used_titles=None, write_index=True, audio_language=None,
-                 local_source=None, *, source_provider=None, source_metadata=None):
+                 local_source=None, *, source_provider=None, source_metadata=None,
+                 min_stream_clip_seconds=None):
     """Cut clips. A provider writes dest and returns source bounds in seconds.
 
     Provider calls can pass url=None and metadata with title, platform, and
@@ -1098,6 +1097,13 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     from_provider = source_provider is not None
     if from_provider and local_source is not None:
         raise ValueError("Choose local_source or source_provider")
+    if from_provider:
+        if min_stream_clip_seconds is None:
+            min_stream_clip_seconds = os.environ.get("PEAKCLIP_MIN_STREAM_CLIP_SECONDS", "15")
+        min_stream_clip_seconds = float(min_stream_clip_seconds)
+        if not math.isfinite(min_stream_clip_seconds) or min_stream_clip_seconds <= 0:
+            raise ValueError("min_stream_clip_seconds must be positive and finite")
+        min_stream_clip_seconds = min(min_stream_clip_seconds, max_duration)
     metadata = dict(source_metadata or {}) if from_provider else None
     version_source = {"source_metadata": metadata} if from_provider else {}
     # Validate every explicit window before downloads or partial output. Copy
@@ -1438,7 +1444,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     reason = None
                     if not clip_start <= relative_event < clip_end:
                         reason = "event_outside_window"
-                    elif clip_end - clip_start < MIN_CLIP_DURATION - 1e-6:
+                    elif clip_end - clip_start < min_stream_clip_seconds - 1e-6:
                         reason = "window_too_short"
                     if reason:
                         results.append(_provider_skip(

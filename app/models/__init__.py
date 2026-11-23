@@ -20,6 +20,7 @@ from models.publication_item import PublicationItem
 from models.run_edit_claim import RunEditClaim
 from models.render_request import RenderRequest
 from models.session import EmailToken, Session
+from models.stream import StreamDiskReservation, StreamMoment, StreamSession
 from models.usage import UsageEvent
 from models.upload_intent import UploadIntent
 from models.user import OAuthAccount, User
@@ -28,5 +29,5 @@ __all__ = [
     "AuditLog", "Clip", "ClipEvent", "ClipRating", "DeletionTask", "EmailToken",
     "ExtensionRequest", "Invitation", "Job", "OAuthAccount", "Plan", "Preset",
     "PilotFeedback", "PublicationItem", "RenderRequest", "RunEditClaim", "Session",
-    "UsageEvent", "UploadIntent", "User",
+    "StreamDiskReservation", "StreamMoment", "StreamSession", "UsageEvent", "UploadIntent", "User",
 ]

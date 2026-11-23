@@ -93,43 +93,7 @@ def normalize(url: str, platform: str) -> str:
     разобранный адрес, а не исходная строка. Иначе проверка и использование
     расходятся — классический способ обойти любую проверку.
     """
-    raw = (url or "").strip()
-    if not raw:
-        raise SourceError(hint(platform))
-    # Адрес без схемы — «twitch.tv/videos/123», «www.youtube.com/watch?v=…»:
-    # так его часто копируют, и ровно так он написан в подсказке формы. Раньше
-    # такой отбивался словами «нужен адрес вида twitch.tv/videos/12345».
-    # Схема дописывается только к строке, начинающейся с хоста из списка, —
-    # дальше хост и путь проверяются как обычно.
-    head = raw.split("/", 1)[0].lower()
-    if "://" not in raw and head in ALLOWED_HOSTS.get(platform, ()):
-        raw = "https://" + raw
-    try:
-        parsed = urlparse(raw)
-    except ValueError:
-        raise SourceError(hint(platform)) from None
-
-    if parsed.scheme.lower() not in ("http", "https"):
-        # Сюда попадают file:, data:, gopher: и прочее, чем такие проверки
-        # обходят чаще всего.
-        raise SourceError(hint(platform))
-    if parsed.username or parsed.password:
-        raise SourceError(hint(platform))
-
-    host = (parsed.hostname or "").lower().rstrip(".")
-    if host not in ALLOWED_HOSTS.get(platform, ()):
-        raise SourceError(hint(platform))
-    # Нестандартный порт у площадки — признак того, что адрес ведёт не туда,
-    # куда написано.
-    try:
-        port = parsed.port
-    except ValueError:
-        # urllib.parse проверяет номер порта лениво: неверная строка или
-        # число > 65535 не должны превращать пользовательский ввод в HTTP 500.
-        raise SourceError(hint(platform)) from None
-    if port not in (None, 80, 443):
-        raise SourceError(hint(platform))
-
+    parsed, host = _parse_url(url, platform, hint(platform))
     path = parsed.path
     query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=False)
              if platform in ("twitch", "youtube") and key in KEEP_QUERY]
@@ -143,6 +107,73 @@ def normalize(url: str, platform: str) -> str:
     # Схема всегда https: хост из списка, и отдавать его по открытому каналу
     # незачем. Якорь отбрасывается — он живёт только в браузере.
     return urlunparse(("https", host, path, "", urlencode(query), ""))
+
+
+STREAM_HINT = ("Нужна ссылка на канал Twitch или Kick, например "
+               "twitch.tv/имя_канала или kick.com/имя_канала.")
+_STREAM_RESERVED = frozenset("""
+about account admin api browse categories channel clip clips community dashboard
+directory discover downloads drops embed events following friends help home
+inventory jobs legal login logout moderation moderator music p partners payment
+privacy products search settings signup store subscriptions support terms turbo
+videos wallet watch
+""".split())
+_STREAM_PATHS = {"twitch": r"/([A-Za-z0-9_]{4,25})/?",
+                 "kick": r"/([A-Za-z0-9_-]{1,50})/?"}
+
+
+def normalize_stream(url: str, platform: str) -> str:
+    """Canonical public channel URL for live capture."""
+    if platform not in _STREAM_PATHS:
+        raise SourceError(STREAM_HINT)
+    parsed, _ = _parse_url(url, platform, STREAM_HINT)
+    match = re.fullmatch(_STREAM_PATHS[platform], parsed.path)
+    if (parsed.username is not None or parsed.password is not None or parsed.params
+            or not match or match[1].lower() in _STREAM_RESERVED):
+        raise SourceError(STREAM_HINT)
+    host = "www.twitch.tv" if platform == "twitch" else "kick.com"
+    return f"https://{host}/{match[1].lower()}"
+
+
+def _parse_url(url, platform, error):
+    raw = (url or "").strip()
+    if not raw:
+        raise SourceError(error)
+    # Адрес без схемы — «twitch.tv/videos/123», «www.youtube.com/watch?v=…»:
+    # так его часто копируют, и ровно так он написан в подсказке формы. Раньше
+    # такой отбивался словами «нужен адрес вида twitch.tv/videos/12345».
+    # Схема дописывается только к строке, начинающейся с хоста из списка, —
+    # дальше хост и путь проверяются как обычно.
+    head = raw.split("/", 1)[0].lower()
+    if "://" not in raw and head in ALLOWED_HOSTS.get(platform, ()):
+        raw = "https://" + raw
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        raise SourceError(error) from None
+
+    if parsed.scheme.lower() not in ("http", "https"):
+        # Сюда попадают file:, data:, gopher: и прочее, чем такие проверки
+        # обходят чаще всего.
+        raise SourceError(error)
+    if parsed.username or parsed.password:
+        raise SourceError(error)
+
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host not in ALLOWED_HOSTS.get(platform, ()):
+        raise SourceError(error)
+    # Нестандартный порт у площадки — признак того, что адрес ведёт не туда,
+    # куда написано.
+    try:
+        port = parsed.port
+    except ValueError:
+        # urllib.parse проверяет номер порта лениво: неверная строка или
+        # число > 65535 не должны превращать пользовательский ввод в HTTP 500.
+        raise SourceError(error) from None
+    if port not in (None, 80, 443):
+        raise SourceError(error)
+
+    return parsed, host
 
 
 def _path_fits(host, path, query, platform):

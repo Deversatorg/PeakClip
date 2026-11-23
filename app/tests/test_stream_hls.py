@@ -64,12 +64,12 @@ def tool(name):
     return path
 
 
-def fragments(directory, stem, mode, size="128x72"):
+def fragments(directory, stem, mode, size="128x72", *, duration=8):
     ext = "ts" if mode == "mpegts" else "m4s"
     args = [tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", f"testsrc=size={size}:rate=12",
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-            "-t", "8", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1",
+            "-t", str(duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1",
             "-g", "24", "-keyint_min", "24", "-sc_threshold", "0",
             "-c:a", "aac", "-b:a", "64k", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
             "-hls_flags", "independent_segments+program_date_time", "-hls_segment_type", mode,

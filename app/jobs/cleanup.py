@@ -121,7 +121,7 @@ def _claim_expired_run(job_id, user_id, moment):
         if owner is None or owner.deleted_at is not None:
             return None
         job = db.get(Job, job_id, with_for_update=True)
-        if (job is None or job.kind != "run" or job.user_id != owner.id
+        if (job is None or job.kind not in ("run", "stream") or job.user_id != owner.id
                 or job.status not in ("done", "error", "cancelled")
                 or job.retention_state == "expired"):
             return None
@@ -171,6 +171,8 @@ def cleanup_expired():
     history_pruned = 0
     with _session() as db:
         stale_jobs = sweep_stale(db)
+    from jobs.history_manage import purge_stopped_streams
+    stopped_streams = purge_stopped_streams()
     moment = now()
     # Older enqueue failures were marked terminal without finished_at. The
     # refusal happens immediately after admission, so queued_at is the safe
@@ -198,13 +200,13 @@ def cleanup_expired():
         candidates = db.execute(
             select(Clip.job_id, Job.user_id)
             .join(Job, Job.id == Clip.job_id)
-            .where(Clip.expires_at < moment,
+            .where(Clip.expires_at < moment, Job.kind.in_(("run", "stream")),
                    Job.status.in_(("done", "error", "cancelled")),
                    Job.retention_state == "live")
             .group_by(Clip.job_id, Job.user_id)
         ).all()
         candidates.extend(db.execute(select(Job.id, Job.user_id).where(
-            Job.kind == "run", Job.retention_state == "deleting")).all())
+            Job.kind.in_(("run", "stream")), Job.retention_state == "deleting")).all())
         # Failed, cancelled and empty runs can leave output/<job_id> without
         # ever creating a Clip row. They need the same retention path.
         no_clip_jobs = db.execute(
@@ -212,6 +214,7 @@ def cleanup_expired():
             .join(User, User.id == Job.user_id)
             .where(Job.status.in_(("done", "error", "cancelled")),
                    Job.finished_at.is_not(None), Job.retention_state == "live",
+                   Job.kind.in_(("run", "stream")),
                    ~select(Clip.id).where(Clip.job_id == Job.id).exists())
         ).all()
         plan_days = {}
@@ -332,6 +335,7 @@ def cleanup_expired():
     footage_files = footage.cleanup_expired(
         owner_guard=_footage_owner_cleanup_guard if settings.database_url else None)
     return {"jobs": completed_jobs, "stale_jobs": stale_jobs,
+            "stopped_streams": stopped_streams,
             "history_pruned": history_pruned,
             "objects": removed_objects,
             "folders": removed_folders, "deleted_accounts": deleted_accounts,

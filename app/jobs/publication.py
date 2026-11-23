@@ -9,12 +9,12 @@ import threading
 import uuid
 from datetime import timedelta, timezone
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 
 from auth.sessions import now
 from config import OUTPUT_DIR
 from db import session_factory
-from models import Clip, Job, PublicationItem, User
+from models import Clip, Job, PublicationItem, StreamMoment, User
 
 CLAIM_SECONDS = 120
 PUBLICATION_SECONDS = 30 * 60
@@ -242,6 +242,14 @@ def _reconcile_intents(job_id, kind, record):
             raise RuntimeError("publication_upload_recovery_pending")
 
 
+def _sync_moment(db, item):
+    if item.moment_id is not None and item.state in ("published", "failed", "skipped"):
+        reason = None if item.state == "published" else item.error_kind or "publication_skipped"
+        db.execute(update(StreamMoment).where(StreamMoment.id == item.moment_id,
+            StreamMoment.job_id == item.job_id,
+        ).values(status=item.state, reason=reason))
+
+
 def _rehydrate(db, job, items):
     """Recover Clip commit whose response/item confirmation was lost.
 
@@ -262,6 +270,7 @@ def _rehydrate(db, job, items):
             item.files = {kind: str(row.id) for kind, row in matched.items() if row is not None and row.kind == kind}
             item.state = "published"
             item.claim_token = item.claim_until = None
+            _sync_moment(db, item)
 
 
 def _cleanup_unconfirmed(db, job, items):
@@ -281,6 +290,7 @@ def _cleanup_unconfirmed(db, job, items):
                 db.delete(row)
         item.state = "skipped"
         item.claim_token = item.claim_until = None
+        _sync_moment(db, item)
 
 
 def _publish(claim):
@@ -337,6 +347,7 @@ def _publish(claim):
             item.error_kind = type(error).__name__[:64]
             item.next_attempt_at = now() + timedelta(seconds=min(60, RETRY_SECONDS * 2 ** min(item.attempts - 1, 4)))
         item.claim_token = item.claim_until = None
+        _sync_moment(db, item)
         db.flush()
         items = list(db.scalars(select(PublicationItem).where(PublicationItem.job_id == job_id)))
         _refresh_result(job, items)
@@ -358,11 +369,14 @@ def _discard_excluded(db, job, items, selected):
                 db.delete(row)
         item.state = "skipped"
         item.claim_token = item.claim_until = None
+        _sync_moment(db, item)
 
 
 def finalize(job_id):
     """Finalize only after every active PUT claim is released or expired."""
     from jobs import quota
+    from jobs.stream_store import finalize_limit
+    from models import StreamSession
     with session_factory()() as db:
         current = db.get(Job, job_id)
         if current is None:
@@ -384,7 +398,13 @@ def finalize(job_id):
         data = dict(job.publication_data or {})
         selected = _ordered_items(job, items)
         cancelled = data.get("cancel_requested", False)
-        expired = job.render_finished_at and (stamp - _utc(job.render_finished_at)).total_seconds() >= PUBLICATION_SECONDS
+        if job.kind == "stream":
+            stream = db.get(StreamSession, job.id)
+            expired = (stream is not None and stream.stop_requested_at is not None
+                       and stamp - _utc(stream.stop_requested_at) >= finalize_limit())
+        else:
+            expired = (job.render_finished_at and
+                       (stamp - _utc(job.render_finished_at)).total_seconds() >= PUBLICATION_SECONDS)
         failed = any(item.state == "failed" for item in selected)
         outstanding = any(item.state != "published" for item in selected)
         plot_pending = any(item.kind == "plot" and item.state not in ("published", "failed", "skipped") for item in items)
@@ -399,7 +419,8 @@ def finalize(job_id):
         failure = data.get("failure") or {}
         if cancelled:
             status, failure = "cancelled", {"human": "Задача отменена пользователем", "kind": "", "detail": ""}
-        elif outstanding and (expired or failed) and status == "done":
+        elif (outstanding and (expired or failed) and status == "done"
+              and (job.kind != "stream" or not any(item.state == "published" for item in selected))):
             status, failure = "error", {"kind": "PublicationFailed", "human": "Клипы не сохранились. Минуты возвращены. Запустите снова.", "detail": "publication deadline exceeded" if expired else "required local file unavailable"}
         _cleanup_unconfirmed(db, job, items)
         job.status, job.finished_at = status, stamp

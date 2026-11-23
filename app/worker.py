@@ -2,6 +2,7 @@
 
     py worker.py                 # обе очереди — на машине разработчика
     py worker.py render          # только перерисовка
+    py worker.py stream render gpu   # один воркер пилота лайв-нарезки
     docker compose up worker                  # в пилотном прод-стеке
 
 Почему не голая команда `rq worker`: на Windows её нет. RQ по умолчанию
@@ -17,6 +18,11 @@
 """
 import os
 import sys
+from datetime import datetime, timezone
+
+from redis.exceptions import RedisError
+from rq import SimpleWorker, Worker
+from rq.exceptions import NoSuchJobError
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 for _path in (BASE_DIR, os.path.join(BASE_DIR, "src")):
@@ -26,6 +32,57 @@ for _path in (BASE_DIR, os.path.join(BASE_DIR, "src")):
 from jobs import bus, queue  # noqa: E402
 from obs import journal  # noqa: E402
 from settings import settings  # noqa: E402
+
+
+class StreamQueueOrder:
+    """Alternate short jobs and admit the oldest GPU job after its wait limit."""
+
+    _last_short_queue = None
+
+    def _prioritize(self):
+        targets = {target.name: target for target in self.queues}
+        short = [name for name in (queue.RENDER_QUEUE, queue.STREAM_QUEUE) if name in targets]
+        if short and short[0] == self._last_short_queue:
+            short.reverse()
+        gpu = targets.get(queue.QUEUE_NAME)
+        order = [targets[name] for name in short]
+        if gpu is not None:
+            if not order or self._gpu_overdue(gpu):
+                order.insert(0, gpu)
+            else:
+                order.append(gpu)
+        self._ordered_queues = order
+
+    def _gpu_overdue(self, gpu):
+        try:
+            ids = gpu.get_job_ids(0, 1)
+            if ids:
+                oldest = self.job_class.fetch(ids[0], connection=self.connection)
+                if oldest.enqueued_at is not None:
+                    queued = oldest.enqueued_at
+                    if queued.tzinfo is None:
+                        queued = queued.replace(tzinfo=timezone.utc)
+                    return (datetime.now(timezone.utc) - queued).total_seconds() >= settings.gpu_starvation_seconds
+        except (RedisError, NoSuchJobError):
+            pass
+        return False
+
+    def reorder_queues(self, reference_queue):
+        if reference_queue.name in (queue.RENDER_QUEUE, queue.STREAM_QUEUE):
+            self._last_short_queue = reference_queue.name
+        self._prioritize()
+
+    def dequeue_job_and_maintain_ttl(self, timeout, max_idle_time=None):
+        self._prioritize()
+        return super().dequeue_job_and_maintain_ttl(timeout, max_idle_time)
+
+
+class StreamWorker(StreamQueueOrder, Worker):
+    pass
+
+
+class StreamSimpleWorker(StreamQueueOrder, SimpleWorker):
+    pass
 
 
 def capabilities(names):
@@ -81,8 +138,6 @@ def main():
     if blobs.enabled():
         blobs.ensure_bucket()
 
-    from rq import SimpleWorker, Worker
-
     # Очереди — из командной строки, по порядку важности. Без аргументов
     # воркер берёт обе, перерисовку первой: на машине с одним воркером она
     # иначе не шла бы вовсе. Пилотный прод-стек явно передаёт `render gpu`,
@@ -90,13 +145,19 @@ def main():
     # GPU-операции при этом не совпадают по времени.
     # Отдельный render-worker включается только после замера параллельности.
     names = sys.argv[1:] or [queue.RENDER_QUEUE, queue.QUEUE_NAME]
-    known = {queue.RENDER_QUEUE, queue.QUEUE_NAME}
+    known = {queue.RENDER_QUEUE, queue.QUEUE_NAME, queue.STREAM_QUEUE}
     unknown = [name for name in names if name not in known]
     if unknown:
         print(f"Неизвестные очереди: {', '.join(unknown)}. Есть: {', '.join(sorted(known))}")
         return 1
 
-    worker_class = SimpleWorker if os.name == "nt" else Worker
+    if queue.STREAM_QUEUE in names:
+        if not settings.stream_host_id:
+            print("Для очереди stream задайте PEAKCLIP_STREAM_HOST_ID")
+            return 1
+        worker_class = StreamSimpleWorker if os.name == "nt" else StreamWorker
+    else:
+        worker_class = SimpleWorker if os.name == "nt" else Worker
     worker = worker_class(names, connection=connection)
     caps = capabilities(names)
     bus.register_worker(worker.name, caps)

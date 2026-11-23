@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, Float, ForeignKey, Index, String, Text, text
+from sqlalchemy import Boolean, CheckConstraint, Float, ForeignKey, Index, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db import Base
@@ -18,7 +18,7 @@ STATUSES = ("queued", "running", "publishing", "done", "error", "cancelled")
 # run — прогон; extend — дорезка: новые клипы к готовому прогону и замена
 # клипов в нём (план управления клипами, 2026-10-04). Дорезка — та же задача
 # той же очереди, но у человека в истории её нет: её клипы живут в прогоне.
-KINDS = ("run", "extend")
+KINDS = ("run", "extend", "stream")
 
 
 class Job(Base):
@@ -129,6 +129,7 @@ class Job(Base):
         back_populates="job", cascade="all, delete-orphan")
 
     __table_args__ = (
+        CheckConstraint("kind IN ('run', 'extend', 'stream')", name="kind"),
         # История прогонов в профиле: свои задачи, свежие сверху.
         Index("ix_jobs_user_queued", "user_id", "queued_at"),
         # Один активный прогон на пользователя держит не проверка в коде, а
