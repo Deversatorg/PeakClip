@@ -1296,3 +1296,91 @@ test(`общий сценарий: ${form} сохраняет запрос и и
   }
 });
 }
+
+test('лайв: канал, публикация по одному, остановка и запись в истории', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    await page.route('**/files/**', route => route.abort());
+    const health = { ...fixture('GET /api/health', 'guest').response.body, ok: true, pilotPaused: false, stream: true };
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const source = 'https://www.twitch.tv/demo';
+    const archiveUrl = 'https://www.twitch.tv/videos/123';
+    const job = { ...done.job, job_id: 'live-browser', kind: 'stream', title: 'Live demo',
+      queued_at: '2026-11-20T10:00:00Z', started_at: '2026-11-20T10:00:02Z',
+      params: { platform: 'twitch', mode: 'stream', url: source, max_duration: 45,
+        resolution: '1080p', vertical: 'off', burn_subs: false, subtitle_style: 'tiktok_classic' } };
+    let count = 0, stage = 'watching', launch = null, archive = null;
+    const history = { runId: job.job_id, kind: 'stream', endReason: 'user_stop',
+      title: 'Live demo', sourceUrl: source, platform: 'twitch', status: 'ok',
+      startedAt: job.started_at, vodDurationSec: 0, elapsedSec: 42, clips: [] };
+    const mock = await mockHome(page, site.base, {
+      'GET /api/health': { status: 200, body: health },
+      'GET /api/jobs/active': () => ({ status: 200, body: {
+        job: launch && stage !== 'done' ? { ...job, status: 'running' } : null,
+      } }),
+      'POST /api/jobs': request => {
+        const body = request.postDataJSON();
+        if (body.mode === 'stream') launch = body;
+        else archive = body;
+        return { status: 202, body: { job_id: job.job_id } };
+      },
+      'GET /api/jobs/live-browser': () => ({ status: 200, body: {
+        ...done, run_id: null, job: { ...job, status: stage === 'done' ? 'done' : 'running' },
+        status: stage === 'done' ? 'done' : 'running',
+        clips: Array.from({ length: count }, (_, index) => ({ ...done.clips[0],
+          uid: 'live-clip-' + index, candidate_id: 'live-clip-' + index, title: 'Момент ' + (index + 1),
+          clip: 'clip-' + index + '.mp4', url: '/files/live-browser/clip-' + index + '.mp4' })),
+        progress: { stage, broadcast_elapsed_s: 5025, messages_per_minute: 12, source: 'ok', chat: 'ok',
+          quality: { height: 720, fps: 60, reason: 'no_eligible_1080p' },
+          moments: { found: count, cutting: 0, ready: count, skipped: 0 },
+          ...(stage === 'done' ? { end_reason: 'user_stop', archive: { url: archiveUrl } } : {}) },
+      } }),
+      'POST /api/jobs/live-browser/cancel': () => {
+        stage = 'finishing';
+        return { status: 200, body: { ok: true, status: 'finishing' } };
+      },
+      'GET /api/runs': { status: 200, body: { runs: [history], total: 1, active: null } },
+      'GET /api/runs/active': { status: 200, body: { run: null } },
+      'GET /api/account/storage': { status: 200, body: { outputBytes: 0, cacheBytes: 0, freeBytes: 0 } },
+      'GET /api/auth/legal': { status: 200, body: { published: false } },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="stream"]').check({ force: true });
+    await page.getByLabel('Ссылка на канал').fill(source);
+    await page.locator('#startBtn').click();
+    await page.getByText('1:23:45', { exact: true }).waitFor();
+    assert.equal(launch.density, 10);
+    assert.equal(launch.max_duration, 45);
+    assert.equal(launch.vertical, 'off');
+    count = 1;
+    const first = page.locator('#clipsList .clip').first();
+    await first.waitFor({ state: 'attached' });
+    const firstCard = await first.elementHandle();
+    count = 2;
+    await page.waitForFunction(() => document.querySelectorAll('#clipsList .clip').length === 2);
+    assert.equal(await firstCard.evaluate(node => node.isConnected), true);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.getByText('Ищем моменты в эфире').waitFor();
+    await page.getByRole('button', { name: 'Закончить поиск моментов' }).click();
+    await page.getByText('Завершаем клипы', { exact: true }).waitFor();
+    stage = 'done';
+    await page.getByText('Остановлено вами', { exact: true }).waitFor();
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/api/jobs') && response.request().method() === 'POST'),
+      page.getByRole('button', { name: 'Нарезать ещё и запись эфира?' }).click(),
+    ]);
+    assert.deepEqual([archive.url, archive.mode, archive.source_stream_job_id, archive.resolution, archive.ignore_start],
+      [archiveUrl, 'highlights', job.job_id, '1080p', 0]);
+    await page.goto(site.base + '/profile', { waitUntil: 'domcontentloaded' });
+    await page.getByText(/Лайв · Остановлено вами/).waitFor();
+    assert.deepEqual(mock.errors, []);
+  } finally {
+    await closeBrowserSite(browser, site);
+  }
+});

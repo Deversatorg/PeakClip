@@ -4,6 +4,7 @@
 здесь — часть контракта, а не украшение.
 """
 import re
+import uuid
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -61,6 +62,7 @@ class JobRequest(BaseModel):
     # clip — готовый Twitch Clip по ссылке на него: один ролик, целиком.
     mode: Literal["highlights", "sequential", "clip", "stream"] = Field("highlights", description="Slicing mode")
     density: int = Field(10, description="Live clips per hour")
+    source_stream_job_id: uuid.UUID | None = None
     seq_start: int = Field(0, ge=0, description="Start time in seconds for sequential mode")
     dynamic_duration: bool = Field(
         False, description="Sequential mode only: let a clip run past max_duration "
@@ -72,7 +74,10 @@ class JobRequest(BaseModel):
 
     def launch_params(self):
         # Keep old VOD parameters and idempotency fingerprints stable.
-        return self.model_dump(mode="json", exclude={"density"} if self.mode != "stream" else None)
+        exclude = {"density"} if self.mode != "stream" else set()
+        if self.source_stream_job_id is None:
+            exclude.add("source_stream_job_id")
+        return self.model_dump(mode="json", exclude=exclude)
 
 
 class ClipAddRequest(BaseModel):

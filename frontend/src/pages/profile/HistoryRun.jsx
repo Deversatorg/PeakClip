@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { STREAM_END_LABELS, streamJobLink } from '../../features/run/streamModel';
 import { duration, hms, methodLabel, statusLabel, timeLabel, verticalLabel } from './format';
 import { forceDownload } from '../../download';
 import { downloadUrl } from '../../clipRating.js';
@@ -334,6 +335,7 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
 
         <div className="clipline__body">
           <p className="clipline__title">{clip.title}</p>
+          {clip.alreadyFromLive && <small>{t('stream_already_cut', 'Уже есть из лайва')}</small>}
 
           {/* Отрезок на линии всей записи: где именно в эфире нашёлся момент. */}
           <div
@@ -549,6 +551,8 @@ function HistoryRun({
   // нарезки, но вместо итога — ход прогона, а клипы появляются по одному.
   const liveInfo = run.live || null;
   const isLive = !!liveInfo;
+  const stream = run.kind === 'stream';
+  const streamEnd = stream && !isLive ? STREAM_END_LABELS[run.endReason] || STREAM_END_LABELS.watcher_lost : null;
   const sourceUrl = run.sourceUrl || (run.title && run.title.startsWith('http') ? run.title : null);
   const live = run.clips.filter((clip) => !goneClips.has(clipRef(run.runId, clip.key)));
   const favorites = live.filter((clip) => clip.favorite).length;
@@ -569,10 +573,10 @@ function HistoryRun({
     setClosing(!open && !reducedMotion());
   }
   const listShown = open || closing;
-  const waiting = isLive ? livePlaceholders(run) : 0;
+  const waiting = isLive && !stream ? livePlaceholders(run) : 0;
   // Пока моменты не найдены, клипов не будет ещё долго — но место под них
   // есть сразу: одна заготовка «клипы появятся здесь».
-  const searching = isLive && !liveInfo.stale && liveInfo.stage !== 'cutting' && !run.clips.length;
+  const searching = isLive && !stream && !liveInfo.stale && liveInfo.stage !== 'cutting' && !run.clips.length;
   const hasClips = run.clips.length > 0 || waiting > 0 || searching;
   const stage = isLive ? liveStage(run) : null;
   const stageText = stage ? t(stage[0], stage[1]) : '';
@@ -621,7 +625,11 @@ function HistoryRun({
           </h4>
           {/* Кольцо — только итог прогона. Действий рядом нет: булавка у
               кольца читалась как часть статуса. */}
-          {isLive ? (
+          {isLive && stream ? (
+            <Link className="hbtn hbtn--open" to={streamJobLink(run.runId)}>
+              {liveInfo.stage === 'finishing' ? t('stream_finishing', 'Завершаем клипы') : t('stream_in_progress', 'Идёт')}
+            </Link>
+          ) : isLive ? (
             <span className="prof__status prof__status--live" role="img"
                   aria-label={stageText + (liveInfo.queued ? '' : ` · ${liveInfo.percent}%`)}
                   title={stageText}>
@@ -635,7 +643,12 @@ function HistoryRun({
           )}
         </header>
 
-        {isLive ? (
+        {stream ? (
+          <p className="prof__runmeta">
+            {timeLabel(run.startedAt, lang)} · {t('stream_mode', 'Лайв')}
+            {streamEnd && <>{' · '}{t('stream_end_' + run.endReason, streamEnd[lang === 'ru' ? 0 : 1])}</>}
+          </p>
+        ) : isLive ? (
           <p className="prof__runmeta">
             {timeLabel(run.startedAt, lang)} · {methodLabel(run.reranker, lang)}
             {/* Длина записи известна не сразу: её узнаёт первый шаг прогона. */}
@@ -664,7 +677,7 @@ function HistoryRun({
         {/* Ход прогона: этап теми же словами, что шаги на главной, «клип 3
             из 5» на нарезке и полоса. Полоса — та же величина, что процент
             на главной: два экрана одного прогона не должны спорить. */}
-        {isLive ? (
+        {isLive && !stream ? (
           <div className="prof__live">
             <div className="prof__livehead">
               <span className="prof__livestage">{stageText}</span>
@@ -744,7 +757,7 @@ function HistoryRun({
             <div className="hbar" role="group" aria-label={t('prof_run_actions', 'Действия с нарезкой')}>
               {/* Главная по этому адресу сама вернётся к идущему прогону
                   (useRunController): тот же экран, что был до ухода. */}
-              <Link className="hbtn hbtn--open" to="/#run">
+              <Link className="hbtn hbtn--open" to={stream ? streamJobLink(run.runId) : '/#run'}>
                 <svg className="hicon" width="14" height="14" viewBox="0 0 24 24" fill="none"
                      stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"
                      strokeLinejoin="round" aria-hidden="true">
@@ -752,14 +765,23 @@ function HistoryRun({
                 </svg>
                 <span className="hbtn__label">{t('hist_live_open', 'Открыть прогон')}</span>
               </Link>
-              {liveInfo.stale ? null : (
+              {stream && <button type="button" className="hbtn hbtn--danger"
+                aria-label={t('prof_run_delete', 'Удалить нарезку') + ': ' + displayTitle}
+                onClick={(event) => onDelete(run, displayTitle, event.currentTarget)}>
+                <TrashIcon />
+              </button>}
+              {stream || liveInfo.stale ? null : (
                 <StopButton run={{ ...run, title: displayTitle }} stopping={!!liveInfo.stopping}
                             t={t} onStop={onStop} />
               )}
             </div>
           ) : (
             <>
-              {['error', 'cancelled', 'empty'].includes(run.status) ? (
+              {stream ? (
+                <Link className="hbtn hbtn--open" to={streamJobLink(run.runId)}>
+                  {t('stream_open_ended', 'Открыть лайв')}
+                </Link>
+              ) : ['error', 'cancelled', 'empty'].includes(run.status) ? (
                 <Link className="hbtn hbtn--open prof__retry" to={`/?retryRun=${encodeURIComponent(run.runId)}#run`}>
                   {t('hist_retry_run', 'Повторить с этими настройками')}
                 </Link>
@@ -842,7 +864,7 @@ function HistoryRun({
    нарезок при каждом пересчёте, хотя у большинства ничего не поменялось;
    сравнение по полям и по самим клипам (их объекты переиспользуются)
    отсекает такие пустые перерисовки. */
-const RUN_FIELDS = ['runId', 'title', 'sourceUrl', 'platform', 'status', 'errorMessage', 'errorKind', 'reranker', 'startedAt',
+const RUN_FIELDS = ['runId', 'kind', 'endReason', 'title', 'sourceUrl', 'platform', 'status', 'errorMessage', 'errorKind', 'reranker', 'startedAt',
   'vodDurationSec', 'elapsedSec', 'expiresAt', 'pinned', 'pinnedAt', 'gone', 'liveClips', 'live'];
 
 function sameCard(prev, next) {

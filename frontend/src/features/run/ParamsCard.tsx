@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { rerankerValue, usesChatScan, type RunFormState } from './formModel'
+import { rerankerValue, STREAM_MAX_DURATION, usesChatScan, type RunFormState } from './formModel'
 import { useI18n } from '../../useI18n'
 import { useDevMode } from '../../useDevMode'
 import { useHealth } from './useHealth'
@@ -39,6 +39,7 @@ export default function ParamsCard({ state, onChange, limits = NO_LIMITS }: Prop
   const [revealed, setRevealed] = useState(false)
   const [presetExpanded, setPresetExpanded] = useState(false)
   const scan = usesChatScan(state)
+  const live = state.mode === 'stream'
   const clip = state.platform === 'twitch' && state.mode === 'clip'
   const facesStatus = health.data?.faces_status as { opencv?: boolean; model?: boolean } | undefined
   const asdProblems = health.data?.asd_problems as Record<string, string> | undefined
@@ -83,7 +84,7 @@ export default function ParamsCard({ state, onChange, limits = NO_LIMITS }: Prop
   }
 
   return <>
-    <div className="run-presets">
+    {!live && <div className="run-presets">
       <h3 className="gcard__t">{t('hdr_presets', 'С чего начать')}</h3>
       <div className="presets" id="presets">
         {PRESET_LABELS.map(([id, nameKey, name, metaKey, meta]) => <button key={id} type="button"
@@ -94,17 +95,18 @@ export default function ParamsCard({ state, onChange, limits = NO_LIMITS }: Prop
           <span className="preset__meta">{t(metaKey, meta)}</span>
         </button>)}
       </div>
-    </div>
+    </div>}
 
     <fieldset className={`gcard sketchy${!scan ? ' is-full' : ''}`} id="whatCard">
       <legend className="vh">{t('hdr_what', 'Сколько и какой длины')}</legend>
-      <ModeSelector state={state} onChange={onChange} />
+      <ModeSelector state={state} onChange={onChange} liveEnabled={health.data?.stream === true} />
       {!clip && <h3 className="gcard__t" id="whatTitle">{t('hdr_what', 'Сколько и какой длины')}</h3>}
       <div className="params">
-        {!clip && stepper('top', 'lbl_clips', 'Клипов за прогон', 1, limits.maxClips, 1)}
-        {!clip && stepper('maxDuration', 'lbl_max_dur', 'Максимум на клип', 5, 180, 5)}
+        {live && <p className="metric">{t('stream_density', '10 клипов в час')}</p>}
+        {!clip && !live && stepper('top', 'lbl_clips', 'Клипов за прогон', 1, limits.maxClips, 1)}
+        {!clip && stepper('maxDuration', 'lbl_max_dur', 'Максимум на клип', 5, live ? STREAM_MAX_DURATION : 180, 5)}
       </div>
-      {!clip && <p className="metric metric--sum" id="totalMetric">{t('js_total_up_to', 'Итого до ')}{seconds(clipCount * state.maxDuration)}{t('js_ready_video', ' готового видео')}</p>}
+      {!clip && !live && <p className="metric metric--sum" id="totalMetric">{t('js_total_up_to', 'Итого до ')}{seconds(clipCount * state.maxDuration)}{t('js_ready_video', ' готового видео')}</p>}
       {state.platform === 'youtube' && state.mode === 'sequential' && <label className="tgl seqtl__dyntgl" id="dynTgl">
         <input id="dynamicDuration" type="checkbox" className="vh" checked={state.dynamicDuration}
           onChange={event => onChange({ dynamicDuration: event.currentTarget.checked })} />
@@ -172,10 +174,10 @@ export default function ParamsCard({ state, onChange, limits = NO_LIMITS }: Prop
         </div>
       </div>}
 
-      <div id="formatGroup" className={presetExpanded || revealed && chosen('resolution') && (!scan || chosen('cutQuality')) ? '' : 'hidden'}>
+      <div id="formatGroup" className={live || presetExpanded || revealed && chosen('resolution') && (!scan || chosen('cutQuality')) ? '' : 'hidden'}>
         <p className="gcard__label" id="vertLabel">{t('lbl_format', 'Формат видео')}</p>
         <div className="opts" id="vertOpts" role="radiogroup" aria-labelledby="vertLabel">
-          {(['off', 'blur', 'crop', 'auto'] as const).map((value, i) => <label className="opt" key={value}>
+          {(['off', 'blur', 'crop', 'auto'] as const).map((value, i) => (live && value !== 'off' && value !== 'crop') ? null : <label className="opt" key={value}>
             <input type="radio" name="vertical" value={value} className="vh" checked={state.vertical === value}
               onChange={() => selectLook('vertical', value)} />
             <span className="opt__box sketchy"><span className="opt__name">{t(['opt_raw_n', 'opt_blur_n', 'opt_crop_n', 'opt_auto_n'][i], ['Как есть', 'Размытые поля', 'Обрезка по центру', 'Автоматически'][i])}</span>
@@ -189,7 +191,7 @@ export default function ParamsCard({ state, onChange, limits = NO_LIMITS }: Prop
         <span className="tgl__sw" aria-hidden="true" />
         <span className="tgl__txt">{t('tgl_credit_n', 'Указать автора')}<small id="sourceCreditHint">{t('tgl_credit_h', 'Добавить автора источника к клипу')}</small></span>
       </label>
-      {faceWarning && <p className="subs-warn" id="facesWarn" role="status">{faceWarning}</p>}
+      {!live && faceWarning && <p className="subs-warn" id="facesWarn" role="status">{faceWarning}</p>}
       {health.data?.asr === false && <div id="subsGroup">
         <p className="subs-note" id="subsNote">{t('note_subs_after', 'Субтитры настраиваются у каждого клипа после нарезки.')}</p>
         <p className="subs-warn" id="subsWarn" role="status">{t('js_asr_unavailable', 'Распознавание речи не установлено в этой сборке, поэтому субтитров не будет.')}</p>

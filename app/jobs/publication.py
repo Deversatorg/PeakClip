@@ -431,6 +431,9 @@ def finalize(job_id):
         quota.settle_in_session(db, job.id, status, job.progress,
                                 clips=len((job.result or {}).get("clips") or []),
                                 seconds=job.render_seconds or 0)
+        from jobs.deletion_tasks import delete_stopped_stream
+
+        delete_stopped_stream(db, job)
         db.commit()
         return True
 
@@ -445,4 +448,7 @@ def run_once():
     if claim:
         _publish(claim)
         finished += bool(finalize(claim[1]))
-    return bool(claim or finished)
+    from jobs.deletion_tasks import process_new_stream_deletion
+
+    removed = process_new_stream_deletion()
+    return bool(claim or finished or removed)

@@ -16,6 +16,9 @@ import { useQuota } from './useQuota'
 import { useRunStore } from './useRunStore'
 import type { WatchEvent } from './jobWatch'
 
+export const LOG_LIMIT = 500
+export const appendLog = (previous: string[], lines: string[]) => [...previous, ...lines].slice(-LOG_LIMIT)
+
 export type RunNote = 'live' | 'resumed' | 'conflict' | 'finished' | null
 
 /** React owns the launch and status UI. RunStore owns discovery and one poller;
@@ -46,7 +49,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
   const onWatch = useCallback((event: WatchEvent) => {
     if (event.kind === 'snapshot') {
       setWatchEvent(null)
-      if (event.data.log_lines?.length) setLogs(previous => [...previous, ...event.data.log_lines])
+      if (event.data.log_lines?.length) setLogs(previous => appendLog(previous, event.data.log_lines))
       results.snapshot(event.jobId, event.data)
       if (['done', 'error', 'cancelled'].includes(event.data.status)) {
         results.settle(event.jobId, event.data)
@@ -61,9 +64,9 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     }
   }, [refreshQuota, results])
 
-  const watch = useCallback((jobId: string, startedAt: string | null, kind: RunNote) => {
+  const watch = useCallback((jobId: string, startedAt: string | null, kind: RunNote, jobKind: ActiveJob['kind']) => {
     watchStop.current?.()
-    watchStop.current = runStore.watch(jobId, startedAt, onWatch)
+    watchStop.current = runStore.watch(jobId, startedAt, onWatch, jobKind)
     setNote(kind)
     setWatchEvent(null)
     setCancelling(false)
@@ -72,11 +75,22 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     void runStore.tick()
   }, [onWatch])
 
-  const restore = useCallback((job: ActiveJob, kind: RunNote) => {
-    if (job.kind === 'extend') return
+  const restore = useCallback(async (job: ActiveJob, kind: RunNote, current: () => boolean) => {
+    if (job.kind === 'extend') {
+      if (!job.parent_id) return
+      // Extensions keep the launcher locked while the editor displays their parent.
+      const parent = await fetchJob(job.parent_id)
+      if (!current() || parent.kind !== 'snapshot') return
+      results.reset({ platform: parent.data.job?.params?.platform,
+        burnSubs: parent.data.job?.params?.burn_subs, vertical: parent.data.job?.params?.vertical })
+      setLogs(appendLog([], parent.data.log_lines || []))
+      results.snapshot(job.parent_id, parent.data)
+      results.settle(job.parent_id, parent.data)
+      return
+    }
     results.reset({ platform: job.params?.platform, burnSubs: job.params?.burn_subs,
       vertical: job.params?.vertical })
-    watch(job.job_id, job.started_at || job.queued_at, kind)
+    watch(job.job_id, job.started_at || job.queued_at, kind, job.kind)
   }, [watch, results])
 
   useEffect(() => {
@@ -95,44 +109,35 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     }
     void runStore.recover().then(async recovered => {
       if (!mounted || runStore.getSnapshot().epoch !== epoch) return
+      const current = () => mounted && runStore.getSnapshot().epoch === epoch
       if (recovered.kind === 'active') {
-        if (recovered.job.kind === 'extend' && recovered.job.parent_id) {
-          // An extension is a separate active job. Its parent already owns the
-          // clips, so restore that finished run while the extension keeps the
-          // start button locked and the editor polls for newly added clips.
-          const parentId = recovered.job.parent_id
-          const parent = await fetchJob(parentId)
-          if (!mounted || runStore.getSnapshot().epoch !== epoch || parent.kind !== 'snapshot') return
-          results.reset({ platform: parent.data.job?.params?.platform,
-            burnSubs: parent.data.job?.params?.burn_subs, vertical: parent.data.job?.params?.vertical })
-          setLogs(parent.data.log_lines || [])
-          results.snapshot(parentId, parent.data)
-          results.settle(parentId, parent.data)
-          return
-        }
-        restore(recovered.job, 'resumed')
+        await restore(recovered.job, 'resumed', current)
         return
       }
-      if (recovered.kind !== 'finished') return
-      const reply = await fetchJob(recovered.jobId)
+      const linkedStream = new URLSearchParams(window.location.search).get('streamJob')
+      const jobId = linkedStream || (recovered.kind === 'finished' ? recovered.jobId : null)
+      if (!jobId) return
+      const reply = await fetchJob(jobId)
       if (!mounted || runStore.getSnapshot().epoch !== epoch || reply.kind !== 'snapshot') return
+      if (linkedStream && reply.data.job?.kind !== 'stream') return
       if (!['done', 'error', 'cancelled'].includes(reply.data.status)) {
-        restore({ ...(reply.data.job || {}), job_id: recovered.jobId } as ActiveJob, 'resumed')
+        await restore({ ...(reply.data.job || {}), job_id: jobId } as ActiveJob, 'resumed', current)
         return
       }
       results.reset({ platform: reply.data.job?.params?.platform,
         burnSubs: reply.data.job?.params?.burn_subs, vertical: reply.data.job?.params?.vertical })
-      setLogs(reply.data.log_lines || [])
-      runStore.adopt(recovered.jobId, reply.data)
-      results.snapshot(recovered.jobId, reply.data)
-      results.settle(recovered.jobId, reply.data)
+      setLogs(appendLog([], reply.data.log_lines || []))
+      runStore.adopt(jobId, reply.data)
+      results.snapshot(jobId, reply.data)
+      results.settle(jobId, reply.data)
       setNote('finished')
-      runStore.forget(recovered.jobId)
+      runStore.forget(jobId)
     }).catch(() => { /* Missing recovery is retried by RunStore discovery. */ })
     return () => { mounted = false; watchStop.current?.(); watchStop.current = null }
   }, [restore, run.epoch, results])
 
-  const ready = Boolean(form.platform) && canStart({ healthReady: health.status === 'ready',
+  const liveEnabled = health.data?.stream === true
+  const ready = Boolean(form.platform) && (form.mode !== 'stream' || liveEnabled) && canStart({ healthReady: health.status === 'ready',
     sending, watching: run.active, quotaBlocked: !!quota.quotaBlock })
 
   const showFailure = useCallback((result: LaunchResult) => {
@@ -160,32 +165,46 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
       if (decision.action !== 'show') return
       setResend(decision.resend === true)
       const text = decision.quota ? quota.quotaRefusal(result.reply.kind === 'refused' ? result.reply.detail : null)
-        : result.reply.kind === 'refused' ? errorText(t, result.reply.detail) : ''
+        : result.reply.kind === 'refused' && !decision.key.startsWith('stream_') ? errorText(t, result.reply.detail) : ''
       setError(decision.retryAfter !== undefined
         ? t(decision.key, decision.fallback).replace('{seconds}', String(decision.retryAfter))
         : text || decision.detail || t(decision.key || 'err_start', decision.fallback))
     }
   }, [t, quota, healthStore])
 
-  const launch = useCallback(async () => {
-    if (sendingRef.current || !ready) return
+  const submitForm = useCallback(async (input: RunFormState) => {
+    if (sendingRef.current || runStore.getSnapshot().active || health.status !== 'ready') return
     sendingRef.current = true
     setSending(true)
     setError(null)
     setResend(false)
     const snapshot = runStore.getSnapshot()
     try {
-      const result = await startRun(form, { epoch: snapshot.epoch,
+      const result = await startRun(input, { epoch: snapshot.epoch,
         currentEpoch: () => runStore.getSnapshot().epoch, owner: snapshot.owner,
-        actor: null, quotaBlock: quota.quotaBlock, devMode, staged,
+        actor: null, quotaBlock: input.sourceStreamJobId ? '' : quota.quotaBlock, devMode, staged,
         headers: devHeaders() as Record<string, string>,
       })
       if (result.kind === 'accepted') {
-        results.reset({ platform: result.body.platform, vertical: result.body.vertical })
-        watch(result.jobId, null, 'live')
+        results.reset({ platform: result.body.platform, vertical: result.body.vertical, burnSubs: result.body.burn_subs })
+        watch(result.jobId, null, 'live', result.body.mode === 'stream' ? 'stream' : 'run')
       } else if (result.kind === 'existing') {
+        const current = () => runStore.getSnapshot().epoch === snapshot.epoch
+        if (result.jobKind && result.jobKind !== 'extend') {
+          const state = await fetchJob(result.jobId)
+          if (!current()) return
+          if (state.kind === 'snapshot' && state.data.job) {
+            if (['done', 'error', 'cancelled'].includes(state.data.status)) {
+              results.reset({ platform: state.data.job.params?.platform, vertical: state.data.job.params?.vertical })
+              runStore.adopt(result.jobId, state.data)
+              results.settle(result.jobId, state.data)
+            } else await restore(state.data.job, 'conflict', current)
+            return
+          }
+        }
         const recovered = await runStore.recover({ fresh: true })
-        if (recovered.kind === 'active') restore(recovered.job, 'conflict')
+        if (!current()) return
+        if (recovered.kind === 'active') await restore(recovered.job, 'conflict', current)
         else setError(t('js_run_uncertain', 'Задание уже запущено. Обновите страницу, чтобы увидеть его.'))
       } else if (result.kind === 'signin') window.dispatchEvent(new CustomEvent('peakclip:need-account'))
       else if (result.kind !== 'stale') showFailure(result)
@@ -193,7 +212,9 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
       sendingRef.current = false
       setSending(false)
     }
-  }, [ready, form, quota.quotaBlock, devMode, staged, watch, restore, showFailure, t, results])
+  }, [health.status, quota.quotaBlock, devMode, staged, watch, restore, showFailure, t, results])
+
+  const launch = useCallback(() => { if (ready) void submitForm(form) }, [ready, form, submitForm])
 
   const cancel = useCallback(async () => {
     const jobId = runStore.getSnapshot().jobId
@@ -209,7 +230,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     setCancelError(t('err_cancel_failed', 'Остановить не получилось: сервер не ответил. Попробуйте ещё раз.'))
   }, [cancelling, t])
 
-  return { run, ready, sending, cancelling, error, resend, note, watchEvent, logs, cancelError,
+  return { run, ready, sending, cancelling, error, resend, note, watchEvent, logs, cancelError, submitForm,
     healthNote: healthNotice(health, t),
     quotaHint: quota.hint?.text || null, limits: quota.limits, launch, cancel, setStaged,
   }

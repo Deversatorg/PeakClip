@@ -1,7 +1,10 @@
 import type { JobRequestBody } from '../../shared/api/jobTypes'
 
 export type Platform = JobRequestBody['platform']
-export type FormMode = 'highlights' | 'sequential' | 'clip'
+export type FormMode = JobRequestBody['mode']
+export const STREAM_DENSITY = 10
+export const STREAM_MAX_DURATION = 60
+export const supportsStream = (platform: string) => platform === 'twitch' || platform === 'kick'
 export type Method = 'off' | 'local_ml_only' | 'local_ml' | 'heuristic' | 'ollama'
 
 /** Values entered by the person; no DOM, network, or translation state lives here. */
@@ -27,6 +30,9 @@ export interface RunFormState {
   dynamicDuration: boolean
   sourceCredit: boolean
   audioLanguage?: string | null
+  sourceStreamJobId?: string
+  burnSubs?: boolean
+  subtitleStyle?: string
 }
 
 // Новая форма стартует с умного отбора и автоматического кадра (P). Старая
@@ -40,11 +46,12 @@ export const DEFAULT_FORM: RunFormState = {
 }
 
 export const usesChatScan = (state: Pick<RunFormState, 'platform' | 'mode'>): boolean =>
-  state.platform !== 'youtube' && !(state.platform === 'twitch' && state.mode === 'clip')
+  state.mode !== 'stream' && state.platform !== 'youtube' && !(state.platform === 'twitch' && state.mode === 'clip')
 
 export const jobMode = (state: Pick<RunFormState, 'platform' | 'mode'>): FormMode =>
-  state.platform === 'youtube'
-    ? state.mode === 'clip' ? 'highlights' : state.mode
+  state.mode === 'stream' ? supportsStream(state.platform) ? 'stream' : 'highlights'
+    : state.platform === 'youtube'
+      ? state.mode === 'clip' ? 'highlights' : state.mode
     : state.platform === 'twitch' && state.mode === 'clip' ? 'clip' : 'highlights'
 
 export function reduceForm(state: RunFormState, patch: Partial<RunFormState>): RunFormState {
@@ -52,6 +59,16 @@ export function reduceForm(state: RunFormState, patch: Partial<RunFormState>): R
   if (patch.platform !== undefined && patch.platform !== state.platform &&
     ((next.platform !== 'youtube' && next.mode === 'sequential') ||
      (next.platform !== 'twitch' && next.mode === 'clip'))) next.mode = 'highlights'
+  if (next.mode === 'stream') {
+    if (!supportsStream(next.platform)) next.mode = 'highlights'
+    else {
+      next.maxDuration = Math.min(STREAM_MAX_DURATION, next.maxDuration)
+      if (next.vertical !== 'crop') next.vertical = 'off'
+      next.resolution ||= '1080p'
+    }
+  }
+  if (patch.url !== undefined && patch.url !== state.url || patch.platform !== undefined && patch.platform !== state.platform)
+    next.sourceStreamJobId = undefined
   return next
 }
 
@@ -77,7 +94,7 @@ export function syncMethod(state: RunFormState, devMode: boolean, localMlOk: boo
 }
 
 export function rerankerValue(state: Pick<RunFormState, 'platform' | 'mode' | 'method' | 'dualCut'>, devMode: boolean): Method {
-  if (state.platform === 'youtube' || (state.platform === 'twitch' && state.mode === 'clip')) return 'off'
+  if (!usesChatScan(state)) return 'off'
   return state.method === 'local_ml_only' && devMode && state.dualCut ? 'local_ml' : state.method
 }
 
@@ -118,6 +135,7 @@ export type FormIssue = { field: 'url' | 'looks' | 'candidateCount' | 'seqStartT
 
 export function validateForm(state: RunFormState, devMode: boolean): FormIssue | null {
   if (!state.url.trim()) return { field: 'url', key: 'err_no_url' }
+  if (state.mode === 'stream' && state.maxDuration < 5) return { field: 'looks', key: 'stream_duration_range' }
   const missing: NonNullable<FormIssue['missing']> = []
   if (!state.resolution) missing.push('resolution')
   if (usesChatScan(state) && !state.cutQuality) missing.push('cutQuality')
@@ -139,15 +157,20 @@ export function canStart(state: { healthReady: boolean; sending: boolean; watchi
 
 export function buildJobBody(state: RunFormState, devMode: boolean,
   staged: { available: boolean; allowed: boolean } | null): JobRequestBody {
+  const live = jobMode(state) === 'stream'
   return {
+    ...(live ? { density: STREAM_DENSITY } : {}),
+    ...(state.sourceStreamJobId && !live ? { source_stream_job_id: state.sourceStreamJobId } : {}),
+    ...(state.burnSubs !== undefined ? { burn_subs: state.burnSubs } : {}),
+    ...(state.subtitleStyle ? { subtitle_style: state.subtitleStyle } : {}),
     url: state.url.trim(), top: state.platform === 'twitch' && state.mode === 'clip' ? 1 : state.top,
     candidate_count: state.candidateCount, reranker: rerankerValue(state, devMode),
     model_track: modelTrackValue(state, devMode, staged), comparison_mode: false,
-    max_duration: state.maxDuration,
+    max_duration: live ? Math.min(STREAM_MAX_DURATION, state.maxDuration) : state.maxDuration,
     ignore_start: state.platform === 'youtube' ? 0 : state.ignoreStart,
     ignore_end: state.platform === 'youtube' ? 0 : state.ignoreEnd,
     delay_compensation: state.delay, use_asr: true, refine: state.cutQuality === 'deep',
-    vertical: state.vertical, resolution: state.resolution, asr_model: 'large-v3-turbo',
+    vertical: live && state.vertical !== 'crop' ? 'off' : state.vertical, resolution: state.resolution, asr_model: 'large-v3-turbo',
     platform: state.platform as Platform, mode: jobMode(state), seq_start: state.seqStart,
     dynamic_duration: state.dynamicDuration, source_credit: state.sourceCredit,
     audio_language: state.audioLanguage,

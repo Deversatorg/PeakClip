@@ -28,6 +28,7 @@ function clipMode(input: QuotaInput) {
 }
 
 function sourceLooksValid(input: QuotaInput) {
+  if (input.mode === 'stream') return false
   const url = input.url.trim()
   if (input.platform === 'youtube') return /(youtube\.com|youtu\.be)/i.test(url)
   if (input.platform === 'kick') {
@@ -125,7 +126,7 @@ export function useQuota(input: QuotaInput) {
     ? { start: 0, end: 0 }
     : { start: Number(ignoreStart) || 0, end: Number(ignoreEnd) || 0 },
   [platform, mode, urlValue, ignoreStart, ignoreEnd])
-  const hint = useMemo(() => quotaHint(quota, duration, ignore, t, lang), [quota, duration, ignore, t, lang])
+  const hint = useMemo(() => mode === 'stream' ? null : quotaHint(quota, duration, ignore, t, lang), [mode, quota, duration, ignore, t, lang])
   // Ответ без тарифа (пустой, неполный) — форма без потолков, а не падение страницы.
   const plan = quota && !quota.unlimited ? quota.plan : null
   const limits = plan && Number.isFinite(plan.maxClips) && Number.isFinite(plan.maxHeight)

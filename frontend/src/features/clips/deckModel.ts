@@ -47,7 +47,7 @@ export function clipSignature(c: Clip): string {
     stablePart(c.subtitle_url), c.subtitle_style, c.subtitle_lines, c.duration_s,
     c.event_time, c.boundary_source, c.chat_rank, c.ml_rank,
     JSON.stringify(c.title_style || null), JSON.stringify(c.color_grade || null),
-    c.title || c.clip || '', !!c.restorable].join('|')
+    c.title || c.clip || '', !!c.restorable, c.already_from_live === true].join('|')
 }
 
 /* Шапка группы. Заголовки и пояснения были написаны строками прямо в разметке

@@ -10,6 +10,7 @@ const RECHECK_MS = 10_000
 export interface RunState {
   active: boolean
   jobId: string | null
+  jobKind: ActiveJob['kind'] | null
   status: string | null
   percent: number | null
   snapshot: JobStatus | null
@@ -54,7 +55,7 @@ export const browserDeps: StoreDeps = {
 }
 
 export const emptyRunState: RunState = {
-  active: false, jobId: null, status: null, percent: null, snapshot: null,
+  active: false, jobId: null, jobKind: null, status: null, percent: null, snapshot: null,
   startedAt: null, owner: null, epoch: 0, logFrom: 0, failures: 0, title: null, ended: null,
 }
 
@@ -132,6 +133,7 @@ export class RunStore {
     if (this.watcher.id) return // ответ профиля не вправе завершить наблюдение главной
     if (!detail.active && detail.jobId && this.state.jobId && detail.jobId !== this.state.jobId) return
     this.publish({ active: !!detail.active, jobId: detail.active ? detail.jobId || null : null,
+      jobKind: detail.active && detail.jobId === this.state.jobId ? this.state.jobKind : null,
       status: detail.active ? this.state.status : null })
     this.scheduleDiscovery()
   }
@@ -190,14 +192,14 @@ export class RunStore {
       this.lastDiscovery = { epoch, at: Date.now(), reply }
       if (reply.kind === 'failed' && reply.status === 401) this.deps.signedOut()
       if (!this.watcher.id) {
-        if (reply.kind === 'job') this.publish({ active: true, jobId: reply.job.job_id,
+        if (reply.kind === 'job') this.publish({ active: true, jobId: reply.job.job_id, jobKind: reply.job.kind,
           status: reply.job.status || null, startedAt: reply.job.started_at || reply.job.queued_at || null,
           title: reply.job.title || (reply.job.job_id === this.state.jobId ? this.state.title : null), ended: null })
         else if ((reply.kind === 'none' || (reply.kind === 'failed' && reply.reason === 'status')) &&
           !(this.state.snapshot && this.state.status && isTerminalJob(this.state.status))) {
           // Только «идущего нет» означает конец прогона; отказ (например, 401) — нет.
           const ended = reply.kind === 'none' && this.state.active && this.state.jobId ? this.state.jobId : this.state.ended
-          this.publish({ active: false, jobId: null, status: null, percent: null, snapshot: null, title: null, ended })
+          this.publish({ active: false, jobId: null, jobKind: null, status: null, percent: null, snapshot: null, title: null, ended })
         }
         this.scheduleDiscovery()
       }
@@ -227,10 +229,11 @@ export class RunStore {
     return jobId ? { kind: 'finished', jobId } : { kind: 'none' }
   }
 
-  watch(jobId: string, startedAt: string | null, listener: (event: WatchEvent) => void): () => void {
+  watch(jobId: string, startedAt: string | null, listener: (event: WatchEvent) => void,
+    jobKind: ActiveJob['kind'] | null = null): () => void {
     this.discoveryController?.abort()
     this.legacyListener = listener
-    this.publish({ active: true, jobId, status: 'queued', percent: null, snapshot: null,
+    this.publish({ active: true, jobId, jobKind, status: 'queued', percent: null, snapshot: null,
       startedAt, logFrom: 0, failures: 0, title: jobId === this.state.jobId ? this.state.title : null, ended: null })
     this.attach()
     this.watcher.start(jobId, this.state.epoch)
@@ -268,7 +271,7 @@ export class RunStore {
 
   adopt(jobId: string, data: JobStatus): void {
     this.stopWatching()
-    this.publish({ active: !isTerminalJob(data.status), jobId, status: data.status,
+    this.publish({ active: !isTerminalJob(data.status), jobId, jobKind: data.job?.kind ?? null, status: data.status,
       percent: data.progress?.percent ?? null, snapshot: data, logFrom: data.log_total || 0 })
   }
 
@@ -285,7 +288,8 @@ export class RunStore {
   private onWatch(event: WatchEvent): void {
     if (event.kind === 'snapshot') {
       this.publish({ active: !isTerminalJob(event.data.status), jobId: event.jobId,
-        status: event.data.status, percent: event.data.progress?.percent ?? null,
+        status: event.data.status, jobKind: event.data.job?.kind ?? this.state.jobKind,
+        percent: event.data.progress?.percent ?? null,
         snapshot: event.data, logFrom: event.data.log_total ?? this.watcher.cursor, failures: 0,
         startedAt: this.state.startedAt || event.data.job?.started_at || event.data.job?.queued_at || null,
         title: this.state.title || event.data.job?.title || null })

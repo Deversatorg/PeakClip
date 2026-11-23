@@ -308,3 +308,13 @@ it('P feaa8bb: 401 опроса или поиска просит перечит�
   await store.tick()
   expect(signedOut).toHaveBeenCalledTimes(2)
 })
+
+it('recovers a live job and retains its kind during the first poll', async () => {
+  const live = { ...job, kind: 'stream' } as ActiveJob
+  const store = makeStore({ active: async () => ({ kind: 'job', job: live }) })
+  expect(await store.recover()).toEqual({ kind: 'active', job: live })
+  expect(store.getSnapshot().jobKind).toBe('stream')
+  store.watch(live.job_id, null, () => undefined, live.kind)
+  await store.tick()
+  expect(store.getSnapshot().jobKind).toBe('stream')
+})

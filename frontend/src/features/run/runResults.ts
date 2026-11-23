@@ -14,6 +14,7 @@ import type { EditorRunSnapshotStore, RunClip } from './editorRunSnapshot'
 export interface RunReply {
   status?: string | null
   run_id?: string | null
+  job?: { kind?: string }
   run_status?: string | null
   plot_url?: string | null
   clips?: (RunClip & { subtitle_lines?: unknown; vertical_url?: string | null; vertical_mode?: string | null })[] | null
@@ -64,10 +65,11 @@ export function createRunResults(ports: RunResultsPorts) {
     }
     snapshot.setJob(jobId)
     if (data.run_id) runId = data.run_id
+    else if (data.job?.kind === 'stream') runId = jobId
     const progress = data.progress || {}
     if (progress.vod && progress.vod.duration) ports.peaks.setVodDuration(progress.vod.duration)
     if (progress.signal) ports.peaks.setSignal(progress.signal)
-    if (progress.moments) ports.peaks.setMoments(progress.moments)
+    if (data.job?.kind !== 'stream' && progress.moments) ports.peaks.setMoments(progress.moments)
     if (!Array.isArray(data.clips)) return
     // Пока нарезка идёт, клипы перерисовываются, только когда их стало больше
     // или меньше: каждый опрос перерисовывать незачем.

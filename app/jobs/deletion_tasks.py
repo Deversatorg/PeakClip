@@ -36,11 +36,12 @@ def schedule_clip(db, job, keys, record, bytes_pending=0):
     return task.id
 
 
-def schedule_run(db, job, children, bytes_pending=0):
+def schedule_run(db, job, children, bytes_pending=0, *, immediate=False):
     task = DeletionTask(kind="run", user_id=job.user_id, job_id=job.id,
                         payload={"bucket": settings.storage_bucket or "",
                                  "target_id": blobs.target_id(),
                                  "children": [str(child) for child in children],
+                                 **({"immediate": True} if immediate else {}),
                                  "bytes": int(bytes_pending)})
     db.add(task)
     db.flush()
@@ -117,6 +118,31 @@ def process_one(task_id):
         db.delete(task)
         db.commit()
         return result
+
+
+def delete_stopped_stream(db, job):
+    """Queue removal atomically with the terminal transition of a deleted stream."""
+    from models import Clip
+    from jobs.stream_status import deletion_requested
+
+    if not deletion_requested(job):
+        return
+    db.flush()
+    byte_count = db.scalar(select(func.coalesce(func.sum(Clip.bytes), 0)).where(Clip.job_id == job.id))
+    schedule_run(db, job, (), bytes_pending=byte_count, immediate=True)
+    db.delete(job)
+
+
+def process_new_stream_deletion():
+    """The publisher handles new intents; the hourly cleaner handles retries."""
+    from db import session_factory
+
+    with session_factory()() as db:
+        task = db.scalar(select(DeletionTask.id).where(
+            DeletionTask.kind == "run", DeletionTask.last_attempt_at.is_(None),
+            DeletionTask.payload["immediate"].as_boolean().is_(True),
+        ).order_by(DeletionTask.created_at, DeletionTask.id).limit(1))
+    return task is not None and process_one(task) is not None
 
 
 def retry_pending(limit=100):

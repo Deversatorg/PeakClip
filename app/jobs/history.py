@@ -158,7 +158,8 @@ def _run(job, clips, progress=None, ratings=None):
     favorites = set(getattr(job, "favorite_clips", None) or [])
     return {
         "runId": str(job.id),
-        **({"kind": "stream"} if getattr(job, "kind", "run") == "stream" else {}),
+        **({"kind": "stream", "endReason": (job.facts or {}).get("end_reason")}
+           if getattr(job, "kind", "run") == "stream" else {}),
         "vodId": job.vod_id,
         "platform": job.platform,
         "title": _resolve_title(job, clips, vod),
@@ -184,6 +185,7 @@ def _run(job, clips, progress=None, ratings=None):
             # Оценка беты (jobs/clip_feedback) или null — ещё не оценён.
             "rating": ratings.get(clip_files.clip_key(clip)),
             "candidateId": clip.get("candidate_id") or clip.get("clip"),
+            **({"alreadyFromLive": True} if clip.get("already_from_live") is True else {}),
             "atSec": _seconds(clip.get("event_time")),
             "durationSec": float(clip.get("duration_s") or 0),
             "title": clip.get("title") or "",
@@ -215,8 +217,10 @@ def _finished_runs(user):
     отдельной строкой истории не бывает — человек нарезал одну запись.
     """
     from models import Job
+    from jobs.stream_status import visible_job
+
     return select(Job).where(Job.user_id == user.id, Job.status.in_(FINISHED),
-                             Job.kind.in_(("run", "stream")))
+                             Job.kind.in_(("run", "stream")), visible_job())
 
 
 def count_for(user):
@@ -333,12 +337,13 @@ def active_run(user):
     from jobs import bus
     from jobs.sweeper import sweep_stale
     from models import Clip, Job
+    from jobs.stream_status import visible_job
 
     with _session() as db:
         sweep_stale(db)
         job = db.execute(
             select(Job).where(Job.user_id == user.id, Job.kind.in_(("run", "stream")),
-                              Job.status.in_(ACTIVE))
+                              Job.status.in_(ACTIVE), visible_job())
             .order_by(Job.queued_at.desc()).limit(1)
         ).scalar_one_or_none()
         if job is None:

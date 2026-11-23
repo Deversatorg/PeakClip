@@ -602,8 +602,8 @@ class StreamCutTests(StreamPostgresTestCase):
         self.assertEqual(response.status_code, 202, response.text)
         self.assertEqual(response.json()["status"], "finishing")
         self.pending(ready, "skipped", reason="aborted")
-        result = client.get(f"/api/jobs/{job}").json()
-        self.assertEqual(result["progress"]["moments"]["skip_reasons"], {"aborted": 1})
+        self.assertEqual(client.get(f"/api/jobs/{job}").status_code, 404)
+        self.assertIsNone(client.get("/api/runs/active").json()["run"])
         with self.factory() as db:
             self.assertTrue(db.get(self.Moment, ready).abort)
         self.assertEqual(history_manage.purge_stopped_streams(), 0)
@@ -612,7 +612,9 @@ class StreamCutTests(StreamPostgresTestCase):
             self.store.finish_recording(db, job, token, record_head_s=80, reason="user_stop")
             self.store.release_session(db, job, token)
             self.store.recover(db, self.host)
-        self.assertEqual(history_manage.purge_stopped_streams(), 1)
+        self.assertTrue(blobs.client().list_objects_v2(Bucket=bucket)["KeyCount"])
+        self.assertTrue(self.publication.run_once())
+        self.assertEqual(history_manage.purge_stopped_streams(), 0)
         self.assertFalse(blobs.client().list_objects_v2(Bucket=bucket)["KeyCount"])
         self.assertEqual(client.get(f"/api/runs/{job}").status_code, 404)
 

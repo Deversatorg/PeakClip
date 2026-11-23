@@ -557,6 +557,10 @@ def _run_pipeline(url, params, job_id, output_dir):
         if upload_pool is not None:
             with timings.track("upload"):
                 upload_pool.shutdown(wait=True)
+    if request.source_stream_job_id and result.get("clips"):
+        from jobs.stream_archive import mark_archive_clips
+
+        mark_archive_clips(job_id, request, result["clips"])
     if remote:
         if staging_errors:
             raise staging_errors[0]

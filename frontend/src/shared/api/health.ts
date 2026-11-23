@@ -4,6 +4,7 @@ export interface Health {
   ok: boolean
   pilotPaused: boolean
   auth?: boolean
+  stream?: boolean
   [key: string]: unknown
 }
 

@@ -14,6 +14,19 @@ function renderCard(state: RunFormState = DEFAULT_FORM, onChange = vi.fn(), onSu
 }
 
 describe('SourceCard', () => {
+  it.each(['twitch', 'kick'] as const)('offers live when enabled on %s and asks for a channel', platform => {
+    const state = { ...DEFAULT_FORM, platform }
+    const change = vi.fn()
+    const view = render(<ModeSelector state={state} onChange={change} />)
+    expect(screen.queryByText('Лайв')).toBeNull()
+    view.rerender(<ModeSelector state={state} onChange={change} liveEnabled />)
+    fireEvent.click(screen.getByText('Лайв'))
+    expect(change).toHaveBeenCalledWith({ mode: 'stream' })
+    view.unmount()
+    renderCard({ ...state, mode: 'stream' })
+    expect(screen.getByLabelText('Ссылка на канал')).toBeInTheDocument()
+  })
+
   it('shows the platform gate until a controlled platform is selected', () => {
     const { onChange, store } = renderCard()
     expect(screen.getByText('Выбери платформу выше, чтобы настроить нарезку.')).toBeInTheDocument()

@@ -3,13 +3,21 @@ import math
 import re
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 import sources
-from models import StreamMoment, StreamSession
+from models import Job, StreamMoment, StreamSession
 
 TERMINAL = ("done", "error", "cancelled")
 HEALTH = ("ok", "reconnecting", "offline")
+
+
+def deletion_requested(job):
+    return job.kind == "stream" and (job.facts or {}).get("stream_delete_requested") is True
+
+
+def visible_job():
+    return or_(Job.kind != "stream", Job.facts["stream_delete_requested"].as_boolean().is_not(True))
 
 
 def _numeric(value):

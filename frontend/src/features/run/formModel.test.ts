@@ -105,3 +105,20 @@ describe('запуск', () => {
       expect(canStart({ ...input, [key]: key !== 'healthReady' })).toBe(false)
   })
 })
+
+it('normalizes pilot options and builds a channel request or a standalone recording request', () => {
+  const live = reduceForm({ ...DEFAULT_FORM, platform: 'kick', maxDuration: 90, vertical: 'smart' },
+    { mode: 'stream', url: 'https://kick.com/demo' })
+  expect(live).toMatchObject({ mode: 'stream', maxDuration: 60, resolution: '1080p', vertical: 'off' })
+  expect(validateForm(live, true)).toBeNull()
+  expect(buildJobBody(live, false, null)).toMatchObject({ mode: 'stream', platform: 'kick',
+    density: 10, reranker: 'off', max_duration: 60, vertical: 'off' })
+  expect(reduceForm(live, { platform: 'youtube' }).mode).toBe('highlights')
+  const archive = { ...live, mode: 'highlights' as const, url: 'https://kick.com/demo/videos/id',
+    sourceStreamJobId: 'live-id', burnSubs: true, subtitleStyle: 'tiktok_classic' }
+  const body = buildJobBody(archive, false, null)
+  expect(body).toMatchObject({ source_stream_job_id: 'live-id', burn_subs: true,
+    subtitle_style: 'tiktok_classic', mode: 'highlights' })
+  expect(body).not.toHaveProperty('density')
+  expect(reduceForm(archive, { url: 'https://kick.com/demo/videos/other' }).sourceStreamJobId).toBeUndefined()
+})

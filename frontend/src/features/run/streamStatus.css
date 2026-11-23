@@ -1,0 +1,16 @@
+/* Follow the spacing and text rhythm of the existing run status panel. */
+.stream-status {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+}
+.stream-status__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: .75rem 1.25rem;
+  margin: 0;
+}
+.stream-status__facts:empty { display: none; }
+.stream-status__facts dt { font-size: .875rem; }
+.stream-status__facts dd { margin: .25rem 0 0; font-variant-numeric: tabular-nums; }
+.stream-status > button { justify-self: start; }
