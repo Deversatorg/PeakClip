@@ -22,6 +22,8 @@ x-peakclip-volumes: &peakclip-volumes
   - ./prod_secrets.py:/app/prod_secrets.py
   - ./disk_capacity.py:/app/disk_capacity.py
   - ./publication_worker.py:/app/publication_worker.py
+  # Лайв-нарезка: в образе от 21.09 этого файла нет совсем.
+  - ./stream_watcher.py:/app/stream_watcher.py
   # Пакет api/: маршруты продукта и лаборатории. Без этого монтирования
   # живая перезагрузка не увидит правок в них.
   - ./api:/app/api
@@ -186,6 +188,11 @@ services:
       # работает на загруженном файлом.
       - PEAKCLIP_FOOTAGE_PRESETS=true
       - PEAKCLIP_FOOTAGE_LINKS=true
+      # Лайв-нарезка: режим «Лайв» видят и запускают только администраторы
+      # (py cli.py grant-admin <почта>). Имя хоста одно на API, worker и
+      # stream-watcher: по нему сессия и резка находят общую папку output.
+      - PEAKCLIP_STREAM=true
+      - PEAKCLIP_STREAM_HOST_ID=peakclip-dev
       # Продуктовая база. Пароль здесь — для машины разработчика; в проде он
       # приходит из .env, которого нет в репозитории (этап 6).
       - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
@@ -357,7 +364,11 @@ services:
       - OLLAMA_MODEL=qwen2.5:3b
       # yt-dlp ходит в YouTube по IPv6 — см. networks внизу и app/src/config.py.
       - PEAKCLIP_YTDLP_FORCE_IPV6=1
-    command: ["python", "worker.py", "gpu"]
+      # Резка лайва идёт этим же воркером, см. stream-watcher ниже.
+      - PEAKCLIP_STREAM_HOST_ID=peakclip-dev
+    # Короткие резки лайва (stream) идут раньше прогонов (gpu); прогон,
+    # ждущий дольше PEAKCLIP_GPU_STARVATION_SECONDS, берётся следующим.
+    command: ["python", "worker.py", "stream", "gpu"]
     user: *peakclip-user
 
   # Перерисовка заголовка — свой воркер: прожиг идёт секунды, а у общего
@@ -419,6 +430,37 @@ services:
       - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
       - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
     command: ["python", "publication_worker.py"]
+    user: *peakclip-user
+
+  # Лайв-нарезка: смотрит эфир Twitch или Kick (HLS и чат), ищет моменты и
+  # отдаёт их на резку воркеру. Только процессор, видеокарту не берёт. Сессии
+  # живут в Postgres: после перезапуска контейнер подхватывает их сам, на
+  # сохранение снимка и освобождение аренды ему нужно до 30 с.
+  stream-watcher:
+    image: peakclip-app:dev
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes: *peakclip-volumes
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+      - PEAKCLIP_REDIS_URL=redis://redis:6379/0
+      - PEAKCLIP_MAIL_BACKEND=log
+      # Как в проде: у watcher то же окружение хранилища, что у остальных.
+      - PEAKCLIP_STORAGE_BUCKET=peakclip
+      - PEAKCLIP_STORAGE_ENDPOINT=http://minio:9000
+      - PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=http://localhost:9000
+      - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
+      - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+      - PEAKCLIP_STREAM_HOST_ID=peakclip-dev
+    command: ["python", "stream_watcher.py"]
     user: *peakclip-user
 
   # Уборка по сроку хранения: объекты в бакете, строки в базе, локальные папки.
