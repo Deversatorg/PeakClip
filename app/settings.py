@@ -19,7 +19,7 @@ from ipaddress import ip_address
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -170,6 +170,8 @@ class Settings(BaseSettings):
     # research unrestricted; public pilots must set a nonzero limit.
     stream: bool = False
     stream_host_id: str = Field(default="", max_length=64)
+    twitch_irc_login: str = Field(default="", repr=False)
+    twitch_irc_token: SecretStr = SecretStr("")
     stream_finalize_seconds: int = Field(default=180, gt=0)
     stream_cut_reserve_mib: int = Field(default=1190, gt=0)
     stream_drain_timeout_seconds: int = Field(default=960, gt=0)

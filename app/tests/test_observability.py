@@ -19,6 +19,7 @@ import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -139,7 +140,7 @@ check("job_id" not in json.loads(captured[-1]),
 
 # --- формат метрик ----------------------------------------------------------
 
-from obs import metrics  # noqa: E402
+from obs import metrics, stream_metrics  # noqa: E402
 
 text = metrics.render()
 check(text.endswith("\n"), "ответ без перевода строки в конце")
@@ -359,7 +360,8 @@ else:
     # только при своей настройке: возраст дампа — лишь там, где заведено
     # хранилище. Такую в этом прогоне не увидеть, но опечатку в её имени
     # поймать всё равно нужно — иначе правило будет молчать убедительно.
-    source = open(os.path.join(APP, "obs", "metrics.py"), encoding="utf-8").read()
+    source = "\n".join(Path(module.__file__).read_text(encoding="utf-8")
+                       for module in (metrics, stream_metrics))
     unknown = sorted(name for name in ours
                      if name not in emitted and f'"{name}"' not in source)
     check(not unknown,

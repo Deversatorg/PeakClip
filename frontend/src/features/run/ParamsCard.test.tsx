@@ -5,6 +5,7 @@ import ParamsCard from './ParamsCard'
 import { DEFAULT_FORM, type RunFormState } from './formModel'
 import { HealthContext } from './healthContext'
 import { HealthStore } from './healthStore'
+import { canStartStream } from './streamModel'
 
 function Harness({ initial = DEFAULT_FORM, onPatch = vi.fn() }: { initial?: RunFormState; onPatch?: (patch: Partial<RunFormState>) => void }) {
   const [state, setState] = useState(initial)
@@ -12,6 +13,18 @@ function Harness({ initial = DEFAULT_FORM, onPatch = vi.fn() }: { initial?: RunF
 }
 
 describe('ParamsCard', () => {
+  it.each([
+    { enabled: true, role: 'admin', visible: true },
+    { enabled: true, role: 'user', visible: false },
+    { enabled: true, role: undefined, visible: false },
+    { enabled: false, role: 'admin', visible: false },
+    { enabled: undefined, role: 'admin', visible: false },
+  ])('shows live mode according to the flag ($enabled) and role ($role)', ({ enabled, role, visible }) => {
+    render(<ParamsCard state={{ ...DEFAULT_FORM, platform: 'twitch' }} onChange={vi.fn()}
+      liveEnabled={canStartStream(enabled, role)} />)
+    expect(Boolean(screen.queryByRole('radio', { name: /Лайв/ }))).toBe(visible)
+  })
+
   it('plan limits cap clips and lock resolutions above the plan', () => {
     const view = render(<ParamsCard state={{ ...DEFAULT_FORM, platform: 'twitch' }} onChange={vi.fn()}
       limits={{ maxClips: 3, maxHeight: 720 }} />)

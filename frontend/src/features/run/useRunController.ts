@@ -23,7 +23,7 @@ export type RunNote = 'live' | 'resumed' | 'conflict' | 'finished' | null
 
 /** React owns the launch and status UI. RunStore owns discovery and one poller;
  * the page editor provider keeps result delivery until its lazy renderer loads. */
-export function useRunController(form: RunFormState, youtubeDuration: number | null, results: ResultsPort) {
+export function useRunController(form: RunFormState, youtubeDuration: number | null, results: ResultsPort, liveEnabled: boolean) {
   const { t } = useI18n()
   const devMode = useDevMode()
   const health = useHealth()
@@ -136,7 +136,6 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     return () => { mounted = false; watchStop.current?.(); watchStop.current = null }
   }, [restore, run.epoch, results])
 
-  const liveEnabled = health.data?.stream === true
   const ready = Boolean(form.platform) && (form.mode !== 'stream' || liveEnabled) && canStart({ healthReady: health.status === 'ready',
     sending, watching: run.active, quotaBlocked: !!quota.quotaBlock })
 
@@ -182,7 +181,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     try {
       const result = await startRun(input, { epoch: snapshot.epoch,
         currentEpoch: () => runStore.getSnapshot().epoch, owner: snapshot.owner,
-        actor: null, quotaBlock: input.sourceStreamJobId ? '' : quota.quotaBlock, devMode, staged,
+        actor: null, quotaBlock: quota.quotaBlock, devMode, staged,
         headers: devHeaders() as Record<string, string>,
       })
       if (result.kind === 'accepted') {
@@ -230,7 +229,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     setCancelError(t('err_cancel_failed', 'Остановить не получилось: сервер не ответил. Попробуйте ещё раз.'))
   }, [cancelling, t])
 
-  return { run, ready, sending, cancelling, error, resend, note, watchEvent, logs, cancelError, submitForm,
+  return { run, ready, sending, cancelling, error, resend, note, watchEvent, logs, cancelError,
     healthNote: healthNotice(health, t),
     quotaHint: quota.hint?.text || null, limits: quota.limits, launch, cancel, setStaged,
   }

@@ -9,7 +9,12 @@ import { ModeSelector } from './SourceCard'
 export interface PlanLimits { maxClips: number; maxHeight: number }
 const NO_LIMITS: PlanLimits = { maxClips: 20, maxHeight: 1080 }
 
-type Props = { state: RunFormState; onChange: (patch: Partial<RunFormState>) => void; limits?: PlanLimits }
+type Props = {
+  state: RunFormState
+  onChange: (patch: Partial<RunFormState>) => void
+  limits?: PlanLimits
+  liveEnabled?: boolean
+}
 
 const PRESETS: Record<string, Partial<RunFormState>> = {
   best: { top: 1, maxDuration: 45, ignoreStart: 300, ignoreEnd: 0, delay: 15, vertical: 'blur', cutQuality: 'deep' },
@@ -32,7 +37,7 @@ const stepLabels = {
   ignoreEnd: ['aria_skip_less_end', 'aria_skip_more_end', 'Пропустить меньше с конца', 'Пропустить больше с конца'],
 } as const
 
-export default function ParamsCard({ state, onChange, limits = NO_LIMITS }: Props) {
+export default function ParamsCard({ state, onChange, limits = NO_LIMITS, liveEnabled = false }: Props) {
   const { t } = useI18n()
   const devMode = useDevMode()
   const health = useHealth()
@@ -99,7 +104,7 @@ export default function ParamsCard({ state, onChange, limits = NO_LIMITS }: Prop
 
     <fieldset className={`gcard sketchy${!scan ? ' is-full' : ''}`} id="whatCard">
       <legend className="vh">{t('hdr_what', 'Сколько и какой длины')}</legend>
-      <ModeSelector state={state} onChange={onChange} liveEnabled={health.data?.stream === true} />
+      <ModeSelector state={state} onChange={onChange} liveEnabled={liveEnabled} />
       {!clip && <h3 className="gcard__t" id="whatTitle">{t('hdr_what', 'Сколько и какой длины')}</h3>}
       <div className="params">
         {live && <p className="metric">{t('stream_density', '10 клипов в час')}</p>}

@@ -245,9 +245,10 @@ def _reconcile_intents(job_id, kind, record):
 def _sync_moment(db, item):
     if item.moment_id is not None and item.state in ("published", "failed", "skipped"):
         reason = None if item.state == "published" else item.error_kind or "publication_skipped"
+        # Keep the publication clock stable across reconciliation.
         db.execute(update(StreamMoment).where(StreamMoment.id == item.moment_id,
-            StreamMoment.job_id == item.job_id,
-        ).values(status=item.state, reason=reason))
+            StreamMoment.job_id == item.job_id, StreamMoment.status != item.state,
+        ).values(status=item.state, reason=reason, updated_at=func.clock_timestamp()))
 
 
 def _rehydrate(db, job, items):

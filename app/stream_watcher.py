@@ -6,7 +6,6 @@ import hashlib
 import inspect
 import json
 import logging
-import os
 import signal
 import sys
 import time
@@ -26,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from config import OUTPUT_DIR
 from db import session_factory
 from disk_capacity import DiskCapacityError, require_free_disk
-from jobs import stream_store
+from jobs import stream_status, stream_store
 from models import Job, StreamSession
 from settings import settings
 from stream import kick_live, twitch_live
@@ -75,6 +74,11 @@ def _claim(db, host_id):
             job = db.get(Job, job_id)
             params = dict(job.params)
             params["_expected_broadcast_id"] = ((job.facts or {}).get("stream") or {}).get("broadcast_id")
+            last = job.progress or {}
+            params["_chat_gaps"] = stream_status.chat_gap_count(last.get("chat_gaps"))
+            if last.get("chat") == "ok":
+                # A previous watcher lost its lease while chat was connected.
+                params["_chat_gaps"] += 1
             return job_id, token, job.platform, job.source_url, job.started_at.timestamp(), params
     return None
 
@@ -123,7 +127,9 @@ class Recording:
         self.expected_broadcast_id = params.get("_expected_broadcast_id")
         self.source = None
         self.source_state = self.chat_state = "reconnecting"
-        self.disk_low = False
+        self.capture_pause_reason = None
+        self.chat_gaps = stream_status.chat_gap_count(params.get("_chat_gaps"))
+        self._closing_chat = False
         self.quality = None
         self.message_times = deque(maxlen=100_000)
         self.folder, self.shutdown, self.db = folder, shutdown, db
@@ -150,7 +156,9 @@ class Recording:
                 "broadcast_elapsed_s": round(max(0, self.t0 + elapsed - started), 1)
                 if started is not None else None,
                 "messages_per_minute": len(self.message_times), "source": self.source_state,
-                "chat": self.chat_state, "disk_low": self.disk_low, "quality": self.quality}
+                "chat": self.chat_state, "disk_low": self.capture_pause_reason is not None,
+                "capture_pause_reason": self.capture_pause_reason, "chat_gaps": self.chat_gaps,
+                "quality": self.quality}
 
     async def renew(self):
         began = asyncio.get_running_loop().time()
@@ -166,6 +174,8 @@ class Recording:
     def emit(self, event):
         now = self.elapsed()
         if isinstance(event, Coverage):
+            if self.chat_state == "ok" and not event.connected and not self._closing_chat:
+                self.chat_gaps += 1
             self.chat_state = "ok" if event.connected else "reconnecting"
             moments = self.detector.set_connected(event.connected, now)
         elif isinstance(event, ChatMessage):
@@ -262,13 +272,13 @@ class Recording:
                 if paused != reason:
                     LOG.warning("stream_capture_paused job=%s reason=%s", self.job_id, reason)
                 paused = reason
-                self.disk_low = True
+                self.capture_pause_reason = reason
                 await asyncio.sleep(5)
                 continue
             if paused is not None:
                 LOG.info("stream_capture_resumed job=%s", self.job_id)
                 paused = None
-            self.disk_low = False
+            self.capture_pause_reason = None
             self.source_state = ("offline" if result.endlist or result.error == "http_404"
                                  else "reconnecting" if result.error else "ok")
             if variant := getattr(recorder, "variant", None):
@@ -352,6 +362,7 @@ class Recording:
                                          return_when=asyncio.FIRST_COMPLETED)
             if stopped in done:
                 return "shutdown"
+            self._closing_chat = True
             outcomes = [task.result() for task in workers if task in done]
             if "lease_lost" in outcomes:
                 return "lease_lost"
@@ -449,8 +460,8 @@ async def _session(claim, shutdown, on_ready):
                     if platform == "twitch":
                         lookup = partial(twitch_live.get_source, bootstrap, channel, with_archive=True)
                         chat = lambda source: twitch_live.TwitchChat(
-                            channel, login=os.getenv("PEAKCLIP_TWITCH_IRC_LOGIN"),
-                            oauth_token=os.getenv("PEAKCLIP_TWITCH_IRC_TOKEN"))
+                            channel, login=settings.twitch_irc_login or None,
+                            oauth_token=settings.twitch_irc_token.get_secret_value() or None)
                     else:
                         lookup = partial(kick_live.get_source, channel)
                         chat = lambda source: kick_live.KickChat(source.channel_id, source.room_id,

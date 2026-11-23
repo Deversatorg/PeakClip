@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ClipStage from '../../components/ClipStage'
 import { useI18n } from '../../useI18n'
+import { useAccount } from '../../useAccount'
 import { useDevMode } from '../../useDevMode'
 import { readSourceCredit, writeSourceCredit } from '../../shared/storage/sourceCredit'
 import { autoPool, DEFAULT_FORM, reduceForm, usesChatScan, type RunFormState } from './formModel'
@@ -15,7 +16,7 @@ import { useEditorHost } from '../clip-editor/editorHost'
 import RunActions from './RunActions'
 import { StatusPanel } from './StatusPanel'
 import { StreamStatus } from './StreamStatus'
-import { streamProgress } from './streamModel'
+import { canStartStream, streamProgress } from './streamModel'
 import { PeaksIsland } from './PeaksIsland'
 import ClipsCount from '../clips/ClipsCount'
 import ClipsVerdict from '../clips/ClipsVerdict'
@@ -29,14 +30,15 @@ export default function RunForm() {
   const devMode = useDevMode()
   const { platform, setPlatform } = usePlatform()
   const previousPlatform = useRef(platform)
-  const liveEnabled = useHealth().data?.stream === true
+  const { account, ready: accountReady } = useAccount()
+  const liveEnabled = canStartStream(useHealth().data?.stream, accountReady ? account?.role : undefined)
   const [draft, setState] = useState<RunFormState>(() => ({ ...DEFAULT_FORM, sourceCredit: readSourceCredit() }))
   const state = useMemo<RunFormState>(() => !liveEnabled && draft.mode === 'stream'
     ? { ...draft, mode: 'highlights' } : draft, [liveEnabled, draft])
   const [youtubeDuration, setYoutubeDuration] = useState<number | null>(null)
   const onSourceInfo = useCallback((info: SourceInfo | null) => setYoutubeDuration(info?.duration ?? null), [])
   const editor = useEditorHost()
-  const controller = useRunController(state, youtubeDuration, editor.results)
+  const controller = useRunController(state, youtubeDuration, editor.results, liveEnabled)
   const stateRef = useRef(state)
   useEffect(() => { stateRef.current = state }, [state])
   const applyRetry = useCallback((form: RunFormState) => {
@@ -101,7 +103,9 @@ export default function RunForm() {
       sourceStreamJobId: liveJobId,
     }
     applyRetry(form)
-    void controller.submitForm(form)
+    const input = document.getElementById('url')
+    input?.focus({ preventScroll: true })
+    document.getElementById('run')?.scrollIntoView?.({ block: 'start' })
   }
 
   return <section className="section section--line" id="run" aria-labelledby="run-title">
@@ -127,7 +131,7 @@ export default function RunForm() {
         </div>
         <SourceCard state={state} onChange={onChange} onSubmit={controller.launch} onSourceInfo={onSourceInfo} />
         {state.platform && <div className="studio__row" id="studioRow">
-          <ParamsCard state={state} onChange={onChange} limits={controller.limits} />
+          <ParamsCard state={state} onChange={onChange} limits={controller.limits} liveEnabled={liveEnabled} />
           {usesChatScan(state) && <MethodCard state={state} onChange={onChange}
             onStagedModelChange={controller.setStaged} />}
         </div>}

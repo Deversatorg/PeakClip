@@ -35,10 +35,21 @@ def public_stack(env):
     return any(host and host not in _LOCAL_HOSTS for host in (site, base))
 
 
+def _twitch_irc_problems(env):
+    login = env.get("PEAKCLIP_TWITCH_IRC_LOGIN") or ""
+    token = env.get("PEAKCLIP_TWITCH_IRC_TOKEN") or ""
+    if bool(login) != bool(token):
+        return ["PEAKCLIP_TWITCH_IRC_LOGIN и PEAKCLIP_TWITCH_IRC_TOKEN: задайте обе переменные или оставьте обе пустыми"]
+    if login and (not re.fullmatch(r"[A-Za-z0-9_]{4,25}", login) or
+                  not re.fullmatch(r"[!-~]+", token.removeprefix("oauth:"))):
+        return ["PEAKCLIP_TWITCH_IRC_LOGIN или PEAKCLIP_TWITCH_IRC_TOKEN: неверный формат"]
+    return []
+
+
 def secret_problems(env):
+    problems = _twitch_irc_problems(env)
     if not public_stack(env):
-        return []
-    problems = []
+        return problems
     values = {}
     for name in _SECRETS:
         value = (env.get(name) or "").strip()
@@ -63,7 +74,7 @@ def secret_problems(env):
 if __name__ == "__main__":
     issues = secret_problems(os.environ)
     if issues:
-        print("Публичный стек не запущен: замените настройки из образца .env.prod.", file=sys.stderr)
+        print("Стек не запущен: проверьте настройки .env.prod.", file=sys.stderr)
         for issue in issues:
             print(f"  - {issue}", file=sys.stderr)
         raise SystemExit(1)

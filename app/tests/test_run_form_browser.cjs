@@ -1297,10 +1297,55 @@ test(`общий сценарий: ${form} сохраняет запрос и и
 });
 }
 
-test('лайв: канал, публикация по одному, остановка и запись в истории', { timeout: 60_000 }, async t => {
+test('лайв: режим виден только администратору', { timeout: 120_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
-  const site = await startSite();
+  const site = await startSite({ preview: process.env.PEAKCLIP_BROWSER_PREVIEW === '1' });
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const health = { ...fixture('GET /api/health', 'guest').response.body, ok: true, pilotPaused: false, stream: true };
+    const owner = fixture('GET /api/auth/me', 'owner').response.body;
+
+    for (const role of ['admin', 'user', null]) {
+      const page = await browser.newPage({ serviceWorkers: 'block' });
+      const name = role === 'admin' ? 'Администратор теста' : 'Пользователь теста';
+      try {
+        await mockHome(page, site.base, {
+          'GET /api/health': { status: 200, body: health },
+          'GET /api/auth/me': role
+            ? { status: 200, body: { ...owner, name, role } }
+            : { status: 401, body: { detail: 'not_authenticated' } },
+        });
+        await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+        const account = role ? 'Аккаунт: ' + name : 'Войти';
+        await page.getByRole('button', { name: account, exact: true }).first().waitFor();
+        const choosePlatform = platform => page.locator('label').filter({
+          has: page.locator('input[name="platform"][value="' + platform + '"]'),
+        }).first().click();
+        await choosePlatform('twitch');
+        await page.locator('input[name="mode"][value="highlights"]').waitFor({ state: 'attached' });
+        const live = page.locator('input[name="mode"][value="stream"]');
+        if (role === 'admin') {
+          await live.waitFor({ state: 'attached' });
+          await choosePlatform('kick');
+          await live.waitFor({ state: 'attached' });
+        } else {
+          assert.equal(await live.count(), 0, role || 'guest');
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await closeBrowserSite(browser, site, { browserTimeoutMs: 25_000 });
+  }
+});
+
+test('лайв: канал, публикация по одному, остановка и запись в истории', { timeout: 120_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite({ preview: process.env.PEAKCLIP_BROWSER_PREVIEW === '1' });
   let browser;
   try {
     browser = await playwright.chromium.launch({ headless: true });
@@ -1314,12 +1359,17 @@ test('лайв: канал, публикация по одному, остано
       queued_at: '2026-11-20T10:00:00Z', started_at: '2026-11-20T10:00:02Z',
       params: { platform: 'twitch', mode: 'stream', url: source, max_duration: 45,
         resolution: '1080p', vertical: 'off', burn_subs: false, subtitle_style: 'tiktok_classic' } };
-    let count = 0, stage = 'watching', launch = null, archive = null;
+    let count = 0, stage = 'watching', launch = null, archive = null, remainingMinutes = 10;
+    const admin = { ...fixture('GET /api/auth/me', 'owner').response.body, role: 'admin' };
+    const quota = fixture('GET /api/account/quota', 'owner').response.body;
     const history = { runId: job.job_id, kind: 'stream', endReason: 'user_stop',
       title: 'Live demo', sourceUrl: source, platform: 'twitch', status: 'ok',
       startedAt: job.started_at, vodDurationSec: 0, elapsedSec: 42, clips: [] };
     const mock = await mockHome(page, site.base, {
       'GET /api/health': { status: 200, body: health },
+      'GET /api/auth/me': { status: 200, body: admin },
+      'GET /api/account/quota': () => ({ status: 200, body: { ...quota, unlimited: false, remainingMinutes } }),
+      'GET /api/twitch/info': { status: 200, body: { title: 'Archive fixture', duration: 1200 } },
       'GET /api/jobs/active': () => ({ status: 200, body: {
         job: launch && stage !== 'done' ? { ...job, status: 'running' } : null,
       } }),
@@ -1371,9 +1421,18 @@ test('лайв: канал, публикация по одному, остано
     await page.getByText('Завершаем клипы', { exact: true }).waitFor();
     stage = 'done';
     await page.getByText('Остановлено вами', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Нарезать ещё и запись эфира?' }).click();
+    assert.equal(await page.locator('#url').inputValue(), archiveUrl);
+    assert.equal(archive, null);
+    await page.locator('#quotaLine').filter({ hasText: /Этой записи нужно/ }).waitFor({ timeout: 10_000 });
+    assert.equal(await page.locator('#startBtn').isDisabled(), true);
+    assert.equal(archive, null);
+    remainingMinutes = 100;
+    await page.evaluate(() => window.dispatchEvent(new Event('peakclip:devmode')));
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled, null, { timeout: 10_000 });
     await Promise.all([
-      page.waitForResponse(response => response.url().endsWith('/api/jobs') && response.request().method() === 'POST'),
-      page.getByRole('button', { name: 'Нарезать ещё и запись эфира?' }).click(),
+      page.waitForResponse(response => response.url().endsWith('/api/jobs') && response.request().method() === 'POST', { timeout: 10_000 }),
+      page.locator('#startBtn').click(),
     ]);
     assert.deepEqual([archive.url, archive.mode, archive.source_stream_job_id, archive.resolution, archive.ignore_start],
       [archiveUrl, 'highlights', job.job_id, '1080p', 0]);
@@ -1381,6 +1440,6 @@ test('лайв: канал, публикация по одному, остано
     await page.getByText(/Лайв · Остановлено вами/).waitFor();
     assert.deepEqual(mock.errors, []);
   } finally {
-    await closeBrowserSite(browser, site);
+    await closeBrowserSite(browser, site, { browserTimeoutMs: 25_000 });
   }
 });

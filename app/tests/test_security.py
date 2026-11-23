@@ -166,7 +166,7 @@ expected_ips = {
     "caddy": "172.31.240.18", "worker": "172.31.240.19",
     "render-worker": "172.31.240.20", "cleaner": "172.31.240.21",
     "migrate": "172.31.240.22", "backup": "172.31.240.23",
-    "publisher": "172.31.240.24",
+    "publisher": "172.31.240.24", "stream-watcher": "172.31.240.25",
 }
 service_section = compose.split("\nservices:\n", 1)[1].split("\nnetworks:\n", 1)[0]
 service_blocks = re.split(r"(?m)^  ([a-z][a-z-]*):\s*$", service_section)
@@ -184,6 +184,11 @@ check(proxy_allow is not None and proxy_allow.group(1) == service_ips.get("caddy
 permit_block = re.search(r'^PERMITS="(.*?)"', guard, re.MULTILINE | re.DOTALL)
 permits = permit_block.group(1).split() if permit_block else []
 check(bool(permits), "для служебных соединений нужны точные исключения")
+watcher_ip = expected_ips["stream-watcher"]
+check({entry for entry in permits if entry.startswith(f"{watcher_ip}:")} == {
+    f'{watcher_ip}:{expected_ips["postgres"]}:5432',
+    f'{watcher_ip}:{expected_ips["redis"]}:6379',
+}, "исключения watcher во внутреннюю сеть должны разрешать только Postgres и Redis")
 for entry in permits:
     parts = entry.split(":")
     check(len(parts) == 3, f"исключение {entry!r} должно задавать источник, цель и порт")
@@ -196,7 +201,7 @@ for entry in permits:
           and port.isdigit(),
           f"исключение {entry!r} не привязано к двум статическим IP стека")
     check(not (source in {"172.31.240.10", "172.31.240.19", "172.31.240.20",
-                              "172.31.240.24"}
+                              "172.31.240.24", watcher_ip}
                and address in {"172.31.240.10", "172.31.240.13", "172.31.240.14",
                                "172.31.240.15", "172.31.240.16"}),
           f"загрузчик из API/воркера может попасть на внутренний HTTP-порт: {entry!r}")

@@ -94,7 +94,10 @@ def _jobs(out):
     from db import session_factory
 
     window = f"now() - interval '{WINDOW_HOURS} hours'"
+    from obs.stream_metrics import render_stream
+
     with session_factory()() as db:
+        render_stream(out, db)
         # Итоги за всё время — единственные настоящие counter здесь. Метка
         # kind отделяет дорезки клипов (extend) от прогонов: и то и другое
         # занимает карту, но это разная работа. Панели суммируют по меткам,
@@ -167,7 +170,7 @@ def _jobs(out):
         # очередь из трёх часовых прогонов честнее описывается временем.
         row = db.execute(sql(
             "SELECT extract(epoch from now() - min(queued_at)) FROM jobs "
-            "WHERE status = 'queued'")).first()
+            "WHERE status = 'queued' AND kind <> 'stream'")).first()
         out.gauge("peakclip_queue_wait_seconds", round(float((row and row[0]) or 0), 1),
                   "Сколько ждёт самый старый прогон в очереди")
 
@@ -199,18 +202,22 @@ def _queue(out):
     if not settings.redis_url:
         return
     from jobs import bus
-    from jobs.queue import QUEUE_NAME, RENDER_QUEUE
+    from jobs.queue import QUEUE_NAME, RENDER_QUEUE, STREAM_QUEUE
+    from obs.stream_metrics import drain_wait_seconds
+
     connection = bus.raw_client()
     if connection is None:
         return
     try:
         from rq import Queue, Worker
-        for name in (QUEUE_NAME, RENDER_QUEUE):
-            out.gauge("peakclip_queue_depth", Queue(name, connection=connection).count,
-                      "Задач в очереди", queue=name)
+        queues = {name: Queue(name, connection=connection) for name in (QUEUE_NAME, RENDER_QUEUE, STREAM_QUEUE)}
+        for name, target in queues.items():
+            out.gauge("peakclip_queue_depth", target.count, "Задач в очереди", queue=name)
+        out.gauge("peakclip_stream_drain_queue_wait_seconds", drain_wait_seconds(queues[STREAM_QUEUE]),
+                  "Возраст старейшего ожидающего задания drain")
         caps = bus.worker_caps()
-        counts = {QUEUE_NAME: 0, RENDER_QUEUE: 0}
-        able = {QUEUE_NAME: 0, RENDER_QUEUE: 0}
+        counts = dict.fromkeys(queues, 0)
+        able = dict.fromkeys(queues, 0)
         for worker in Worker.all(connection=connection):
             own = caps.get(worker.name) or {}
             for name in worker.queue_names():

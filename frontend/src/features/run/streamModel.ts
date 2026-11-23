@@ -1,5 +1,9 @@
 import type { JobStatus } from '../../shared/api/jobTypes'
 
+export function canStartStream(enabled: boolean | undefined, role: string | undefined): boolean {
+  return enabled === true && role === 'admin'
+}
+
 export const STREAM_END_LABELS: Record<string, [string, string]> = {
   endlist: ['Эфир закончился', 'Stream ended'],
   playlist_404: ['Эфир закончился', 'Stream ended'],
