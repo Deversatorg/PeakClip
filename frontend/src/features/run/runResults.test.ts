@@ -82,6 +82,13 @@ it('a partial run says so; a finished run without clips says there were no momen
   ])
 })
 
+it('a partial Twitch scan explains the unavailable chat', () => {
+  results.settle('job-1', reply('done', ['a'], {
+    run_status: 'partial', degradation_reason: 'twitch_chat_incomplete',
+  }))
+  expect(log).toContainEqual(['banner', 'partial_chat'])
+})
+
 it('reset forgets the job and the clip list but keeps the partial flag for the next reply', () => {
   results.snapshot('job-1', reply('running', ['a'], { run_id: 'run-1' }))
   results.reset()

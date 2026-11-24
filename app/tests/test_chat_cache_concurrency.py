@@ -10,6 +10,7 @@ APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [APP, os.path.join(APP, "src")]
 
 import analyzer  # noqa: E402
+import progress  # noqa: E402
 
 
 with tempfile.TemporaryDirectory(prefix="peakclip-chat-cache-") as folder:
@@ -83,10 +84,8 @@ with tempfile.TemporaryDirectory(prefix="peakclip-chat-cache-") as folder:
         assert reread.load()
         assert (1200, 1300) in reread.intervals
 
-        # Version 2 files were written by that checkpoint: offsets past the
-        # cut are marked attempted without intervals. Like v1, they keep only
-        # offsets inside observed intervals, so the next scan samples the
-        # rest once more; the rewritten file is version 3.
+        # Legacy files do not prove which page responses were valid. Keep
+        # already observed intervals but fetch their offsets again.
         import json
         poisoned = os.path.join(folder, "chat_901.json")
         with open(poisoned, "w", encoding="utf-8") as f:
@@ -94,19 +93,33 @@ with tempfile.TemporaryDirectory(prefix="peakclip-chat-cache-") as folder:
                        "intervals": [[0, 1170]], "attempted": [0, 600, 1170, 4000, 7650]}, f)
         migrated = analyzer.ChatCache("901")
         assert migrated.load()
-        assert migrated.attempted == {0, 600, 1170}
+        assert migrated.attempted == set()
+        assert migrated.intervals == [(0, 1170)]
         migrated.save()
         with open(poisoned, encoding="utf-8") as f:
-            assert json.load(f)["cache_version"] == 3
+            assert json.load(f)["cache_version"] == analyzer.CHAT_CACHE_VERSION
 
-        # A version 3 file is trusted: a quiet stream end (attempted, empty
-        # pages, no intervals) is not sampled again on every run.
+        # Recheck an offset recorded by v3 with no corresponding interval.
         quiet = os.path.join(folder, "chat_902.json")
         with open(quiet, "w", encoding="utf-8") as f:
             json.dump({"cache_version": 3, "messages": [],
                        "intervals": [[0, 1170]], "attempted": [0, 1170, 4000]}, f)
-        trusted = analyzer.ChatCache("902")
-        assert trusted.load()
-        assert trusted.attempted == {0, 1170, 4000}
+        progress.reset()
+        with patch.object(analyzer, "_fetch_page", side_effect=lambda _video_id, offset:
+                          [] if offset == 0 else None) as fetch:
+            partial = analyzer.load_or_fetch_chat("902", 30, 15, 0, workers=1)
+        assert fetch.call_count == 2
+        assert partial.attempted == {0}
+        assert progress.snapshot()["source_scan"] == {"confirmed": 1, "total": 2}
+
+        with patch.object(analyzer, "_fetch_page", return_value=[]) as fetch:
+            complete = analyzer.load_or_fetch_chat("902", 30, 15, 0, workers=1)
+        fetch.assert_called_once_with("902", 15)
+        assert complete.attempted == {0, 15}
+        assert progress.snapshot()["source_scan"] == {"confirmed": 2, "total": 2}
+
+        with patch.object(analyzer, "_fetch_page") as fetch:
+            analyzer.load_or_fetch_chat("902", 30, 15, 0, workers=1)
+        fetch.assert_not_called()
 
 print("chat cache: stale checkpoint preserves both workers' samples")

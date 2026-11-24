@@ -35,6 +35,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from api.routers import account, auth, metrics, public, spa
+from auth.passwords import PasswordWorkBusy
 from config import missing_tools
 from settings import settings
 
@@ -80,6 +81,13 @@ async def database_pool_busy(_request: Request, _exc: PoolTimeout):
     """A saturated API pool is retryable and must not surface as a 500."""
     return JSONResponse({"detail": "database_busy"}, status_code=503,
                         headers={"Retry-After": "2"})
+
+
+@app.exception_handler(PasswordWorkBusy)
+async def password_work_busy(_request: Request, _exc: PasswordWorkBusy):
+    return JSONResponse({"detail": "password_work_busy"}, status_code=503,
+                        headers={"Retry-After": "2"})
+
 
 app.add_middleware(
     CORSMiddleware,

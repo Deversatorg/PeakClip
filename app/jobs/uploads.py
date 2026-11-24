@@ -265,12 +265,14 @@ def thumbnail(output_dir, clip_file, duration):
     return name if os.path.isfile(target) else None
 
 
-def store_clip(job_id, record, output_dir, expires_at=None, *, publisher=False):
+def store_clip(job_id, record, output_dir, expires_at=None, *, publisher=False,
+               before_commit=None):
     """Все файлы одного клипа. Возвращает {вид: id} для записи клипа.
 
     `expires_at` — срок хранения, если он должен совпасть с чужим: клип,
     дорезанный к прогону, живёт столько же, сколько остальные клипы прогона,
-    а не неделю от дня дорезки."""
+    а не неделю от дня дорезки. `before_commit(db, ids)` может сохранить
+    ссылку на клип в этой же транзакции."""
     from db import session_factory
     from models import Job
 
@@ -305,6 +307,9 @@ def store_clip(job_id, record, output_dir, expires_at=None, *, publisher=False):
             return {}
         existing = _reuse_committed_upload(db, job, specs, publisher=publisher)
         if existing is not None:
+            if before_commit is not None:
+                before_commit(db, existing)
+                db.commit()
             return existing
     batch_id = None
     try:
@@ -327,6 +332,8 @@ def store_clip(job_id, record, output_dir, expires_at=None, *, publisher=False):
                 ids[item["kind"]] = str(clip.id)
             for intent in intents:
                 db.delete(intent)
+            if before_commit is not None:
+                before_commit(db, ids)
             db.commit()
     except Exception:
         _recover_failed_batch(batch_id)

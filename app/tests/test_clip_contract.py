@@ -91,6 +91,7 @@ class ContractTests(unittest.TestCase):
             stack.enter_context(patch.object(cutter, 'PREFETCH_NEXT_BUFFER', False))
             stack.enter_context(patch.object(cutter, '_run_download'))
             stack.enter_context(patch.object(cutter.subprocess, 'run', side_effect=fake_ffmpeg))
+            stack.enter_context(patch.object(cutter, '_verified_clip_duration', return_value=22.375))
             stack.enter_context(patch.object(cutter.speech, 'is_available', return_value=True))
             stack.enter_context(patch.object(cutter.speech, 'preload'))
             stack.enter_context(patch.object(cutter.speech, 'get_speech_segments', return_value=([{'start': 0, 'end': 200, 'text': 'speech'}], 'ru', 1.0)))

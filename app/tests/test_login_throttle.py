@@ -4,6 +4,7 @@ import sys
 from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import UUID
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
@@ -17,7 +18,7 @@ class _Db:
         return self
 
     def scalar_one_or_none(self):
-        return SimpleNamespace(password_hash="stored")
+        return SimpleNamespace(id=UUID(int=1), password_hash="stored")
 
     def commit(self):
         pass

@@ -380,6 +380,17 @@ def run():
         check(got.kind == "final" and got.source_minutes == expected,
               f"отмена {label}: списано {got.source_minutes}, ожидалось {expected}")
 
+    twitch_user = make_user("partial-twitch@example.com")
+    samples = {"stage": "cutting", "source_scan": {"confirmed": 2, "total": 5}}
+    for status in ("done", "cancelled", "error"):
+        job_id = make_job(twitch_user)
+        quota.reserve(job_id, twitch_user, HOUR, {})
+        quota.settle(job_id, status, samples, clips=1 if status != "error" else 0)
+        usage = row(job_id)
+        expected = 0 if status == "error" else 24
+        check(usage.source_minutes == expected,
+              f"Twitch {status} с пробелом: {usage.source_minutes} вместо {expected}")
+
     # --- итог: авария возвращает всё --------------------------------------
     crashed = make_job(free_id)
     quota.reserve(crashed, free_id, HOUR, {})

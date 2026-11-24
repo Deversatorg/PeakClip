@@ -270,6 +270,14 @@ with tempfile.TemporaryDirectory() as root, \
         else:
             raise AssertionError("unsafe filename accepted")
 
+    (Path(root) / "empty.mp4").write_bytes(b"")
+    try:
+        publication.normalize_record({"clip": "empty.mp4"}, root)
+    except ValueError as exc:
+        assert str(exc) == "invalid_publication_file"
+    else:
+        raise AssertionError("zero-byte clip accepted")
+
     # A failed run retains its Clip rows for cleanup, but invisible media must
     # not consume the owner's output budget. Done/cancelled remain billable.
     identity, _folder = make_job(root)

@@ -372,6 +372,9 @@ def scanned_fraction(snapshot):
     посреди — прочитанную часть, отмена до скана — ничего.
     """
     snapshot = snapshot or {}
+    source_scan = snapshot.get("source_scan") or {}
+    if source_scan.get("total"):
+        return max(0.0, min(1.0, source_scan["confirmed"] / source_scan["total"]))
     stage = snapshot.get("stage")
     if stage in _AFTER_SCAN:
         return 1.0
@@ -384,7 +387,8 @@ def scanned_fraction(snapshot):
 def settle(job_id, status, snapshot=None, clips=0, seconds=0.0):
     """Заменить резерв фактом по итогу прогона.
 
-    done       — списывается занятое целиком; без единого клипа — возврат;
+    done       — списывается занятое, для неполного скана — подтверждённая доля;
+                 без единого клипа — возврат;
     cancelled  — прочитанная доля: иначе «запустить, дождаться клипов и
                  отменить» было бы бесплатным режимом (5.3);
     error      — возврат целиком: человек не платит за аварию сервиса.
@@ -405,18 +409,18 @@ def settle_in_session(db, job_id, status, snapshot=None, clips=0, seconds=0.0):
     ).scalars().first()
     if row is None or row.kind not in ("reserved", "unmetered"):
         return False
+    prorate = status == "cancelled" or (status == "done" and (snapshot or {}).get("source_scan"))
     if row.kind == "unmetered":
         row.kind = "unmetered_final"
-        if status == "cancelled":
+        if prorate:
             row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
     elif status == "done" and not clips:
         row.kind = "released"
         row.source_minutes = 0.0
-    elif status == "done":
+    elif status in ("done", "cancelled"):
         row.kind = "final"
-    elif status == "cancelled":
-        row.kind = "final"
-        row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
+        if prorate:
+            row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
     else:
         row.kind = "released"
         row.source_minutes = 0.0

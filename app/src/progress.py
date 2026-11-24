@@ -256,6 +256,7 @@ def _blank():
         "label": _STAGE_LABELS["idle"],
         "percent": 0,
         "scan": None,      # {done, total, messages, phase}
+        "source_scan": None,  # confirmed Twitch samples out of the requested grid
         "coverage": None,  # percent of the stream actually sampled
         "moments": [],     # [{index, time, z, span}]
         "signal": None,    # {duration, values} — кривая активности под пиками
@@ -305,12 +306,15 @@ def set_vod(title, duration):
         _vod_gate(title, duration)
 
 
-def set_scan(done, total, messages, phase="scan"):
+def set_scan(done, total, messages, phase="scan", *, source_scan=None):
     with _lock:
         _state["stage"] = "refining" if phase == "refine" else "scanning"
         _state["label"] = _STAGE_LABELS[_state["stage"]]
         _state["scan"] = {"done": done, "total": total,
                           "messages": messages, "phase": phase}
+        if source_scan is not None:
+            confirmed, expected = source_scan
+            _state["source_scan"] = {"confirmed": confirmed, "total": expected}
         _set_percent(_state["stage"], done / total if total else 0)
     _notify()
 
