@@ -16,6 +16,7 @@ export interface RunReply {
   run_id?: string | null
   job?: { kind?: string }
   run_status?: string | null
+  degradation_reason?: string
   plot_url?: string | null
   clips?: (RunClip & { subtitle_lines?: unknown; vertical_url?: string | null; vertical_mode?: string | null })[] | null
   progress?: {
@@ -47,7 +48,7 @@ export interface RunResultsPorts {
   /** Прогон закончился любым исходом: правила набора (settleRun). */
   settleRun(data: RunReply): void
   plot(url: string | null | undefined): void
-  banner(kind: 'partial' | 'no_subs'): void
+  banner(kind: 'partial' | 'partial_chat' | 'no_subs'): void
   noMoments(): void
 }
 
@@ -107,7 +108,9 @@ export function createRunResults(ports: RunResultsPorts) {
       ports.settleRun(data)
       if (data.status === 'done') {
         ports.plot(data.plot_url)
-        if (data.run_status === 'partial') ports.banner('partial')
+        if (data.run_status === 'partial') {
+          ports.banner(data.degradation_reason === 'twitch_chat_incomplete' ? 'partial_chat' : 'partial')
+        }
         else if (burnSubs && Array.isArray(data.clips) && data.clips.length &&
           data.clips.every(c => !c.subtitle_lines)) ports.banner('no_subs')
       }

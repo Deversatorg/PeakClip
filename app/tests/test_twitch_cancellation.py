@@ -64,6 +64,25 @@ class TwitchCancellationTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         sleep.assert_not_called()
 
+    def test_missing_comments_and_invalid_pages_do_not_confirm_a_sample(self):
+        replies = [
+            {"data": {"video": None}},
+            {"data": {"video": {"comments": None}}},
+            {"data": {"video": {"comments": {"edges": [{"node": None}]}}}},
+            {"errors": [{"message": "unavailable"}]},
+        ]
+        for reply in replies:
+            with self.subTest(reply=reply):
+                session = SimpleNamespace(post=lambda *_args, **_options:
+                                          SimpleNamespace(status_code=200, json=lambda: reply))
+                with mock.patch.object(analyzer, "_session", return_value=session):
+                    self.assertIsNone(analyzer._fetch_page("123", 0, retries=1))
+        empty = {"data": {"video": {"comments": {"edges": [], "pageInfo": {"hasNextPage": False}}}}}
+        session = SimpleNamespace(post=lambda *_args, **_options:
+                                  SimpleNamespace(status_code=200, json=lambda: empty))
+        with mock.patch.object(analyzer, "_session", return_value=session):
+            self.assertEqual(analyzer._fetch_page("123", 0, retries=1), [])
+
     def test_cancellation_interrupts_an_active_retry_backoff(self):
         session = SimpleNamespace(post=mock.Mock(return_value=SimpleNamespace(status_code=503)))
         timer = threading.Timer(0.05, progress.request_cancel)

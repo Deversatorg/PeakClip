@@ -10,7 +10,7 @@ from local_ml_output import ready_model, rank_pool
 
 import progress
 import timings
-from analyzer import analyze_twitch_vod
+from analyzer import TwitchChatIncomplete, analyze_twitch_vod
 from kick_analyzer import analyze_kick_vod
 from candidate_media import CandidateMediaCache
 from config import missing_tools
@@ -279,7 +279,18 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 raise ValueError("platform must be twitch, kick or youtube")
 
 
+        source_scan = None
+        if platform == "twitch" and mode == "highlights":
+            source_scan = progress.snapshot().get("source_scan")
+        chat_incomplete = source_scan and source_scan["confirmed"] < source_scan["total"]
+        if chat_incomplete:
+            print(f"Twitch chat scan incomplete: "
+                  f"{source_scan['confirmed']}/{source_scan['total']} confirmed samples.")
+
         if not candidates:
+            if chat_incomplete:
+                raise TwitchChatIncomplete(
+                    "Twitch отдал чат только частично, и найти моменты не удалось. Минуты не списаны.")
             print("\nNo clippable moments found. Nothing to cut. Aborting.")
             store.finish_run(run_id, "empty")
             return {"output_dir": output_dir, "moments": [], "candidates": [],
@@ -445,11 +456,9 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 'mode': ranking_mode,
                 'chat_order': [c['candidate_id'] for c in candidates],
                 'ml_order': [c['candidate_id'] for c in reranked], 'clips': clips})
-        # Часть моментов не нарезалась (кусок записи не скачался, кодирование
-        # упало) — это «частично», а не «готово». Раньше так помечался только
-        # прогон с локальной ML: на остальных 3 клипа из 5 рапортовали «ok», и
-        # человек не знал, что двух не хватает и почему.
-        if clips and len(clips) < len(selected):
+        # The result is partial when some selected clips failed to render or
+        # Twitch only confirmed part of the search window.
+        if clips and (len(clips) < len(selected) or chat_incomplete):
             status = 'partial'
 
         # Моменты были, а клипов нет — это провал нарезки, а не «готово»:
@@ -489,7 +498,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 "model_seen_vod": model_seen_vod,
             } if use_local_model else None),
             "status": status,
-            "degradation_reason": provider.degradation_reason,
+            "degradation_reason": "twitch_chat_incomplete" if chat_incomplete else provider.degradation_reason,
             "run_id": run_id,
         }
     except InterruptedError:

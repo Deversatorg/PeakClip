@@ -75,6 +75,18 @@ def _run_with_mocks(tmp, source, ranked, *, enriched=None, model=None, spy=None,
 
 
 class LocalMlOutputTests(unittest.TestCase):
+    def test_partial_twitch_scan_labels_the_result_even_when_all_clips_render(self):
+        pipeline.progress.reset()
+        self.addCleanup(pipeline.progress.reset)
+        pipeline.progress.set_scan(2, 5, 100, source_scan=(2, 5))
+        source = candidates(2)
+        with tempfile.TemporaryDirectory() as tmp:
+            result, rendered, _analyze, _cut = _run_with_mocks(
+                tmp, source, source, top=2, reranker="off")
+        self.assertEqual(len(rendered), 2)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["degradation_reason"], "twitch_chat_incomplete")
+
     def test_cancelled_pipeline_run_is_not_recorded_as_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = PeakclipStore(os.path.join(tmp, "test.sqlite3"))

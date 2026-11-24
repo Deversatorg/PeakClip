@@ -17,7 +17,6 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urlparse
 
@@ -182,19 +181,19 @@ def replay_chat(vod_id, chat, metadata, destination, params=None):
                                    params["reaction_weight"], params["baseline_seconds"], params["method"])
     if scores is None:
         return {"status": "unknown", "reason": "No messages after filtering", "candidates": [], "windows": []}
-    cache = SimpleNamespace(messages={i: message for i, message in enumerate(raw)}, intervals=intervals)
+    cache = analyzer.ChatCache(vod_id)
+    cache.messages = dict(enumerate(raw))
+    cache.intervals = intervals
     pools = {}
     for limit in (120, 40):
         target = destination / f"pool_{limit}"
         target.mkdir()
         with (patch.object(analyzer, "get_vod_info", return_value=(metadata.get("title", vod_id), duration)),
-              patch.object(analyzer, "load_or_fetch_chat", return_value=cache),
-              patch.object(analyzer, "refine_candidates", side_effect=AssertionError("No fetch in frozen audit")),
               (target / "replay.log").open("w", encoding="utf-8") as log,
               contextlib.redirect_stdout(log)):
             pools[limit] = analyzer.analyze_twitch_vod(
                 f"https://www.twitch.tv/videos/{vod_id}", top_k=limit,
-                output_dir=str(target), refine=False, **selection_args) or []
+                output_dir=str(target), chat_snapshot=cache, **selection_args) or []
         analyzer.plt.close("all")
     parity = pools[40] == pools[120][:40]
     if not parity:
