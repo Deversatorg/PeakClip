@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { errorText } from './messages';
 import { PASSWORD_MIN } from './validation';
+import './auth.css';
 
 /* Маленькая форма «подтвердите паролем» на месте кнопки.
 
@@ -52,30 +53,36 @@ export default function SecretPrompt({
     <form className="secretprompt" onSubmit={submit} onKeyDown={keyDown} noValidate>
       <p className="secretprompt__title">{title}</p>
 
-      <label className="field">
-        <span className="field__label">
+      {/* Поля — в оформлении окна входа (afield__* в auth.css): классов
+          field__* в стилях нет, и здесь стояли голые белые поля браузера. */}
+      <label className="afield">
+        <span className="afield__label">
           {confirmByEmail ? t('auth_email', 'Почта') : t('auth_password', 'Пароль')}
         </span>
-        <input
-          ref={firstFieldRef}
-          className="field__input"
-          type={confirmByEmail ? 'email' : 'password'}
-          autoComplete={confirmByEmail ? 'off' : 'current-password'}
-          value={current}
-          onChange={(event) => setCurrent(event.target.value)}
-        />
+        <span className="afield__wrap">
+          <input
+            ref={firstFieldRef}
+            className="afield__input"
+            type={confirmByEmail ? 'email' : 'password'}
+            autoComplete={confirmByEmail ? 'off' : 'current-password'}
+            value={current}
+            onChange={(event) => setCurrent(event.target.value)}
+          />
+        </span>
       </label>
 
       {withNewPassword ? (
-        <label className="field">
-          <span className="field__label">{t('set_password_new', 'Новый пароль')}</span>
-          <input
-            className="field__input"
-            type="password"
-            autoComplete="new-password"
-            value={next}
-            onChange={(event) => setNext(event.target.value)}
-          />
+        <label className="afield">
+          <span className="afield__label">{t('set_password_new', 'Новый пароль')}</span>
+          <span className="afield__wrap">
+            <input
+              className="afield__input"
+              type="password"
+              autoComplete="new-password"
+              value={next}
+              onChange={(event) => setNext(event.target.value)}
+            />
+          </span>
         </label>
       ) : null}
 

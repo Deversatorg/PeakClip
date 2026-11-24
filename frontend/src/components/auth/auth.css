@@ -745,12 +745,16 @@
   .gate__cut { animation: none; background-position: 100% 0 }
 }
 
-/* Standalone reset link page uses the same account form language as the modal. */
+/* Страница ссылки сброса (pages/ResetPasswordPage.jsx) говорит тем же языком,
+   что окно входа: одна карточка по центру. Страница стоит под шапкой Layout,
+   поэтому не во весь экран — иначе карточка уезжала бы вниз и появлялась
+   прокрутка; хватает заметной высоты, чтобы карточка висела в центре. */
 .auth-page {
-  min-height: 100svh;
+  min-height: 70svh;
   display: grid;
   place-items: center;
-  padding: var(--s4);
+  padding-top: var(--s7);
+  padding-bottom: var(--s8);
 }
 
 .auth-page__card {
@@ -770,9 +774,13 @@
 .auth-page__card > p { color: var(--text-muted); line-height: 1.5 }
 .auth-page__card form { display: grid; gap: var(--s4); margin-top: var(--s5) }
 .auth-page__card .auth__submit { width: 100%; margin-top: 0 }
-.auth-page__error { margin: 0; color: var(--signal); line-height: 1.45 }
+/* Полоса ошибки в окне входа отбита от краёв окна; в карточке края уже даёт
+   её собственный отступ. */
+.auth-page__card .auth__banner { margin: 0 }
+/* Кнопка-ссылка «Войти» после успешного сброса. */
+.auth-page__card .auth-page__action { margin-top: var(--s5); text-decoration: none }
 
 @media (max-width: 480px) {
-  .auth-page { padding: var(--s3) }
+  .auth-page { padding-top: var(--s5); padding-bottom: var(--s6) }
   .auth-page__card { padding: var(--s4) }
 }
