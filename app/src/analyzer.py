@@ -1060,7 +1060,8 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
                                    use_cache=use_cache, workers=workers)
         if source_grid and not any(offset in cache.attempted for offset in source_grid):
             raise TwitchChatIncomplete(
-                "Twitch не отдал чат для выбранного участка. Попробуйте позже. Минуты не списаны.")
+                "Twitch не отдал чат этой записи: чат недоступен или Twitch временно ограничил "
+                "запросы. Минуты не списаны.")
 
     if not cache.messages:
         print("No chat messages found or error occurred.")

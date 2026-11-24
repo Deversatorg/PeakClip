@@ -246,7 +246,11 @@ def login(payload: LoginRequest, request: Request, response: Response,
         raise fail("credentials_invalid", 401)
 
     if passwords.needs_rehash(user.password_hash):
-        user.password_hash = passwords.hash_password(payload.password)
+        try:
+            user.password_hash = passwords.hash_password(payload.password)
+        except passwords.PasswordWorkBusy:
+            # The current hash has been verified and can be upgraded on a later login.
+            pass
 
     token = sessions.create(db, user, request.headers.get("user-agent", ""),
                             _client_ip(request), remember_me=payload.remember)
