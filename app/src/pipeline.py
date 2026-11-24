@@ -290,7 +290,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         if not candidates:
             if chat_incomplete:
                 raise TwitchChatIncomplete(
-                    "Twitch отдал чат только частично, и найти моменты не удалось. Минуты не списаны.")
+                    "Twitch отдал только часть чата, и найти моменты не удалось. Остальной чат "
+                    "недоступен или Twitch временно ограничил запросы. Минуты не списаны.")
             print("\nNo clippable moments found. Nothing to cut. Aborting.")
             store.finish_run(run_id, "empty")
             return {"output_dir": output_dir, "moments": [], "candidates": [],
