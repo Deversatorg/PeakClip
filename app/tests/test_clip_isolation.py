@@ -68,9 +68,10 @@ def cut(download):
             burn_subs=False, auto_title=False, vertical_mode="off")
 
 
-saved = (cutter._run_download, cutter.subprocess.run,
+saved = (cutter._run_download, cutter.subprocess.run, cutter._verified_clip_duration,
          cutter.speech.is_available, cutter.speech.get_speech_segments, cutter.speech.preload)
 cutter.subprocess.run = lambda cmd, *a, **kw: _Result()
+cutter._verified_clip_duration = lambda path: 10.0
 cutter.speech.is_available = lambda: True
 cutter.speech.preload = lambda *a, **k: None
 cutter.speech.get_speech_segments = fake_speech_segments
@@ -117,7 +118,7 @@ try:
     except InterruptedError:
         check("отмена останавливает всю нарезку", True)
 finally:
-    (cutter._run_download, cutter.subprocess.run, cutter.speech.is_available,
+    (cutter._run_download, cutter.subprocess.run, cutter._verified_clip_duration, cutter.speech.is_available,
      cutter.speech.get_speech_segments, cutter.speech.preload) = saved
 
 if failures:

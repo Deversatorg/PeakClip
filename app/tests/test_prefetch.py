@@ -126,11 +126,13 @@ real_run_download = cutter._run_download
 real_get_mean_volume = cutter.get_mean_volume
 real_get_silences = cutter.get_silences
 real_subprocess_run = cutter.subprocess.run
+real_verified_clip_duration = cutter._verified_clip_duration
 
 cutter._run_download = fake_run_download
 cutter.get_mean_volume = fake_get_mean_volume
 cutter.get_silences = fake_get_silences
 cutter.subprocess.run = fake_subprocess_run
+cutter._verified_clip_duration = lambda path: 10.0
 
 try:
     with tempfile.TemporaryDirectory() as out_dir:
@@ -151,6 +153,7 @@ finally:
     cutter.get_mean_volume = real_get_mean_volume
     cutter.get_silences = real_get_silences
     cutter.subprocess.run = real_subprocess_run
+    cutter._verified_clip_duration = real_verified_clip_duration
 
 check("три клипа — три скачивания", len(download_calls), 3)
 
@@ -186,6 +189,7 @@ def run_sequential(seq_timestamps, **kwargs):
     cutter.get_mean_volume = fake_get_mean_volume
     cutter.get_silences = fake_get_silences
     cutter.subprocess.run = fake_subprocess_run
+    cutter._verified_clip_duration = lambda path: 10.0
     try:
         with tempfile.TemporaryDirectory() as out_dir:
             return cutter.create_clips(
@@ -197,6 +201,7 @@ def run_sequential(seq_timestamps, **kwargs):
         cutter.get_mean_volume = real_get_mean_volume
         cutter.get_silences = real_get_silences
         cutter.subprocess.run = real_subprocess_run
+        cutter._verified_clip_duration = real_verified_clip_duration
 
 
 seq_timestamps = [
@@ -296,6 +301,7 @@ cutter.youtube_captions.fetch_info = lambda url, save_to=None: None   # без �
 cutter.get_vod_title = lambda url: "Видео"
 cutter._run_download = fake_run_download
 cutter.subprocess.run = fake_subprocess_run
+cutter._verified_clip_duration = lambda path: 10.0
 try:
     with tempfile.TemporaryDirectory() as out_dir:
         parts = [{'time': f'0:00:{10 * k:02d}', 'event_seconds': 10.0 * k,
@@ -311,6 +317,7 @@ finally:
      cutter.get_vod_title) = saved_speech
     cutter._run_download = real_run_download
     cutter.subprocess.run = real_subprocess_run
+    cutter._verified_clip_duration = real_verified_clip_duration
 
 check("все три клипа нарезаны", len(clips or []), 3)
 check("каждый клип распознан ровно один раз — фоновый результат подошёл циклу",

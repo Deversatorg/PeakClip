@@ -107,8 +107,10 @@ class StreamCutterTests(unittest.TestCase):
     def assert_clip(self, output, record, expected):
         start, end = expected
         self.assertEqual(record["clip_version"]["render_window"], {"start": start, "end": end})
-        self.assertEqual(record["duration_s"], round(end - start, 1))
-        self.assertAlmostEqual(duration(output / record["clip"]), end - start, delta=.18)
+        measured = duration(output / record["clip"])
+        self.assertEqual(record["duration_s"], round(measured, 3))
+        self.assertEqual(record["clip_version"]["measured_duration"], record["duration_s"])
+        self.assertAlmostEqual(measured, end - start, delta=.18)
 
     def test_normal_ts_requests_existing_buffer_and_uses_source_metadata(self):
         store = self.source_store("normal", range(8))
@@ -222,6 +224,35 @@ class StreamCutterTests(unittest.TestCase):
         self.assert_clip(live_dir, live[0], (30, 40))
         self.assertAlmostEqual(duration(vod_dir / vod[0]["clip"]),
                                duration(live_dir / live[0]["clip"]), delta=.084)
+
+    def test_vod_ending_early_reports_the_file_duration(self):
+        output = self.root / "early-eof"
+        output.mkdir()
+        records = cutter.create_clips(
+            "offline-source", [fixed(46, 58, 48)], max_duration=15, output_dir=str(output),
+            local_source=str(self.source), use_asr=False, auto_title=False, subtitles=False)
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record["clip_version"]["render_window"], {"start": 46, "end": 58})
+        self.assertEqual(record["duration_s"], round(duration(output / record["clip"]), 3))
+        self.assertAlmostEqual(record["duration_s"], 4.0, delta=.12)
+
+    def test_missing_empty_or_broken_encode_is_never_announced(self):
+        store = self.source_store("invalid-encode", range(8))
+        published = []
+        for payload in (None, b"", b"not a media container"):
+            with self.subTest(payload=payload):
+                name = f"invalid-{len(payload)}" if payload is not None else "missing"
+
+                def invalid_render(_buffer, clean_path, *_args, **_kwargs):
+                    if payload is not None:
+                        Path(clean_path).write_bytes(payload)
+
+                with (patch.object(cutter, "_render_wide", side_effect=invalid_render),
+                      self.assertRaisesRegex(RuntimeError, "повреждён или не содержит видео")):
+                    self.cut(name, store.provide, [fixed(12, 32, 20)], on_clip=published.append)
+                self.assertEqual(list((self.root / name).iterdir()), [])
+        self.assertEqual(published, [])
 
     def test_cancel_during_actual_render_removes_partial_clip_and_buffer(self):
         store = self.source_store("cancel", range(8))

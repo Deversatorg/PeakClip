@@ -45,7 +45,8 @@ def output_directory(job_id):
 def _regular_file(folder, name):
     path = os.path.join(folder, _name(name))
     # lstat rejects symlinks, including links which resolve inside the folder.
-    if not stat.S_ISREG(os.lstat(path).st_mode):
+    entry = os.lstat(path)
+    if not stat.S_ISREG(entry.st_mode) or entry.st_size <= 0:
         raise ValueError("invalid_publication_file")
     if os.path.realpath(os.path.dirname(path)) != os.path.realpath(folder):
         raise ValueError("invalid_publication_file")
