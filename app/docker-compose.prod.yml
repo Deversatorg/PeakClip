@@ -138,6 +138,12 @@ services:
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8420",
               "--workers", "3", "--proxy-headers", "--forwarded-allow-ips", "172.31.240.18",
               "--timeout-graceful-shutdown", "30"]
+    deploy:
+      resources:
+        limits:
+          # Three warmed API processes with two Argon2 operations each peaked
+          # at 1180 MiB in the dev image. Keep headroom for other requests.
+          memory: 2G
     logging: *logging
     volumes: *data
     depends_on:
