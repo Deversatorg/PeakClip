@@ -121,6 +121,12 @@ def _check_account_proof(user: User, supplied: str,
     ratelimit.refund(key, backend)
 
 
+def _lock_live_user(db, user_id):
+    return db.execute(select(User).where(
+        User.id == user_id, User.deleted_at.is_(None),
+    ).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
+
+
 @router.post("/signup", status_code=201)
 def signup(payload: SignupRequest, request: Request, response: Response,
            background: BackgroundTasks, db=Depends(db_session)):
@@ -229,12 +235,22 @@ def login(payload: LoginRequest, request: Request, response: Response,
 
     # verify_password считает фиктивный хеш, если пользователя нет: ответ
     # «не подошло» обязан занимать одинаковое время в обоих случаях.
-    if not passwords.verify_password(user.password_hash if user else None,
-                                     payload.password):
+    verified_hash = user.password_hash if user is not None else None
+    if not passwords.verify_password(verified_hash, payload.password):
+        raise fail("credentials_invalid", 401)
+
+    # The password can change while Argon2 runs. Refresh the ORM identity
+    # under the same lock password changes take before revoking sessions.
+    user = _lock_live_user(db, user.id)
+    if user is None or user.password_hash != verified_hash:
         raise fail("credentials_invalid", 401)
 
     if passwords.needs_rehash(user.password_hash):
-        user.password_hash = passwords.hash_password(payload.password)
+        try:
+            user.password_hash = passwords.hash_password(payload.password)
+        except passwords.PasswordWorkBusy:
+            # The current hash has been verified and can be upgraded on a later login.
+            pass
 
     token = sessions.create(db, user, request.headers.get("user-agent", ""),
                             _client_ip(request), remember_me=payload.remember)
@@ -348,6 +364,8 @@ def forgot_password(payload: ForgotRequest, request: Request,
 @router.post("/password/reset", status_code=204)
 def reset_password(payload: ResetRequest, response: Response, db=Depends(db_session)):
     user = tokens.consume(db, payload.token, tokens.RESET)
+    if user is not None:
+        user = _lock_live_user(db, user.id)
     if user is None:
         raise fail("token_expired", 400)
     user.password_hash = passwords.hash_password(payload.password)
@@ -366,8 +384,11 @@ def reset_password(payload: ResetRequest, response: Response, db=Depends(db_sess
 @router.post("/password/change", status_code=204)
 def change_password(payload: ChangePasswordRequest, request: Request,
                     user: User = Depends(current_user), db=Depends(db_session)):
-    user = db.merge(user)
+    verified_hash = user.password_hash
     _check_account_proof(user, payload.current_password)
+    user = _lock_live_user(db, user.id)
+    if user is None or user.password_hash != verified_hash:
+        raise fail("credentials_invalid", 401)
     user.password_hash = passwords.hash_password(payload.new_password)
     # Все устройства, кроме текущего: человек, меняющий пароль, остаётся
     # работать, остальные входят заново.
@@ -424,7 +445,8 @@ def _google_user(db, data: dict, ip: str | None) -> User:
         raise google.GoogleError("google_unverified")
 
     user = db.execute(select(User).where(
-        User.email == email, User.deleted_at.is_(None))).scalar_one_or_none()
+        User.email == email, User.deleted_at.is_(None),
+    ).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
     if user is None:
         # Google подтверждает адрес, но не факт приглашения. В закрытом пилоте
         # сначала регистрируются по инвайту; затем Google можно привязать.

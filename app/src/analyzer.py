@@ -8,6 +8,7 @@ import re
 import tempfile
 import threading
 import time
+from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from queue import Empty, Queue
@@ -49,9 +50,15 @@ query VideoCommentsByOffsetOrCursor($videoID: ID!, $contentOffsetSeconds: Int) {
 
 
 _SKIPPED = object()   # worker result meaning "not attempted" (scan is stopping)
+_COVERED = object()   # already inside a successfully read page
 _thread_local = threading.local()
 # Inactivity limits supplement the killable transport's wall-clock deadline.
 _CHAT_REQUEST_TIMEOUT = (5, 5)  # connect / read inactivity, in seconds
+CHAT_CACHE_VERSION = 4
+
+
+class TwitchChatIncomplete(RuntimeError):
+    """Twitch did not return enough of the requested chat scan to find moments."""
 
 
 def _session():
@@ -73,13 +80,14 @@ def _fetch_page(video_id, offset, retries=4):
     {'t', 'uid', 'text'} dicts, None on failure, or _SKIPPED on cancellation.
 
     Retries transient failures with exponential backoff + jitter. GraphQL
-    errors are retried too: Twitch answers rate limiting and integrity checks
-    that way, and giving up on the first one silently loses that sample.
+    errors are retried too. Twitch can return an empty page in the middle
+    of active chat, so a second consecutive empty response must confirm it.
     """
     payload = {"query": _GQL_QUERY,
                "variables": {"videoID": video_id, "contentOffsetSeconds": int(offset)}}
     # A scan's stop event survives progress.reset() when the next job starts.
     should_stop = getattr(_thread_local, "should_stop", progress.is_cancelled)
+    previous_empty = False
 
     for attempt in range(retries):
         if should_stop():
@@ -92,6 +100,8 @@ def _fetch_page(video_id, offset, retries=4):
                 time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         if should_stop():
             return _SKIPPED
+        confirm_empty = previous_empty
+        previous_empty = False
         try:
             r = _session().post(_GQL_URL, headers=_GQL_HEADERS, json=payload,
                                 timeout=_CHAT_REQUEST_TIMEOUT)
@@ -100,26 +110,34 @@ def _fetch_page(video_id, offset, retries=4):
             if r.status_code != 200:
                 continue
             jd = r.json()
-            if "errors" in jd:
+            if not isinstance(jd, dict) or jd.get("errors"):
                 continue
-            video = jd.get("data", {}).get("video")
-            if not video or not video.get("comments"):
-                return []            # genuinely nothing here, not a failure
+            data = jd.get("data")
+            video = data.get("video") if isinstance(data, dict) else None
+            comments = video.get("comments") if isinstance(video, dict) else None
+            edges = comments.get("edges") if isinstance(comments, dict) else None
+            if not isinstance(edges, list):
+                continue  # Twitch withheld this page; an empty edges list is valid.
             rows = []
-            for edge in video["comments"].get("edges", []):
-                node = edge.get("node", {})
+            for edge in edges:
+                node = edge["node"]
                 t = node.get("contentOffsetSeconds")
-                if t is None:
-                    continue
+                if type(t) not in (int, float) or not math.isfinite(t) or t < 0:
+                    raise ValueError("Invalid chat offset")
                 commenter = node.get("commenter")
+                uid = commenter.get("id") if commenter else None
+                if uid is not None and type(uid) not in (int, str):
+                    raise ValueError("Invalid chat author")
                 rows.append({
                     "t": t,
-                    "uid": commenter.get("id") if commenter else "unknown",
+                    "uid": uid if commenter else "unknown",
                     "text": "".join(f.get("text", "")
                                     for f in node.get("message", {}).get("fragments", [])),
                 })
-            return rows
-        except (requests.RequestException, ValueError):
+            if rows or confirm_empty:
+                return rows
+            previous_empty = True
+        except (requests.RequestException, AttributeError, KeyError, TypeError, ValueError, OverflowError):
             continue
     return None
 
@@ -199,17 +217,42 @@ class _AdaptiveLimiter:
             # rather than resetting to the starting point keeps the limit
             # from oscillating between the same two values on a link that's
             # merely a little flaky.
-            self._limit = (max(self._min, self._limit // 2) if not success
-                          else min(self._max, self._limit + 1))
+            if success is not None:
+                self._limit = (max(self._min, self._limit // 2) if not success
+                               else min(self._max, self._limit + 1))
             self._cond.notify_all()
 
 
+def _grid_points(grid, first, last, margin=0):
+    # Keep the final timestamp eligible for another page: Twitch can split
+    # messages with the same timestamp across page boundaries.
+    return grid[bisect_left(grid, first + margin):bisect_left(grid, last - margin)]
+
+
+def _cached_grid_points(grid, intervals, messages, margin):
+    if not intervals or not messages:
+        return set()
+    timestamps = (row["t"] for row in messages.values())
+    times = sorted({t for t in timestamps if type(t) in (int, float) and 0 <= t < math.inf})
+    covered = set()
+    for left, right in intervals:
+        end = bisect_left(times, right)
+        if end == len(times) or times[end] != right or left >= right:
+            continue
+        first = times[bisect_left(times, left)]
+        # Legacy intervals can start at the requested offset, even when the
+        # first message actually returned was later. Start at observed data.
+        covered.update(_grid_points(grid, first, right, margin))
+    return covered
+
+
 def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
-                  attempted=None, save=None, abort_after=12, phase="scan"):
+                  attempted=None, save=None, abort_after=12, phase="scan", source_grid=None,
+                  skip_covered=False, cover_margin=0):
     """Fetch many chat samples concurrently and merge them into the given stores.
 
-    Every offset is independent, so requests run in parallel — the scan is
-    ~100% network-bound, so this is where all the time goes.
+    Offsets are fetched in parallel. The first pass walks adjacent points
+    in each worker so a returned page can cover later points.
 
     Mutates and returns (messages, intervals, attempted). `intervals` records
     which parts of the timeline were really sampled, so windows can be compared
@@ -223,16 +266,35 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
     messages = {} if messages is None else messages
     intervals = [] if intervals is None else intervals
     attempted = set() if attempted is None else attempted
+    covered = _cached_grid_points(grid, intervals, messages, cover_margin) if skip_covered else set()
+    attempted.update(covered)
+
+    if source_grid is not None:
+        source_total = len(source_grid)
+        confirmed = sum(offset in attempted for offset in source_grid)
+        if phase == "scan":
+            progress.set_scan(confirmed, source_total, len(messages),
+                              source_scan=(confirmed, source_total))
 
     if not grid:
         return messages, intervals, attempted
 
     done = 0
+    fetched = 0
     consecutive_failures = 0
     lock = threading.Lock()
     stop = threading.Event()
     sessions = []
     completed_results = Queue()
+
+    def report_scan():
+        if source_grid is None:
+            progress.set_scan(done, len(grid), len(messages), phase)
+        else:
+            current, total = ((confirmed, source_total) if phase == "scan" else
+                              (done, len(grid)))
+            progress.set_scan(current, total, len(messages), phase,
+                              source_scan=(confirmed, source_total))
 
     def should_stop():
         return stop.is_set() or progress.is_cancelled()
@@ -263,53 +325,66 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
             yield result
 
     def publish(offset, rows=None, error=None):
-        completed_results.put((offset, rows, error))
+        if skip_covered and isinstance(rows, list) and rows:
+            times = [r["t"] for r in rows]
+            with lock:
+                # Publish the evidence before another worker can skip a
+                # point based on it. The coordinator persists both in order.
+                completed_results.put((offset, rows, error))
+                covered.update(_grid_points(grid, min(times), max(times), cover_margin))
+        else:
+            completed_results.put((offset, rows, error))
 
-    if ADAPTIVE_SCAN_CONCURRENCY:
-        max_pool_size = max(workers, workers * SCAN_MAX_WORKERS_MULTIPLE)
-        limiter = _AdaptiveLimiter(workers, 1, max_pool_size)
+    max_pool_size = max(workers, workers * SCAN_MAX_WORKERS_MULTIPLE) if ADAPTIVE_SCAN_CONCURRENCY else workers
+    limiter = _AdaptiveLimiter(workers, 1, max_pool_size) if ADAPTIVE_SCAN_CONCURRENCY else None
 
-        def worker(offset):
-            # Checked before AND inside acquire() because cancelling a future
-            # does nothing once the pool has already started running it.
-            if should_stop():
-                publish(offset, _SKIPPED)
-                return _SKIPPED
-            if not limiter.acquire(should_stop):
-                rows = _SKIPPED
-                publish(offset, rows)
-                return rows
-            try:
-                rows = fetch(offset)
-            except BaseException as exc:
-                publish(offset, error=exc)
-                limiter.release(success=False)
-                raise
-            # Publish before releasing the limiter: the FIFO order reflects
-            # request completion, even if a newly admitted worker runs at once.
+    def worker(offset):
+        # Cancelling a future does nothing after the pool starts running it.
+        if should_stop() or (limiter is not None and not limiter.acquire(should_stop)):
+            publish(offset, _SKIPPED)
+            return
+        success = None
+        try:
+            read_already = False
+            if skip_covered:
+                with lock:
+                    read_already = offset in covered
+            rows = _COVERED if read_already else fetch(offset)
             publish(offset, rows)
-            limiter.release(success=(rows is not None))
-            return rows
-    else:
-        max_pool_size = workers
+            if rows is not _COVERED and rows is not _SKIPPED:
+                success = rows is not None
+        except BaseException as exc:
+            publish(offset, error=exc)
+            success = False
+            raise
+        finally:
+            if limiter is not None:
+                limiter.release(success)
 
-        def worker(offset):
+    def scan_chunk(start, end):
+        for offset in grid[start:end]:
             if should_stop():
-                rows = _SKIPPED
-            else:
-                try:
-                    rows = fetch(offset)
-                except BaseException as exc:
-                    publish(offset, error=exc)
-                    raise
-            publish(offset, rows)
-            return rows
+                break
+            worker(offset)
+
+    def confirm(points):
+        nonlocal confirmed
+        for point in points:
+            if point not in attempted:
+                attempted.add(point)
+                if source_grid is not None and point in source_grid:
+                    confirmed += 1
 
     try:
         pool = ThreadPoolExecutor(max_workers=max_pool_size)
         try:
-            for offset in grid:
-                pool.submit(worker, offset)
+            if skip_covered:
+                chunks = min(len(grid), max_pool_size)
+                for i in range(chunks):
+                    pool.submit(scan_chunk, i * len(grid) // chunks, (i + 1) * len(grid) // chunks)
+            else:
+                for offset in grid:
+                    pool.submit(worker, offset)
             for offset, rows, error in completed(len(grid)):
                 if progress.is_cancelled():
                     stop.set()
@@ -322,6 +397,8 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                     continue  # never attempted -> a later resume will retry it
 
                 done += 1
+                if rows is not _COVERED:
+                    fetched += 1
 
                 with lock:
                     if rows is None:
@@ -336,22 +413,25 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                             break
                         continue
 
-                    # Only successful responses (including a genuine empty
-                    # page) are complete. A transiently failed offset must be
-                    # retried by the next resumable scan.
-                    attempted.add(offset)
-                    consecutive_failures = 0
+                    # A point is complete after its own successful response
+                    # or when another confirmed page already covers it.
+                    confirm((offset,))
+                    if rows is not _COVERED:
+                        consecutive_failures = 0
 
-                    if rows:
+                    if rows is not _COVERED and rows:
                         first_t = min(r["t"] for r in rows)
                         last_t = max(r["t"] for r in rows)
+                        if skip_covered:
+                            confirm(_grid_points(grid, first_t, last_t, cover_margin))
                         # Everything between where we asked and the last message
                         # we got was served contiguously => that span is observed.
                         intervals.append((min(offset, first_t), last_t))
                         for r in rows:
                             messages[(r["t"], r["uid"], r["text"])] = r
 
-                progress.set_scan(done, len(grid), len(messages), phase)
+                if rows is not _COVERED or done % 50 == 0:
+                    report_scan()
 
                 if done % 50 == 0:
                     print(f"  {done}/{len(grid)} samples ({done/len(grid)*100:4.1f}%) "
@@ -368,8 +448,14 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
     finally:
         if save:
             save()
+        if source_grid is not None:
+            merged_count = sum(offset in attempted for offset in source_grid)
+            if merged_count != confirmed or skip_covered:
+                confirmed = merged_count
+                report_scan()
 
-    print(f"Scan done: {len(messages)} unique messages from {done} requests.")
+    print(f"Scan done: {len(messages)} unique messages, "
+          f"{fetched} page fetches for {done} grid points.")
     return messages, intervals, attempted
 
 
@@ -377,22 +463,20 @@ def fetch_chat_sampled(video_id, duration, stride=15, ignore_start=0, workers=5,
                        messages=None, intervals=None, attempted=None, save=None):
     """Sample chat across the WHOLE VOD on a fixed grid.
 
-    Twitch only serves ~59 messages per request and blocks cursor paging, so
-    walking a long stream sequentially never reaches the end (measured: 14% of
-    a 3.6h VOD before exhausting a 300-page budget). Instead we seek to points
-    across the entire stream: each page is a contiguous sample whose *time span*
-    reveals the local chat rate (busy chat -> 59 messages in 8s, quiet -> 66s).
+    Workers seek in order within disjoint parts of the same grid. A returned
+    page can already cover the next few probes when chat is quiet.
     """
     attempted_set = set() if attempted is None else attempted
-    grid = [o for o in range(int(ignore_start), int(duration), stride)
-            if o not in attempted_set]
+    source_grid = range(int(ignore_start), math.ceil(duration), stride)
+    grid = [offset for offset in source_grid if offset not in attempted_set]
 
     if grid:
         print(f"Scanning chat across the full VOD ({duration/60:.0f} min, stride {stride}s, "
               f"{len(grid)} samples, {workers} parallel workers)...")
 
     return _scan_offsets(video_id, grid, workers=workers, messages=messages,
-                         intervals=intervals, attempted=attempted, save=save)
+                         intervals=intervals, attempted=attempted, save=save,
+                         source_grid=source_grid, skip_covered=True)
 
 
 
@@ -434,24 +518,16 @@ class ChatCache:
         try:
             with open(path, encoding="utf-8") as f:
                 payload = json.load(f)
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid chat cache")
             for m in payload.get("messages", []):
                 self.messages[(m["t"], m["uid"], m["text"])] = m
             loaded_intervals = [tuple(i) for i in payload.get("intervals", [])]
             self.intervals.extend(loaded_intervals)
-            loaded_attempted = set(payload.get("attempted", []))
-            if payload.get("cache_version", 1) < 3:
-                # v1 marked failed requests as attempted. v2 checkpoints (from
-                # 5a15168) rebound the scan's interval list, so offsets past the
-                # first checkpoint were saved as attempted without intervals.
-                # Conservatively retain only offsets covered by an observed
-                # interval; empty but successful pages will be sampled once
-                # more during migration.
-                observed = _merge_intervals(loaded_intervals)
-                loaded_attempted = {
-                    offset for offset in loaded_attempted
-                    if any(start <= offset <= end for start, end in observed)
-                }
-            self.attempted.update(loaded_attempted)
+            # Older formats cannot distinguish valid empty pages from missing
+            # GQL branches. Retain their chat evidence and confirm offsets again.
+            if payload.get("cache_version") == CHAT_CACHE_VERSION:
+                self.attempted.update(payload.get("attempted", []))
         except (OSError, ValueError, KeyError, TypeError):
             print(f"Ignoring unreadable cache file {os.path.basename(path)}")
 
@@ -472,7 +548,7 @@ class ChatCache:
                         prefix=f"chat_{self.video_id}.", suffix=".tmp",
                         delete=False) as f:
                     tmp = f.name
-                    json.dump({"cache_version": 3,
+                    json.dump({"cache_version": CHAT_CACHE_VERSION,
                                "messages": list(self.messages.values()),
                                "intervals": self.intervals,
                                "attempted": sorted(self.attempted)}, f)
@@ -494,10 +570,12 @@ def load_or_fetch_chat(video_id, duration, stride, ignore_start, use_cache=True,
     if use_cache:
         cache.load()
 
-    grid = range(int(ignore_start), int(duration), stride)
+    grid = range(int(ignore_start), math.ceil(duration), stride)
     remaining = sum(1 for o in grid if o not in cache.attempted)
 
-    if cache.messages and not remaining:
+    if use_cache and not remaining:
+        progress.set_scan(len(grid), len(grid), len(cache.messages),
+                          source_scan=(len(grid), len(grid)))
         print(f"Using cached chat scan ({len(cache.messages)} messages)")
         return cache
 
@@ -627,7 +705,7 @@ def score_windows(raw, intervals, duration, ignore_start, ignore_end=0, window_s
 
 
 def refine_candidates(video_id, cache, ranking, coverage, window_seconds, top_k=None,
-                      fine_stride=5, radius=60, workers=5, max_regions=None):
+                      fine_stride=5, radius=60, workers=5, max_regions=None, source_grid=None):
     """Re-sample the most promising regions at higher resolution.
 
     A single request returns at most ~59 messages, so the busiest windows —
@@ -635,7 +713,8 @@ def refine_candidates(video_id, cache, ranking, coverage, window_seconds, top_k=
     median 60% coverage in the top windows, some as low as 27%) and their
     scores rest on extrapolation. Re-scanning just those regions with a small
     stride replaces that guesswork with real data, and sharpens the spike
-    extents used for clip boundaries.
+    extents used for clip boundaries. Points deep inside a confirmed page
+    do not need another request. A seek near either edge can still add data.
     """
     # top_k is retained for callers of the old public helper. New pipeline
     # code passes max_regions explicitly, decoupling returned candidates from
@@ -657,7 +736,10 @@ def refine_candidates(video_id, cache, ranking, coverage, window_seconds, top_k=
 
     offsets = set()
     for centre in regions:
-        for o in range(int(max(0, centre - radius)), int(centre + radius), fine_stride):
+        first, end = max(0, centre - radius), centre + radius
+        if source_grid is not None:
+            first, end = max(first, source_grid.start), min(end, source_grid.stop)
+        for o in range(int(first), int(end), fine_stride):
             if o not in cache.attempted:
                 offsets.add(o)
 
@@ -670,7 +752,8 @@ def refine_candidates(video_id, cache, ranking, coverage, window_seconds, top_k=
     before = len(cache.messages)
     _scan_offsets(video_id, sorted(offsets), workers=workers,
                   messages=cache.messages, intervals=cache.intervals,
-                  attempted=cache.attempted, save=cache.save, phase="refine")
+                  attempted=cache.attempted, save=cache.save, phase="refine",
+                  source_grid=source_grid, skip_covered=True, cover_margin=window_seconds)
     gained = len(cache.messages) - before
     print(f"Refinement added {gained} messages in the candidate regions.")
     return gained > 0
@@ -985,7 +1068,7 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
                        delay_compensation=15, output_dir=None, baseline_seconds=180, method="spike",
                        stride=None, use_cache=True, workers=5, ignore_end=0,
                        refine=True, fine_stride=5, clip_gap_seconds=30,
-                       refinement_count=15, preview_count=None):
+                       refinement_count=15, preview_count=None, *, chat_snapshot=None):
     """preview_count — сколько моментов показать в интерфейсе.
 
     top_k задаёт ПУЛ кандидатов, и при переранжировании он в разы больше числа
@@ -995,6 +1078,9 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
     (так работает CLI, где пул и есть результат). 0 — не публиковать вовсе:
     так делает конвейер, когда пул потом переранжирует модель, — показанный
     сейчас топ по чату всё равно сменился бы другим набором.
+
+    chat_snapshot передаёт аудит офлайн: воспроизводим отбор по готовым
+    сообщениям без запросов и без оценки полноты сетевого скана.
     """
     match = re.search(r'videos/(\d+)', url)
     if not match:
@@ -1016,8 +1102,16 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
     if stride is None:
         stride = window_seconds
 
-    cache = load_or_fetch_chat(video_id, duration, stride, ignore_start,
-                               use_cache=use_cache, workers=workers)
+    scan_end = duration - ignore_end
+    source_grid = range(int(ignore_start), math.ceil(scan_end), stride)
+    cache = chat_snapshot
+    if cache is None:
+        cache = load_or_fetch_chat(video_id, scan_end, stride, ignore_start,
+                                   use_cache=use_cache, workers=workers)
+        if source_grid and not any(offset in cache.attempted for offset in source_grid):
+            raise TwitchChatIncomplete(
+                "Twitch не отдал чат этой записи: чат недоступен или Twitch временно ограничил "
+                "запросы. Минуты не списаны.")
 
     if not cache.messages:
         print("No chat messages found or error occurred.")
@@ -1048,9 +1142,11 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
     # A request returns at most ~59 messages, so the busiest windows — the ones
     # that become clips — are the least completely observed. Re-sample just
     # those regions at fine resolution, then score again on the real data.
-    if refine and refine_candidates(video_id, cache, s['ranking'], s['coverage'],
-                                    window_seconds, top_k, fine_stride=fine_stride,
-                                    workers=workers, max_regions=refinement_count):
+    if (chat_snapshot is None and refine
+            and refine_candidates(video_id, cache, s['ranking'], s['coverage'],
+                                  window_seconds, top_k, fine_stride=fine_stride,
+                                  workers=workers, max_regions=refinement_count,
+                                  source_grid=source_grid)):
         s = rescore()
         if s is None:
             print("No chat messages found after filtering.")

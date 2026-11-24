@@ -17,7 +17,7 @@ import encoder
 import progress
 import timings
 import vertical
-from config import FFMPEG, OUTPUT_DIR, YT_DLP, yt_dlp_cmd, yt_dlp_cookies
+from config import FFMPEG, FFPROBE, OUTPUT_DIR, YT_DLP, yt_dlp_cmd, yt_dlp_cookies
 from utils import get_output_dir, sanitize_filename, get_vod_title
 import speech
 from clip_contract import (POST_ROLL, PRE_ROLL, clip_version, final_window,
@@ -37,6 +37,7 @@ DEFAULT_NOISE_DB = -30  # fallback silence threshold if loudness can't be measur
 MIN_CLIP_DURATION = 5.0  # threshold of the original short-window guard
 MIN_SILENCE = 0.35     # min pause length (s) counted as a cut point
 SILENCE_PROBE_TIMEOUT = 120  # audio-only probe of a bounded clip buffer
+OUTPUT_PROBE_TIMEOUT = 15
 
 # How far a sequential clip may run past max_duration when dynamic_duration is
 # on, to land on the end of the sentence instead of cutting mid-word. Matches
@@ -79,6 +80,41 @@ def format_time_int(seconds):
     m = (int(seconds) % 3600) // 60
     s = int(seconds) % 60
     return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def _verified_clip_duration(path):
+    """Check that the final container has playable video and measure its length."""
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            raise ValueError("missing or empty output")
+        result = progress.run_cancellable(
+            [FFPROBE, "-v", "error", "-show_entries",
+             "stream=codec_type,codec_name,width,height,nb_frames,sample_rate,channels:"
+             "stream_disposition=attached_pic:format=duration", "-of", "json",
+             os.path.abspath(path)],
+            check=True, capture_output=True, text=True, timeout=OUTPUT_PROBE_TIMEOUT,
+        )
+        data = json.loads(result.stdout)
+        videos = (stream for stream in data["streams"] if stream["codec_type"] == "video"
+                  and not stream.get("disposition", {}).get("attached_pic"))
+        video = next(videos, {})
+        duration = float(data["format"]["duration"])
+        if (not video.get("codec_name") or video.get("codec_name") == "unknown"
+                or min(video["width"], video["height"]) <= 0
+                or video.get("nb_frames") == "0"
+                or not math.isfinite(duration) or duration <= 0):
+            raise ValueError("missing video or invalid duration")
+        for stream in data["streams"]:
+            if stream["codec_type"] == "audio" and (
+                not stream.get("codec_name") or stream["codec_name"] == "unknown"
+                or int(stream["sample_rate"]) <= 0 or stream["channels"] <= 0
+            ):
+                raise ValueError("invalid audio track")
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("Готовый клип повреждён или не содержит видео") from exc
+    return duration
 
 
 # Обе функции ниже читают ТОЛЬКО звук, поэтому обе просят у ffmpeg -vn.
@@ -1540,10 +1576,10 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 vert_out = vertical.vertical_path(output_file)
                 clean_v_file = os.path.splitext(vert_out)[0] + ".clean.mp4"
                 meta_args = metadata_args(description)
-                if from_provider:
-                    pending_outputs = tuple(path for path in (output_file, clean_output_file, words_path,
-                                                               vert_out, clean_v_file)
-                                            if not os.path.exists(path))
+                ass_path = os.path.join(output_dir, f"{base_name}.ass")
+                pending_outputs = tuple(path for path in (output_file, clean_output_file, words_path,
+                                                           vert_out, clean_v_file, ass_path)
+                                        if not os.path.exists(path))
 
                 # Чистые мастера горизонтали и вертикали кодируются одним
                 # проходом ffmpeg (vertical.build_multi_output_cmd): горизонталь
@@ -1654,7 +1690,6 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         print(f"  Could not save clip words ({e}).")
 
                     if clip_word_list:
-                        ass_path = os.path.join(output_dir, f"{base_name}.ass")
                         try:
                             subs.write_ass([{"words": clip_word_list}], 0.0, clip_end - clip_start,
                                            ass_path=ass_path, style_id=subtitle_style,
@@ -1727,11 +1762,26 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     if vertical_file and os.path.isfile(clean_v_file):
                         link_or_copy(clean_v_file, vert_out)
 
-                if not os.path.exists(output_file):
-                    if os.path.exists(clean_output_file):
-                        link_or_copy(clean_output_file, output_file)
-                    else:
-                        open(output_file, "a").close()
+                if not os.path.exists(output_file) and os.path.exists(clean_output_file):
+                    link_or_copy(clean_output_file, output_file)
+                try:
+                    actual_duration = _verified_clip_duration(output_file)
+                except RuntimeError:
+                    for path in pending_outputs:
+                        with suppress(OSError):
+                            os.unlink(path)
+                    raise
+                if vertical_file:
+                    try:
+                        _verified_clip_duration(vert_out)
+                    except RuntimeError as exc:
+                        print(f"  Vertical verification failed: {exc}")
+                        for path in (vert_out, clean_v_file):
+                            if path in pending_outputs:
+                                with suppress(OSError):
+                                    os.unlink(path)
+                        vertical_file, vertical_used, vertical_template, vertical_conf = "", "", "", 0.0
+                        vertical_reason, vert_burned = "invalid_media", False
                 print(f"Clip successfully saved to {output_file}")
                 if vertical_file and os.path.isfile(vert_out):
                     print(f"  Vertical [{vertical_used}] -> {vertical_file} ({report.get('analysis_seconds', 0) if report else 0}s)")
@@ -1746,6 +1796,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     {'start': buffer_start_sec + clip_start,
                      'end': buffer_start_sec + clip_end},
                     boundary_source=source,
+                    verification='duration_only', measured_duration=round(actual_duration, 3),
                     settings={'renderer': 'cutter-v1', 'max_duration': max_duration,
                               'resolution': resolution, 're_encode': re_encode,
                               'asr_model': asr_model, 'language': effective_language,
@@ -1761,7 +1812,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     'candidate_id': m['candidate_id'],
                     'clip': os.path.basename(output_file),
                     'event_time': t,
-                    'duration_s': round(clip_end - clip_start, 1),
+                    'duration_s': round(actual_duration, 3),
                     'title': title or "",
                     'subtitle_lines': sub_count,
                     'boundary_source': source,

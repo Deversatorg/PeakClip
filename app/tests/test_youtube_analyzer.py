@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import tempfile
@@ -65,6 +66,27 @@ class TestYouTubeAnalyzer(unittest.TestCase):
                                       top_k=1, max_duration=30,
                                       ignore_start=10, ignore_end=0)
         self.assertEqual((moments[0]["clip_start"], moments[0]["clip_end"]), (79, 109))
+
+    @patch("youtube_analyzer.fetch_youtube_metadata")
+    def test_flat_heatmap_gives_finite_json(self, mock_fetch):
+        # Плоская карта: разброс нулевой, прежде z был 0/0 = NaN, и такой
+        # результат не принимали ни JSONResponse, ни JSONB.
+        mock_fetch.return_value = {"duration": 600, "heatmap": [
+            {"start_time": second, "end_time": second + 60, "value": 0.5}
+            for second in range(0, 600, 60)]}
+        moments = get_heatmap_moments("https://youtube.com/watch?v=abcdefghijk",
+                                      top_k=3, max_duration=30, pool_size=6)
+        self.assertTrue(moments)
+        json.dumps(moments, allow_nan=False)
+        self.assertTrue(all(moment["z"] == 0.0 for moment in moments))
+
+        # Без длительности доля позиции не определена: None, а не NaN.
+        mock_fetch.return_value = {"duration": 0, "heatmap": [
+            {"start_time": 80, "end_time": 90, "value": 10}]}
+        moments = get_heatmap_moments("https://youtube.com/watch?v=abcdefghijk",
+                                      top_k=1, max_duration=30, ignore_start=10)
+        json.dumps(moments, allow_nan=False)
+        self.assertIsNone(moments[0]["replay"]["position_ratio"])
 
     def test_extract_vod_id_youtube_formats(self):
         cases = [

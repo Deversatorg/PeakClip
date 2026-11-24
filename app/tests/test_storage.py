@@ -1005,6 +1005,132 @@ def run():
     check(removed >= 1, f"удаление аккаунта не убрало объекты: {removed}")
     check(not os.path.isdir(account_folder), "удаление аккаунта не убрало локальную папку")
 
+    check_extend_publication(other_id, FFMPEG, OUTPUT_DIR)
+
+
+def check_extend_publication(owner_id, ffmpeg, output_dir):
+    from datetime import timedelta
+    from pathlib import Path
+
+    import blobs
+    from auth.sessions import now
+    from db import session_factory
+    from jobs import extend, output_budget, service, sweeper, upload_intents
+    from models import Clip, Job, UploadIntent
+    from sqlalchemy import select
+
+    run_token = uuid.uuid4().hex
+    parent_id, extension_id = uuid.uuid4(), uuid.uuid4()
+    folder = Path(output_dir) / str(parent_id)
+    folder.mkdir()
+    source = folder / "fixture.mp4"
+    subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi",
+                    "-i", "color=c=red:s=320x180:d=1", "-pix_fmt", "yuv420p",
+                    str(source)], check=True)
+    with session_factory()() as db:
+        base = {"user_id": owner_id, "platform": "twitch", "vod_id": "3",
+                "source_url": "https://twitch.tv/videos/3"}
+        db.add(Job(id=parent_id, status="done", finished_at=now(), result={"clips": []}, **base))
+        db.flush()
+        db.add(Job(id=extension_id, parent_id=parent_id, kind="extend", status="running",
+                   heartbeat_at=now(),
+                   params={"run_token": run_token, "ops": [extend._new_op("add") for _ in range(3)]},
+                   **base))
+        db.commit()
+
+    def cut(workspace, _url, moment, _result, _params, attempt):
+        name = f"clip_x{attempt[:19]}_0-00-01.mp4"
+        shutil.copyfile(source, workspace / name)
+        return {"clip": name, "candidate_id": moment["candidate_id"], "duration_s": 1}
+
+    real_merge = extend._merge
+
+    def state():
+        with session_factory()() as db:
+            parent = db.get(Job, parent_id)
+            extension = db.get(Job, extension_id)
+            clips = list(db.scalars(select(Clip).where(Clip.job_id == parent_id)))
+            intents = list(db.scalars(select(UploadIntent).where(UploadIntent.job_id == parent_id)))
+            return parent.result, (extension.status, extension.error_kind), clips, intents
+
+    def object_keys():
+        prefix = f"users/{owner_id}/runs/{parent_id}/"
+        response = blobs.client().list_objects_v2(Bucket=bucket, Prefix=prefix)
+        return {row["Key"] for row in response.get("Contents", [])}
+
+    def charged():
+        with session_factory()() as db:
+            return output_budget.charged_bytes(db, owner_id)
+
+    try:
+        with (patch.object(extend, "_cut", side_effect=cut),
+              patch.object(extend, "_choose", return_value=({"candidate_id": "c"}, {}, {}))):
+            success = extend._claim(extension_id, run_token)
+            extend._run_op(str(extension_id), parent_id, success)
+            result, _, clips, intents = state()
+            committed_keys = object_keys()
+            committed_bytes = charged()
+            check(len(result["clips"]) == 1 and result["ops_used"] == 1 and not intents
+                  and committed_keys == {row.storage_key for row in clips}
+                  and set(result["clips"][0]["files"].values()) == {str(row.id) for row in clips},
+                  "дорезка должна зафиксировать клип и запись прогона вместе")
+
+            crash = extend._claim(extension_id, run_token)
+
+            def before_commit_exit(*args):
+                real_merge(*args)
+                raise WorkerKilled("остановка после PUT и установки локальных файлов")
+
+            with (patch.object(extend, "_merge", side_effect=before_commit_exit),
+                  patch.object(extend, "_recover_workspace", return_value=False)):
+                try:
+                    extend._run_op(str(extension_id), parent_id, crash)
+                except WorkerKilled:
+                    pass
+                else:
+                    check(False, "авария перед коммитом не смоделирована")
+
+            result, _, clips, intents = state()
+            check(len(result["clips"]) == 1 and result["ops_used"] == 1 and len(intents) >= 1
+                  and object_keys() - committed_keys == {row.storage_key for row in intents}
+                  and charged() == committed_bytes + sum(row.bytes for row in intents)
+                  and len(list(folder.glob("clip_x*.mp4"))) == 2,
+                  "до коммита остановленная попытка должна оставить только намерения и рабочие файлы")
+            for batch in {row.batch_id for row in intents}:
+                upload_intents.recover_batch(batch)
+            extend._settle_op(extension_id, crash, state="failed", error="process died")
+            check(extend.recover_workspaces() == 1 and object_keys() == committed_keys
+                  and len(list(folder.glob("clip_x*.mp4"))) == 1
+                  and not state()[3] and charged() == committed_bytes,
+                  "восстановление должно освободить S3, резерв и локальные файлы сбойной попытки")
+
+            stale = extend._claim(extension_id, run_token)
+            with session_factory()() as db:
+                row = db.get(Job, extension_id)
+                row.heartbeat_at = now() - timedelta(minutes=10)
+                db.commit()
+            with (patch("jobs.bus.worker_alive", return_value=False),
+                  patch("jobs.sweeper.time.sleep")):
+                with session_factory()() as db:
+                    sweeper.sweep_stale(db)
+            try:
+                extend._run_op(str(extension_id), parent_id, stale)
+            except extend.ClipManageError as exc:
+                check(exc.code == "extend_inactive", "просроченную попытку отклонили неявно")
+            else:
+                check(False, "воркер записал клип после WorkerLost")
+            extend._abort(extension_id, run_token, "cancelled", "поздняя отмена")
+            result, status, _, intents = state()
+            check(status == ("error", "WorkerLost") and len(result["clips"]) == 1
+                  and result["ops_used"] == 1 and not intents
+                  and object_keys() == committed_keys and not list(folder.glob(".extend-*")),
+                  "поздние merge и abort не должны менять результат или удерживать файлы")
+            with session_factory()() as db:
+                check(all("attempt" not in op for op in service.latest_extension(db, parent_id)["ops"]),
+                      "токены попыток не должны возвращаться в ответе API")
+    finally:
+        shutil.rmtree(folder)
+
 
 try:
     run()

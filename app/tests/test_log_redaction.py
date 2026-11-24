@@ -32,6 +32,11 @@ cases = {
     "/api/jobs/42?log_from=10": "/api/jobs/42?log_from=10",
     "/api/runs": "/api/runs",
     "/x?TOKEN=abc": "/x?TOKEN=***",
+    "/api/clips/source?clip=https%3A%2F%2Fs3%2Fc.mp4%3FX-Amz-Signature%3Dabc":
+        "/api/clips/source?clip=***",
+    "/api/clips/subtitles/frame?t=3&clip=https%3A%2F%2Fs3%2Fc.mp4":
+        "/api/clips/subtitles/frame?t=3&clip=***",
+    "/api/clips/42/versions?clips=5": "/api/clips/42/versions?clips=5",
 }
 for raw, expected in cases.items():
     got = logs.redact(raw)

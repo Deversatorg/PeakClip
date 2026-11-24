@@ -113,10 +113,11 @@ def fake_speech_segments(path, model, language, audio_filter, **kwargs):
     return (segs, 'ru', 1.0) if kwargs.get('with_confidence') else (segs, 'ru')
 
 
-saved = (cutter._run_download, cutter.subprocess.run,
+saved = (cutter._run_download, cutter.subprocess.run, cutter._verified_clip_duration,
          cutter.speech.is_available, cutter.speech.get_speech_segments)
 cutter._run_download = lambda *a, **kw: None
 cutter.subprocess.run = lambda cmd, *a, **kw: _Result()
+cutter._verified_clip_duration = lambda path: 10.0
 cutter.speech.is_available = lambda: True
 cutter.speech.preload = lambda *a, **k: None  # настоящая модель в тестах не грузится
 cutter.speech.get_speech_segments = fake_speech_segments
@@ -133,7 +134,7 @@ try:
             burn_subs=False, auto_title=False, vertical_mode="off",
         )
 finally:
-    (cutter._run_download, cutter.subprocess.run,
+    (cutter._run_download, cutter.subprocess.run, cutter._verified_clip_duration,
      cutter.speech.is_available, cutter.speech.get_speech_segments) = saved
 
 recorded = timings.snapshot()["stages"]

@@ -370,9 +370,14 @@ def latest_extension(db, job_id):
         return None
     # Old rows may predate write-side sanitization. The parent job endpoint
     # returns this payload directly, so clean both levels at the read boundary.
-    ops = [dict(op, error=failures.strip_paths(op["error"]))
-           if isinstance(op, dict) and op.get("error") else op
-           for op in (row.params or {}).get("ops") or []]
+    ops = []
+    for op in (row.params or {}).get("ops") or []:
+        if isinstance(op, dict):
+            op = dict(op)
+            op.pop("attempt", None)
+            if op.get("error"):
+                op["error"] = failures.strip_paths(op["error"])
+        ops.append(op)
     return {"id": str(row.id), "status": row.status,
             "error": failures.strip_paths(row.error) if row.error else row.error,
             "ops": ops}

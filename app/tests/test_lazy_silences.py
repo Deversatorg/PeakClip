@@ -80,13 +80,14 @@ def run_with(segments):
         return (list(segments), 'ru', 1.0) if kwargs.get('with_confidence') else (list(segments), 'ru')
 
     saved = (cutter._run_download, cutter.get_mean_volume, cutter.get_silences,
-             cutter.subprocess.run, cutter.speech.is_available,
+             cutter.subprocess.run, cutter._verified_clip_duration, cutter.speech.is_available,
              cutter.speech.get_speech_segments)
 
     cutter._run_download = fake_run_download
     cutter.get_mean_volume = fake_get_mean_volume
     cutter.get_silences = fake_get_silences
     cutter.subprocess.run = lambda cmd, *a, **kw: _Result()
+    cutter._verified_clip_duration = lambda path: 10.0
     cutter.speech.is_available = lambda: True
     cutter.speech.preload = lambda *a, **k: None  # настоящая модель в тестах не грузится
     cutter.speech.get_speech_segments = fake_speech_segments
@@ -100,7 +101,7 @@ def run_with(segments):
             )
     finally:
         (cutter._run_download, cutter.get_mean_volume, cutter.get_silences,
-         cutter.subprocess.run, cutter.speech.is_available,
+         cutter.subprocess.run, cutter._verified_clip_duration, cutter.speech.is_available,
          cutter.speech.get_speech_segments) = saved
     return calls
 

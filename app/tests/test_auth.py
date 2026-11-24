@@ -17,6 +17,7 @@ import sys
 import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import ExitStack
 from datetime import timedelta
 from threading import Event
 from types import SimpleNamespace
@@ -88,7 +89,7 @@ def run():
     import app as webapp
     from api.routers import auth as auth_routes
     from api import footage_slots
-    from auth import mail, ratelimit, sessions, tokens
+    from auth import mail, passwords, ratelimit, sessions, tokens
     import footage
     from config import OUTPUT_DIR
     from db import session_factory
@@ -495,6 +496,68 @@ def run():
         check(old.status_code == 401, "старый пароль обязан перестать работать")
         fresh = client.post("/api/auth/login", json={"email": email, "password": new_password})
         check(fresh.status_code == 200, f"вход новым паролем: {fresh.status_code}")
+
+        # Use separate browser state and a separate account for the stale
+        # credential regression so the rest of the session tests can reuse client.
+        race_email = "reset-race@example.com"
+        reset_login_budget(race_email)
+        with session_factory()() as race_db:
+            account = User(email=race_email, display_name="Reset test",
+                           password_hash=passwords.hash_password(password))
+            race_db.add(account)
+            race_db.flush()
+            account_id = account.id
+            concurrent_reset = tokens.issue(race_db, account, tokens.RESET)
+            race_db.commit()
+
+        with TestClient(webapp.app) as race_browser, TestClient(webapp.app) as reset_browser:
+            args = {"email": race_email, "password": password}
+            reset_args = {"token": concurrent_reset, "password": new_password}
+            with ExitStack() as slots:
+                for _ in range(passwords.MAX_CONCURRENT_OPERATIONS):
+                    slots.enter_context(passwords._operation())
+                for path, body in [
+                    ("/api/auth/login", args),
+                    ("/api/auth/login", {**args, "email": "absent@example.com"}),
+                    ("/api/auth/password/reset", reset_args),
+                ]:
+                    busy = race_browser.post(path, json=body)
+                    check(busy.status_code == 503 and busy.headers.get("Retry-After") == "2",
+                          f"Argon2 capacity must be shared by {path}: {busy.status_code}")
+
+            verified, resume = Event(), Event()
+            verify = passwords.verify_password
+
+            def paused_verify(stored_hash, supplied):
+                result = verify(stored_hash, supplied)
+                verified.set()
+                if not resume.wait(10):
+                    raise AssertionError("login was not released")
+                return result
+
+            reset_login_budget(race_email)
+            with (ThreadPoolExecutor(max_workers=1) as pool,
+                  patch.object(passwords, "verify_password", side_effect=paused_verify),
+                  patch.object(passwords, "needs_rehash", return_value=True) as rehash):
+                login = pool.submit(race_browser.post, "/api/auth/login", json=args)
+                try:
+                    check(verified.wait(5), "login did not complete its first password check")
+                    reset_response = reset_browser.post("/api/auth/password/reset", json=reset_args)
+                    check(reset_response.status_code == 204,
+                          f"reset did not commit: {reset_response.status_code}")
+                finally:
+                    resume.set()
+                stale = login.result(timeout=10)
+                check(stale.status_code == 401 and "set-cookie" not in stale.headers,
+                      f"verified stale credential must not receive a session: {stale.status_code}")
+                check(not rehash.called, "stale login must not reach password rehash")
+
+        with session_factory()() as race_db:
+            saved = race_db.get(User, account_id)
+            check(passwords.verify_password(saved.password_hash, new_password),
+                  "the replacement hash must survive the stale login")
+            check(race_db.scalar(select(SessionRow.id).where(SessionRow.user_id == account_id)) is None,
+                  "stale login must not insert a session row")
 
         # A reset link is single-use even if two requests arrive together. Hold
         # the first transaction open while the second tries to consume it.

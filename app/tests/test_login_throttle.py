@@ -4,6 +4,7 @@ import sys
 from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import UUID
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
@@ -17,7 +18,7 @@ class _Db:
         return self
 
     def scalar_one_or_none(self):
-        return SimpleNamespace(password_hash="stored")
+        return SimpleNamespace(id=UUID(int=1), password_hash="stored")
 
     def commit(self):
         pass
@@ -114,8 +115,29 @@ def test_forwarded_header_is_not_a_client_identity():
     assert auth._client_ip(request) == "192.0.2.10"
 
 
+def test_busy_rehash_still_issues_session():
+    hit, _, charge, refund = _limits()
+    with (
+        patch.object(auth.ratelimit, "hit", side_effect=hit),
+        patch.object(auth.ratelimit, "charge", side_effect=charge),
+        patch.object(auth.ratelimit, "refund", side_effect=refund),
+        patch.object(auth.passwords, "verify_password", return_value=True),
+        patch.object(auth.passwords, "needs_rehash", return_value=True),
+        patch.object(auth.passwords, "hash_password", side_effect=auth.passwords.PasswordWorkBusy) as rehash,
+        patch.object(auth.sessions, "create", return_value="token") as create,
+        patch.object(auth.sessions, "set_cookie") as set_cookie,
+        patch.object(auth, "_account", return_value={}),
+    ):
+        assert _login("192.0.2.1", "owner@example.com", "correct") == 200
+        rehash.assert_called_once_with("correct")
+        create.assert_called_once()
+        assert create.call_args.args[1].password_hash == "stored"
+        assert set_cookie.call_args.args[1] == "token"
+
+
 if __name__ == "__main__":
     test_success_does_not_reset_failed_ip_budget()
     test_other_addresses_cannot_exhaust_owner_email_budget()
     test_many_successful_accounts_share_one_ip()
     test_forwarded_header_is_not_a_client_identity()
+    test_busy_rehash_still_issues_session()

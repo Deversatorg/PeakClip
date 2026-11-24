@@ -197,6 +197,13 @@ def _extract_uniform_moments(duration, top_k, max_duration, ignore_start=0, igno
     return moments
 
 
+def _finite(value, default=None):
+    """Число, если оно конечно, иначе default (None — пропуск для модели)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return default
+    return value
+
+
 def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
                         max_duration=45, ignore_start=30, ignore_end=0, use_cache=True,
                         pool_size=None):
@@ -270,8 +277,12 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
     # Rolling statistics for baseline and z-score
     baseline_windows = max(3, int(180 / window_seconds))
     df['rolling_baseline'] = df['value'].rolling(window=baseline_windows, min_periods=1, center=True).median()
-    df['rolling_std'] = df['value'].rolling(window=baseline_windows, min_periods=1, center=True).std().fillna(1e-9)
-    df['z_score'] = (df['value'] - df['rolling_baseline']) / df['rolling_std']
+    # На плоском участке разброс нулевой (или не определён у одиночного
+    # бакета), и 0/0 давал NaN: такой момент роняет JSON прогресса и запись
+    # результата в JSONB. Без разброса выраженности нет — z нейтральный, 0.
+    rolling_std = df['value'].rolling(window=baseline_windows, min_periods=1, center=True).std()
+    df['rolling_std'] = rolling_std.where(rolling_std > 0)
+    df['z_score'] = ((df['value'] - df['rolling_baseline']) / df['rolling_std']).fillna(0.0)
 
     # Признаки перемоток для модели. Абсолютной интенсивности мало: у одного
     # видео вся карта лежит в диапазоне 0.2-0.4, у другого 0.6-1.0, поэтому
@@ -372,6 +383,12 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
                 'bucket_seconds': bucket_seconds,
             },
         })
+
+    # Нечисловое (NaN, бесконечность) не переживает JSON и JSONB: в выдаче
+    # его место занимает None, признаки модели читают None как пропуск.
+    for peak in top_peaks:
+        peak['z'] = _finite(peak['z'], 0.0)
+        peak['replay'] = {key: _finite(value) for key, value in peak['replay'].items()}
 
     # Порядок силы нужен только пулу: из него реранкер берёт свой топ, а
     # хронология внутри пула ничего не значит. Без пула поведение прежнее —

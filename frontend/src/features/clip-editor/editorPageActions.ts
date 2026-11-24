@@ -117,7 +117,7 @@ export function createEditorPageActions(
     renderClips: (clips, partial) => api().renderClips(clips, partial),
     settleRun: data => api().settleRun(data),
     plot: url => api().renderPlot(url),
-    banner: kind => api().showBanner(api().tk(kind === 'partial' ? 'msg_partial' : 'msg_no_subs')),
+    banner: kind => api().showBanner(api().tk(`msg_${kind}`)),
     noMoments: () => {
       const list = document.getElementById('clipsList')
       if (list) list.innerHTML = '<p class="muted">' + api().tk('msg_no_moments') + '</p>'

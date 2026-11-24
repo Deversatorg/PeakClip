@@ -151,7 +151,7 @@ class AnalyzerRegressionTests(unittest.TestCase):
         self.assertEqual((trace["chat_start"], trace["chat_end"]), (310, 340))
         self.assertTrue(trace["points"])
 
-    def test_old_cache_drops_unobserved_attempted_offsets(self):
+    def test_old_cache_preserves_intervals_without_claiming_confirmed_offsets(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "chat.json")
             with open(path, "w", encoding="utf-8") as handle:
@@ -160,8 +160,8 @@ class AnalyzerRegressionTests(unittest.TestCase):
             cache = analyzer.ChatCache("1")
             cache.path = path
             cache.load()
-            self.assertIn(15, cache.attempted)
-            self.assertNotIn(30, cache.attempted)
+            self.assertEqual(cache.intervals, [(15, 20)])
+            self.assertEqual(cache.attempted, set())
 
 
 class RerankerTests(unittest.TestCase):

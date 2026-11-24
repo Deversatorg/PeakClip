@@ -193,6 +193,7 @@ def cleanup_expired():
         render_cleanup = {"failed": 0, "recovered": 0, "pruned": 0, "keys": 0}
     from jobs import extend
     extension_idempotency_keys = extend.cleanup_requests(moment)
+    extend_workspaces = extend.recover_workspaces()
     render_updates = recover_interrupted_render_updates()
     from jobs.version_prune import sweep_pending as sweep_old_versions
     old_versions = sweep_old_versions()
@@ -347,6 +348,7 @@ def cleanup_expired():
             "invitations": removed_invitations,
             "idempotency_keys": expired_idempotency,
             "extension_idempotency_keys": extension_idempotency_keys,
+            "extend_workspaces": extend_workspaces,
             "render_requests": render_cleanup,
             "render_updates": render_updates,
             "old_versions": old_versions,

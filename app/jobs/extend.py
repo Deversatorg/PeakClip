@@ -18,17 +18,19 @@ parent_id = прогон) в той же очереди видеокарты, ч
 
 Порядок блокировок везде один — строка прогона, потом строка дорезки, — чтобы
 страница и воркер не ждали друг друга по кругу. Выбор момента и слияние клипа
-в прогон — под ними; нарезка и заливка — без них: минута кодирования не
-должна держать запись прогона, которую в это время читает страница.
+в прогон — под ними. При заливке сначала блокируется владелец, затем прогон.
 """
 import hashlib
 import json
 import os
+import re
+import shutil
 import sys
 import threading
 import time
 import uuid
 from datetime import timedelta
+from pathlib import Path
 
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -41,6 +43,7 @@ from jobs.clip_manage import (ACTIVE, ClipManageError, active_extension, drop_re
 
 CANCELLED = "Дорезка отменена"
 IDEMPOTENCY_WINDOW = timedelta(hours=24)
+ATTEMPT_DIR = re.compile(r"\.extend-([0-9a-f]{32})-([0-9a-f]{32})")
 
 
 def _session():
@@ -313,7 +316,7 @@ def request_ops(job_id, user, specs, unlimited=False, idempotency=None):
 
 def _locked_extension(db, extension_id):
     from models import Job
-    return db.execute(select(Job).where(Job.id == uuid.UUID(str(extension_id)))
+    return db.execute(select(Job).where(Job.id == uuid.UUID(str(extension_id)), Job.kind == "extend")
                       .with_for_update()).scalar_one_or_none()
 
 
@@ -323,19 +326,38 @@ def _set_op(extension, op_id, **fields):
     extension.params = {**(extension.params or {}), "ops": ops}
 
 
-def _claim(extension_id):
+def _owns_run(extension, run_token):
+    return (bool(run_token) and extension is not None and extension.status == "running"
+            and (extension.params or {}).get("run_token") == run_token)
+
+
+def _owns_op(extension, op):
+    return _owns_run(extension, op["run_token"]) and any(
+        row.get("id") == op["id"] and row.get("attempt") == op["attempt"]
+        and row.get("state") == "working"
+        for row in (extension.params or {}).get("ops") or ()
+    )
+
+
+def _require_op(extension, op):
+    if not _owns_op(extension, op):
+        raise ClipManageError(409, "extend_inactive", "Дорезка уже завершена")
+
+
+def _claim(extension_id, run_token):
     """Следующая операция → «режется». Нет её — дорезка закрывается тут же,
     в той же транзакции: нажатие, пришедшее после этого, увидит законченную
     дорезку и заведёт новую, а не допишет операцию в закрытую."""
     from auth.sessions import now
     with _session() as db:
         extension = _locked_extension(db, extension_id)
-        if extension is None or extension.status != "running":
+        if not _owns_run(extension, run_token):
             return None
         ops = (extension.params or {}).get("ops") or []
         op = next((dict(o) for o in ops if o.get("state") == "pending"), None)
         if op is not None:
-            _set_op(extension, op["id"], state="working")
+            op.update(attempt=uuid.uuid4().hex, run_token=run_token)
+            _set_op(extension, op["id"], state="working", attempt=op["attempt"])
             db.commit()
             return op
         done = sum(o.get("state") == "done" for o in ops)
@@ -348,20 +370,20 @@ def _claim(extension_id):
         return None
 
 
-def _settle_op(extension_id, op_id, **fields):
+def _settle_op(extension_id, op, **fields):
     with _session() as db:
         extension = _locked_extension(db, extension_id)
-        if extension is not None:
-            _set_op(extension, op_id, **fields)
+        if _owns_op(extension, op):
+            _set_op(extension, op["id"], **fields)
             db.commit()
 
 
-def _abort(extension_id, status, message, failure=None):
+def _abort(extension_id, run_token, status, message, failure=None):
     """Дорезка оборвалась (отмена, авария): несделанное — «не удалось»."""
     from auth.sessions import now
     with _session() as db:
         extension = _locked_extension(db, extension_id)
-        if extension is None:
+        if not _owns_run(extension, run_token):
             return
         ops = [dict(op, state="failed", error=message)
                if op.get("state") in ("pending", "working") else dict(op)
@@ -405,8 +427,9 @@ def _choose(extension_id, parent_id, op):
     with _session() as db:
         parent = locked_job(db, parent_id, None)
         extension = _locked_extension(db, extension_id)
-        if parent is None or extension is None:
+        if parent is None:
             raise ClipManageError(404, "not_found", "Прогон удалён")
+        _require_op(extension, op)
         if parent.retention_state != "live":
             raise ClipManageError(409, "run_expired", "Срок хранения файлов прогона истёк")
         result, params = dict(parent.result or {}), dict(parent.params or {})
@@ -429,8 +452,11 @@ def _choose(extension_id, parent_id, op):
     with _session() as db:
         parent = locked_job(db, parent_id, None)
         extension = _locked_extension(db, extension_id)
-        if parent is None or extension is None:
+        if parent is None:
             raise ClipManageError(404, "not_found", "Прогон удалён")
+        _require_op(extension, op)
+        if parent.retention_state != "live":
+            raise ClipManageError(409, "run_expired", "Срок хранения файлов прогона истёк")
         result, params = dict(parent.result or {}), dict(parent.params or {})
         check_target(result)
         added = moment_pool.fresh(found, result.get("candidates") or [])
@@ -448,20 +474,10 @@ def _choose(extension_id, parent_id, op):
         return dict(moment), dict(result), params
 
 
-def _file_token(candidate_id):
-    """Имя файла клипа дорезки — по моменту, а не по порядку: «1» в папке
-    готового прогона уже занят. Хэш, а не сам идентификатор: у YouTube он
-    длиннее 20 символов, и обрезанный совпал бы у всех моментов видео."""
-    return "x" + hashlib.sha1(str(candidate_id).encode("utf-8")).hexdigest()[:8]
-
-
-def _cut(parent_id, url, moment, result, params):
-    """Нарезать один клип в папку прогона. Возвращает запись клипа."""
+def _cut(folder, url, moment, result, params, attempt):
+    """Нарезать один клип в рабочую папку попытки."""
     import cutter
-    from jobs import clip_versions
 
-    folder = os.path.join(OUTPUT_DIR, str(parent_id))
-    os.makedirs(folder, exist_ok=True)
     clips = result.get("clips") or []
     description = ""
     if params.get("source_credit"):
@@ -471,8 +487,8 @@ def _cut(parent_id, url, moment, result, params):
         except Exception:  # noqa: BLE001 — подпись автора не стоит клипа
             description = ""
     records = cutter.create_clips(
-        url, [{**moment, "file_token": _file_token(moment["candidate_id"])}],
-        max_duration=int(params.get("max_duration") or 45), output_dir=folder, re_encode=True,
+        url, [{**moment, "file_token": "x" + attempt[:19]}],
+        max_duration=int(params.get("max_duration") or 45), output_dir=str(folder), re_encode=True,
         use_asr=params.get("use_asr", True), asr_model=params.get("asr_model") or "large-v3-turbo",
         language=_language(clips), subtitles=True, burn_subs=bool(params.get("burn_subs")),
         auto_title=True, vertical_mode=params.get("vertical") or "off",
@@ -491,9 +507,7 @@ def _cut(parent_id, url, moment, result, params):
     if not records:
         raise ClipManageError(500, "cut_failed",
                               "Клип не нарезался: кусок записи не скачался или не обработался")
-    record = records[0]
-    clip_versions.append_row(folder, record)
-    return record, folder
+    return records[0]
 
 
 def _expiry(parent_id):
@@ -504,39 +518,94 @@ def _expiry(parent_id):
                           .where(Clip.job_id == uuid.UUID(str(parent_id)))).scalar()
 
 
-def _merge(extension_id, parent_id, op, moment, entry):
+def _merge(db, extension_id, parent_id, op, moment, entry, workspace):
     """Клип — в набор прогона: замена — на место заменяемого, добавление —
     в конец. Заменённый клип удаляется тем же путём, что и кнопкой «Удалить»."""
-    with _session() as db:
-        parent = locked_job(db, parent_id, None)
-        extension = _locked_extension(db, extension_id)
-        if parent is None or extension is None:
-            raise ClipManageError(404, "not_found", "Прогон удалён")
-        payload = dict(parent.result or {})
-        payload["clips"] = [dict(c) for c in payload.get("clips") or []]
-        deletion_id, old = None, None
-        if op.get("op") == "replace":
-            old = find_clip(payload["clips"], op.get("target"))
-        if old is not None:
-            at = payload["clips"].index(old)
-            deletion_id = drop_record(db, parent, payload, old)
-            payload["clips"].insert(at, entry)
-        else:
-            # Заменяемый клип успели удалить, пока резалась замена: человек
-            # всё равно получает новый клип — в конце набора.
-            payload["clips"].append(entry)
-        payload["ops_used"] = int(payload.get("ops_used") or 0) + 1
-        parent.result = payload
-        _set_op(extension, op["id"], state="done", result_uid=entry["uid"],
-                candidate_id=moment["candidate_id"], error="")
-        db.commit()
+    from api.helpers import _attach_urls
+    import progress
+
+    parent = locked_job(db, parent_id, None)
+    extension = _locked_extension(db, extension_id)
+    if parent is None:
+        raise ClipManageError(404, "not_found", "Прогон удалён")
+    if parent.retention_state != "live":
+        raise ClipManageError(409, "run_expired", "Срок хранения файлов прогона истёк")
+    _require_op(extension, op)
+    progress.check_cancelled()
+
+    # The recovery pass can identify exactly which local aliases came from
+    # this attempt even if the process dies before the database commit.
+    for path in clip_files.clip_files(workspace, entry):
+        os.link(path, workspace.parent / os.path.basename(path))
+    _attach_urls(entry, workspace.parent)
+
+    payload = dict(parent.result or {})
+    payload["clips"] = [dict(c) for c in payload.get("clips") or []]
+    old = find_clip(payload["clips"], op.get("target")) if op.get("op") == "replace" else None
+    deletion_id = None
     if old is not None:
-        purge(deletion_id)
+        at = payload["clips"].index(old)
+        deletion_id = drop_record(db, parent, payload, old)
+        payload["clips"].insert(at, entry)
+    else:
+        # Заменяемый клип успели удалить, пока резалась замена: человек
+        # всё равно получает новый клип — в конце набора.
+        payload["clips"].append(entry)
+    payload["ops_used"] = int(payload.get("ops_used") or 0) + 1
+    parent.result = payload
+    _set_op(extension, op["id"], state="done", result_uid=entry["uid"],
+            candidate_id=moment["candidate_id"], error="")
+    return deletion_id
+
+
+def _recover_workspace(workspace, extension_id, attempt, *, worker_exiting=False):
+    """Use the committed operation state to clean up after a stop or restart."""
+    from jobs import clip_versions
+
+    with _session() as db:
+        parent = locked_job(db, workspace.parent.name, None)
+        extension = _locked_extension(db, extension_id)
+        op = next((item for item in ((extension.params or {}).get("ops") or ())
+                   if item.get("attempt") == attempt), None) if extension else None
+        if (not worker_exiting and extension is not None and extension.status == "running"
+                and op and op.get("state") == "working"):
+            return False
+        if not workspace.is_dir():
+            return False
+        record = (find_clip((parent.result or {}).get("clips") or [], op.get("result_uid"))
+                  if parent and op and op.get("state") == "done" else None)
+        if record is None:
+            for path in workspace.iterdir():
+                alias = workspace.parent / path.name
+                try:
+                    if path.is_file() and alias.samefile(path):
+                        alias.unlink()
+                except FileNotFoundError:
+                    pass
+        elif (not clip_versions.read_row(workspace.parent, clip_files.base_of(record))
+              and not clip_versions.append_row(workspace.parent, record)):
+            return False
+        shutil.rmtree(workspace)
+        return True
+
+
+def recover_workspaces():
+    root = Path(OUTPUT_DIR)
+    count = 0
+    for workspace in root.glob("*/.extend-*"):
+        match = ATTEMPT_DIR.fullmatch(workspace.name)
+        if match is None or workspace.parent.is_symlink() or workspace.is_symlink():
+            continue
+        try:
+            count += _recover_workspace(workspace, *match.groups())
+        except OSError as exc:
+            print(f"Уборка: папка дорезки {workspace.name} не убрана ({type(exc).__name__})",
+                  flush=True)
+    return count
 
 
 def _run_op(extension_id, parent_id, op):
     import blobs
-    from api.helpers import _attach_urls
     from jobs import uploads
 
     moment, result, params = _choose(extension_id, parent_id, op)
@@ -549,42 +618,57 @@ def _run_op(extension_id, parent_id, op):
         raise ClipManageError(404, "not_found", "Прогон удалён")
     print(f"\n=== {'Замена клипа' if op.get('op') == 'replace' else 'Новый клип'}: "
           f"момент {moment.get('time')} ===", flush=True)
-    record, folder = _cut(parent_id, url, moment, result, params)
+    attempt = op["attempt"]
+    workspace = Path(OUTPUT_DIR) / str(parent_id) / f".extend-{uuid.UUID(extension_id).hex}-{attempt}"
+    workspace.mkdir(parents=True)
+    deletion_id = None
+    try:
+        record = _cut(workspace, url, moment, result, params, attempt)
+        chosen = op.get("chosen", bool(op.get("candidate_id")))
+        entry = {**record, "uid": attempt, "added_by": "extend",
+                 "picked_by": "user" if chosen else "pool"}
+        if moment.get("widened"):
+            entry["weak"] = True
 
-    entry = _attach_urls(dict(record), folder)
-    entry["uid"] = uuid.uuid4().hex
-    entry["added_by"] = "extend"
-    # Кто выбрал момент: человек («Выбрать момент…» — операция пришла с
-    # моментом) или пул по силе всплеска («+ Ещё клип», «Заменить»). По этому
-    # полю оценки беты отделяют выбор метода от выбора человека
-    # (jobs/clip_feedback.pick_source). У операций, заведённых до поля chosen,
-    # остаётся прежний признак — момент в самой операции; после сбоя и повтора
-    # его мог записать и пул, но такие операции — только те, что шли в минуту
-    # выката.
-    chosen = op.get("chosen", bool(op.get("candidate_id")))
-    entry["picked_by"] = "user" if chosen else "pool"
-    if moment.get("widened"):
-        entry["weak"] = True
-    if blobs.enabled():
-        entry["files"] = uploads.store_clip(parent_id, record, folder, expires_at=_expiry(parent_id))
-    _merge(extension_id, parent_id, op, moment, entry)
-    return entry
+        if blobs.enabled():
+            def publish(db, files):
+                nonlocal deletion_id
+                if not files.get("horizontal"):
+                    raise ClipManageError(500, "cut_failed", "Нет файла нарезанного клипа")
+                entry["files"] = files
+                deletion_id = _merge(db, extension_id, parent_id, op, moment, entry, workspace)
+
+            if not uploads.store_clip(parent_id, record, workspace, expires_at=_expiry(parent_id),
+                                      before_commit=publish):
+                raise ClipManageError(404, "not_found", "Прогон удалён")
+        else:
+            with _session() as db:
+                deletion_id = _merge(db, extension_id, parent_id, op, moment, entry, workspace)
+                db.commit()
+    finally:
+        try:
+            _recover_workspace(workspace, extension_id, attempt, worker_exiting=True)
+        except Exception as exc:  # noqa: BLE001 — durable workspace remains for the cleaner
+            print(f"Папку дорезки уберёт уборщик ({type(exc).__name__})", flush=True)
+    if deletion_id is not None:
+        purge(deletion_id)
 
 
 def run_extend(extension_id: str):
     """Точка входа задачи RQ: операции дорезки — по одной, пока есть."""
     from jobs import quota, runner   # runner первым: он кладёт src в путь
     import progress
-    from models import Job
     from obs import failures, journal
 
     extension_id = str(extension_id)
+    run_token = uuid.uuid4().hex
     with _session() as db:
         extension = _locked_extension(db, extension_id)
         if extension is None or extension.status != "queued":
             return
         parent_id, user_id = extension.parent_id, extension.user_id
         extension.status = "running"
+        extension.params = {**(extension.params or {}), "run_token": run_token}
         extension.started_at = runner.progress_now()
         extension.heartbeat_at = extension.started_at
         extension.worker = os.environ.get("HOSTNAME", "")[:64]
@@ -605,7 +689,7 @@ def run_extend(extension_id: str):
     try:
         while True:
             progress.check_cancelled()
-            op = _claim(extension_id)
+            op = _claim(extension_id, run_token)
             if op is None:
                 break
             try:
@@ -615,21 +699,21 @@ def run_extend(extension_id: str):
                 raise
             except ClipManageError as exc:
                 print(f"Операция не выполнена: {exc.message}", flush=True)
-                _settle_op(extension_id, op["id"], state="failed", error=exc.message)
+                _settle_op(extension_id, op, state="failed", error=exc.message)
             except output_budget.OutputBudgetExceeded as exc:
-                _settle_op(extension_id, op["id"], state="failed", error=str(exc))
+                _settle_op(extension_id, op, state="failed", error=str(exc))
             except Exception as exc:  # noqa: BLE001 — одна операция не роняет остальные
                 sys.stdout = real_stdout
                 journal.exception("extend_op_failed", exc)
                 sys.stdout = stream
-                _settle_op(extension_id, op["id"], state="failed",
+                _settle_op(extension_id, op, state="failed",
                            error="Клип не нарезался. Попробуйте ещё раз.")
     except InterruptedError:
-        _abort(extension_id, "cancelled", CANCELLED)
+        _abort(extension_id, run_token, "cancelled", CANCELLED)
     except Exception as exc:  # noqa: BLE001 — граница задачи
         sys.stdout = real_stdout
         journal.exception("extend_failed", exc)
-        _abort(extension_id, "error", "Дорезка прервалась из-за ошибки сервиса",
+        _abort(extension_id, run_token, "error", "Дорезка прервалась из-за ошибки сервиса",
                failures.describe(exc))
     finally:
         beating.set()

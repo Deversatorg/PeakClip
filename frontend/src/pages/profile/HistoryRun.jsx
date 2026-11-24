@@ -276,7 +276,12 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
   // В файл клипа, нарезанного после переноса субтитров, пока ничего не
   // вшито: «Скачать» сначала спрашивает (план субтитров, этап 6). Идущий
   // прогон править нельзя — его клип качается как есть.
-  const canAsk = !!clip.bare && !live && !!mainUrl;
+  // Клипы лайва (kind='stream') сервер пока не правит, не удаляет по одному
+  // и не оценивает (rerender, clip_manage, clip_feedback принимают только
+  // VOD-прогон) — эти действия у них не показываются. Остаются скачивание,
+  // звезда и удаление всей нарезки.
+  const vodRun = run.kind !== 'stream';
+  const canAsk = !!clip.bare && !live && vodRun && !!mainUrl;
   const [asking, setAsking] = useState(false);
   /* Ссылка из списка подписана при его загрузке и живёт 15 минут, а историю
      держат открытой дольше. Раньше «Скачать» после этого открывал вкладку с
@@ -390,7 +395,7 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
                 прямо здесь: открывает прогон с этим клипом в окне
                 (editorPageHistory). Пока файлов нет
                 (срок хранения вышел), править нечего. */}
-            {mainUrl && !live ? (
+            {mainUrl && !live && vodRun ? (
               <button
                 type="button"
                 className="clipline__editbtn"
@@ -447,7 +452,7 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
               {/* Пока нарезка идёт, набор клипов меняется, и сервер удаление
                   не принимает (409 run_active). Правка — тоже после конца:
                   окно правки работает с законченным прогоном. */}
-              {live ? null : (
+              {live || !vodRun ? null : (
                 <button
                   type="button"
                   className="hbtn hbtn--danger"
@@ -489,7 +494,7 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
 
           {/* Оценка беты: взяли бы этот клип (ClipVote.jsx). Ставится и по
               ходу нарезки, как звезда. */}
-          {clip.key ? (
+          {clip.key && vodRun ? (
             <ClipVote runId={run.runId} clipKey={clip.key} rating={clip.rating || null} t={t}
                       onSaved={(rating) => onRated(clip, rating)} />
           ) : null}

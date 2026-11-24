@@ -35,6 +35,7 @@ test('пилот: итоговые переводы входа и хранени
   assert.match(en.auth_invite_ph, /required/i);
   assert.match(ru.auth_err_invite_invalid, /код приглашения/i);
   assert.match(ru.auth_err_invite_expired, /приглашени/i);
+  for (const locale of [ru, en, pl]) assert.ok(locale.auth_err_password_work_busy);
 });
 
 // Remember и повтор выхода проверяются через настоящий React UI и ответы API
@@ -638,6 +639,9 @@ test('ответ сервера без кода ошибки всё равно �
   assert.equal(responseErrorCode(401, { detail: 'credentials_invalid' }), 'credentials_invalid');
   assert.equal(responseErrorCode(401, { detail: 'Нужно войти' }), 'session_expired');
   assert.equal(responseErrorCode(429, { detail: 'Слишком часто' }), 'rate_limited');
+  const busy = responseErrorCode(503, { detail: 'password_work_busy' });
+  assert.equal(busy, 'password_work_busy');
+  assert.match(errorText(t, busy), /сервер сейчас занят/i);
   assert.equal(responseErrorCode(500, null), 'server_unreachable');
   for (const code of ['email_malformed', 'password_long', 'invalid_input', 'session_expired']) {
     assert.ok(errorText(t, code), `для ${code} нет текста`);
