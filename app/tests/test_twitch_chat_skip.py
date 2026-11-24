@@ -1,4 +1,4 @@
-"""First-pass skips need a confirmed page or an observed interval in the cache."""
+"""Grid skips need a confirmed page or an observed interval in the cache."""
 
 import json
 from pathlib import Path
@@ -90,6 +90,21 @@ class TwitchChatSkipTests(unittest.TestCase):
         self.assertEqual(intervals, [])
         self.assertEqual(attempted, {0})
         self.assertEqual(progress.snapshot()["source_scan"], {"confirmed": 1, "total": 3})
+
+    def test_refinement_reuses_first_pass_and_new_pages_but_probes_their_end(self):
+        ranking = analyzer.pd.Series([1], index=analyzer.pd.to_timedelta([55], unit="s"))
+        cache = analyzer.ChatCache("123")
+        cache.messages = {row["t"]: row for row in rows(0, 65)}
+        cache.intervals = [(0, 65)]
+        pages = {50: rows(37, 95), 80: rows(79, 85), 85: rows(84, 87)}
+        with (patch.object(cache, "save"),
+              patch.object(analyzer, "_fetch_page", side_effect=lambda _, offset: pages[offset]) as fetch):
+            self.assertTrue(analyzer.refine_candidates(
+                "123", cache, ranking, None, 15, radius=35, workers=1,
+                source_grid=range(0, 90, 15)))
+        self.assertEqual([call.args[1] for call in fetch.call_args_list], [50, 80, 85])
+        self.assertEqual(cache.attempted, set(range(20, 90, 5)))
+        self.assertEqual(progress.snapshot()["source_scan"], {"confirmed": 4, "total": 6})
 
 
 if __name__ == "__main__":

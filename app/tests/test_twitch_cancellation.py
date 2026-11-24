@@ -77,11 +77,42 @@ class TwitchCancellationTests(unittest.TestCase):
                                           SimpleNamespace(status_code=200, json=lambda: reply))
                 with mock.patch.object(analyzer, "_session", return_value=session):
                     self.assertIsNone(analyzer._fetch_page("123", 0, retries=1))
-        empty = {"data": {"video": {"comments": {"edges": [], "pageInfo": {"hasNextPage": False}}}}}
-        session = SimpleNamespace(post=lambda *_args, **_options:
-                                  SimpleNamespace(status_code=200, json=lambda: empty))
-        with mock.patch.object(analyzer, "_session", return_value=session):
-            self.assertEqual(analyzer._fetch_page("123", 0, retries=1), [])
+
+    def test_empty_page_requires_a_second_consecutive_empty_after_backoff(self):
+        def response(comments):
+            return SimpleNamespace(status_code=200, json=lambda: {"data": {"video": {"comments": comments}}})
+
+        empty = response({"edges": [], "pageInfo": {"hasNextPage": False}})
+        missing = response(None)
+        data = response({"edges": [{"node": {"contentOffsetSeconds": 10}}]})
+        cases = (
+            ([empty], None),
+            ([empty, empty], []),
+            ([empty, missing], None),
+            ([empty, missing, empty], None),
+            ([empty, data], [{"t": 10, "uid": "unknown", "text": ""}]),
+        )
+        for replies, expected in cases:
+            with self.subTest(expected=expected, attempts=len(replies)):
+                now = 0.0
+                requested_at = []
+                responses = iter(replies)
+
+                def sleep(seconds):
+                    nonlocal now
+                    now += seconds
+
+                def post(*_args, **_kwargs):
+                    requested_at.append(now)
+                    return next(responses)
+
+                clock = SimpleNamespace(monotonic=lambda: now, sleep=sleep)
+                with (mock.patch.object(analyzer, "_session", return_value=SimpleNamespace(post=post)),
+                      mock.patch.object(analyzer, "time", clock)):
+                    self.assertEqual(analyzer._fetch_page("123", 0, retries=len(replies)), expected)
+                self.assertEqual(len(requested_at), len(replies))
+                if len(replies) > 1:
+                    self.assertGreaterEqual(requested_at[1] - requested_at[0], 1.0)
 
     def test_cancellation_interrupts_an_active_retry_backoff(self):
         session = SimpleNamespace(post=mock.Mock(return_value=SimpleNamespace(status_code=503)))

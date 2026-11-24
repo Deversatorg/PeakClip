@@ -80,13 +80,14 @@ def _fetch_page(video_id, offset, retries=4):
     {'t', 'uid', 'text'} dicts, None on failure, or _SKIPPED on cancellation.
 
     Retries transient failures with exponential backoff + jitter. GraphQL
-    errors are retried too: Twitch answers rate limiting and integrity checks
-    that way, and giving up on the first one silently loses that sample.
+    errors are retried too. Twitch can return an empty page in the middle
+    of active chat, so a second consecutive empty response must confirm it.
     """
     payload = {"query": _GQL_QUERY,
                "variables": {"videoID": video_id, "contentOffsetSeconds": int(offset)}}
     # A scan's stop event survives progress.reset() when the next job starts.
     should_stop = getattr(_thread_local, "should_stop", progress.is_cancelled)
+    previous_empty = False
 
     for attempt in range(retries):
         if should_stop():
@@ -99,6 +100,8 @@ def _fetch_page(video_id, offset, retries=4):
                 time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         if should_stop():
             return _SKIPPED
+        confirm_empty = previous_empty
+        previous_empty = False
         try:
             r = _session().post(_GQL_URL, headers=_GQL_HEADERS, json=payload,
                                 timeout=_CHAT_REQUEST_TIMEOUT)
@@ -131,7 +134,9 @@ def _fetch_page(video_id, offset, retries=4):
                     "text": "".join(f.get("text", "")
                                     for f in node.get("message", {}).get("fragments", [])),
                 })
-            return rows
+            if rows or confirm_empty:
+                return rows
+            previous_empty = True
         except (requests.RequestException, AttributeError, KeyError, TypeError, ValueError, OverflowError):
             continue
     return None
@@ -218,13 +223,13 @@ class _AdaptiveLimiter:
             self._cond.notify_all()
 
 
-def _grid_points(grid, first, last):
+def _grid_points(grid, first, last, margin=0):
     # Keep the final timestamp eligible for another page: Twitch can split
     # messages with the same timestamp across page boundaries.
-    return grid[bisect_left(grid, first):bisect_left(grid, last)]
+    return grid[bisect_left(grid, first + margin):bisect_left(grid, last - margin)]
 
 
-def _cached_grid_points(grid, intervals, messages):
+def _cached_grid_points(grid, intervals, messages, margin):
     if not intervals or not messages:
         return set()
     timestamps = (row["t"] for row in messages.values())
@@ -237,13 +242,13 @@ def _cached_grid_points(grid, intervals, messages):
         first = times[bisect_left(times, left)]
         # Legacy intervals can start at the requested offset, even when the
         # first message actually returned was later. Start at observed data.
-        covered.update(_grid_points(grid, first, right))
+        covered.update(_grid_points(grid, first, right, margin))
     return covered
 
 
 def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                   attempted=None, save=None, abort_after=12, phase="scan", source_grid=None,
-                  skip_covered=False):
+                  skip_covered=False, cover_margin=0):
     """Fetch many chat samples concurrently and merge them into the given stores.
 
     Offsets are fetched in parallel. The first pass walks adjacent points
@@ -261,7 +266,7 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
     messages = {} if messages is None else messages
     intervals = [] if intervals is None else intervals
     attempted = set() if attempted is None else attempted
-    covered = _cached_grid_points(grid, intervals, messages) if skip_covered else set()
+    covered = _cached_grid_points(grid, intervals, messages, cover_margin) if skip_covered else set()
     attempted.update(covered)
 
     if source_grid is not None:
@@ -326,7 +331,7 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                 # Publish the evidence before another worker can skip a
                 # point based on it. The coordinator persists both in order.
                 completed_results.put((offset, rows, error))
-                covered.update(_grid_points(grid, min(times), max(times)))
+                covered.update(_grid_points(grid, min(times), max(times), cover_margin))
         else:
             completed_results.put((offset, rows, error))
 
@@ -418,7 +423,7 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                         first_t = min(r["t"] for r in rows)
                         last_t = max(r["t"] for r in rows)
                         if skip_covered:
-                            confirm(_grid_points(grid, first_t, last_t))
+                            confirm(_grid_points(grid, first_t, last_t, cover_margin))
                         # Everything between where we asked and the last message
                         # we got was served contiguously => that span is observed.
                         intervals.append((min(offset, first_t), last_t))
@@ -708,7 +713,8 @@ def refine_candidates(video_id, cache, ranking, coverage, window_seconds, top_k=
     median 60% coverage in the top windows, some as low as 27%) and their
     scores rest on extrapolation. Re-scanning just those regions with a small
     stride replaces that guesswork with real data, and sharpens the spike
-    extents used for clip boundaries.
+    extents used for clip boundaries. Points deep inside a confirmed page
+    do not need another request. A seek near either edge can still add data.
     """
     # top_k is retained for callers of the old public helper. New pipeline
     # code passes max_regions explicitly, decoupling returned candidates from
@@ -747,7 +753,7 @@ def refine_candidates(video_id, cache, ranking, coverage, window_seconds, top_k=
     _scan_offsets(video_id, sorted(offsets), workers=workers,
                   messages=cache.messages, intervals=cache.intervals,
                   attempted=cache.attempted, save=cache.save, phase="refine",
-                  source_grid=source_grid)
+                  source_grid=source_grid, skip_covered=True, cover_margin=window_seconds)
     gained = len(cache.messages) - before
     print(f"Refinement added {gained} messages in the candidate regions.")
     return gained > 0
