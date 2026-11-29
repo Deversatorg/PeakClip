@@ -1,5 +1,29 @@
 # Peakclip
 
+> **Публічна копія для показу.** Робочий репозиторій приватний. Історію
+> перенесено повністю: 1 039 комітів, починаючи з 29.08.2026 — див.
+> [HISTORY.md](HISTORY.md). Далі в цьому README і в `docs/` — робоча
+> документація російською.
+
+## Про проєкт коротко
+
+PeakClip — сервіс, який сам нарізає стріми на вертикальні кліпи для TikTok і
+YouTube Shorts. Користувач дає посилання на запис або прямий ефір (Twitch, Kick,
+YouTube) і отримує готові кліпи 9:16 із субтитрами й заголовками.
+
+- **Пошук моментів:** сплески чату й ранжувальник LightGBM LambdaRank на ознаках
+  чату, звуку, мовлення й тексту.
+- **Монтаж:** межі кліпу й субтитри за розпізнаванням мовлення (faster-whisper),
+  кадр 9:16 зі стеженням за мовцем (Active Speaker Detection, ONNX), заголовки
+  від локальної LLM.
+- **Live-нарізка** Twitch і Kick під час ефіру.
+- **Сервіс:** FastAPI, PostgreSQL, черга Redis/RQ на GPU (NVENC), S3, Docker;
+  інтерфейс на React 19.
+- **Розробка з AI-агентами:** Codex пише код, Claude робить рев'ю, людина ставить
+  задачі й ухвалює рішення — див. [HISTORY.md](HISTORY.md#як-ведеться-розробка).
+
+---
+
 Peakclip находит сильные моменты в Twitch VOD по активности чата и нарезает
 клипы. Для YouTube доступны нарезка по Most Replayed и последовательный режим.
 Границы уточняются по речи или паузам; приложение также умеет делать динамические субтитры,
@@ -38,8 +62,8 @@ Peakclip/
 `frontend/dist` с хоста поверх файлов интерфейса в образе):
 
 ```bash
-git clone https://github.com/AlexandrGarkaviy/Peakclip.git
-cd Peakclip/frontend
+git clone https://github.com/Deversatorg/PeakClip.git
+cd PeakClip/frontend
 npm ci
 npm run build
 cd ../app
@@ -67,7 +91,7 @@ Windows можно вместо `PATH` положить `ffmpeg.exe` и `ffprobe
 папку `app/bin/`.
 
 ```powershell
-git clone https://github.com/AlexandrGarkaviy/Peakclip.git
+git clone https://github.com/Deversatorg/PeakClip.git
 cd Peakclip\frontend
 npm install
 npm run build

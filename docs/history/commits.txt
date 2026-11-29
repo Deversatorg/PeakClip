@@ -1,0 +1,1045 @@
+# PeakClip — повний список комітів гілки main
+# Перенесено з приватного робочого репозиторію; див. HISTORY.md.
+# Формат: дата автора, хеш у цій копії, автор, тема коміту.
+# Deversatorg і Oleksandr Lehuienko — одна людина (два імені в git).
+# Комітів: 1039
+
+2026-08-29  50e15e8  fa1ex  Initialize Peakclip MVP 3.0 codebase
+2026-08-29  2f5df8e  fa1ex  chore: initial commit with Peakclip MVP 3.0
+2026-08-29  fca4b6c  fa1ex  Implement enhanced detection engine, web UI, progress tracking, and agent workflows
+2026-08-29  ecb6afe  fa1ex  feat(core): implement enhanced detection, web UI, progress tracking, and agent workflows
+2026-08-30  8f48c72  fa1ex  Implement ASS-based dynamic TikTok-style subtitle generation
+2026-08-30  2d2d0a6  fa1ex  feat(subtitles): implement ASS-based dynamic TikTok-style subtitles generation
+2026-08-31  f186e4a  fa1ex  feat(i18n): add multi-language support (EN, DE, ES, FR, PL, RU, UK) and ASR language selection
+2026-08-31  1e23b70  fa1ex  feat(pipeline): add job cancellation, multilingual reactions, and yt-dlp download optimizations
+2026-08-31  2d7a6bc  fa1ex  Add multilingual support, ASR language selection, and pipeline download optimizations
+2026-09-01  8808375  Deversatorg  feat(reranker): add training and comparison foundation
+2026-09-01  f7bc09c  Deversatorg  chore(repo): ignore local worktrees
+2026-09-01  3643685  Deversatorg  feat(ml): add Twitch clip signals and weak label storage
+2026-09-01  e1cf40b  Deversatorg  feat(media): add resumable context backfill
+2026-09-01  108bc30  Deversatorg  feat(ml): train leakage-safe early and mature bundles
+2026-09-01  a6b9f26  Deversatorg  feat(context): integrate signals into training and comparison
+2026-09-01  e30b511  Deversatorg  test(ml): verify context bundle round trip
+2026-09-01  bddc67b  Deversatorg  docs(ml): document context training workflow
+2026-09-01  74f3e32  Deversatorg  fix(docker): enable standalone context backfill
+2026-09-01  2e55420  Deversatorg  fix(twitch): retry clips with integrity token
+2026-09-01  7854b0a  Deversatorg  docs(ml): record first context experiment
+2026-09-01  3bdc375  Deversatorg  feat(training): select informative labeling batches
+2026-09-01  8f3b0ba  Deversatorg  docs(ml): record next buster training batch
+2026-09-01  92d8a04  fa1ex  fix(ui): correct template literal string interpolation for clip card buttons
+2026-09-01  97edbcb  fa1ex  feat(titling): add AI and chat-context clip titling engine with 0-2.5s center ASS overlay
+2026-09-01  83a86ee  fa1ex  feat(titling): add Ollama and open-source model support (Qwen2.5, DeepSeek)
+2026-09-01  961325f  fa1ex  feat(docker): add Ollama container service with qwen2.5:3b auto-pull initializer
+2026-09-01  2fd26e1  fa1ex  feat(subtitles): add multi-line uppercase center title overlay matching chosen subtitle styles
+2026-09-01  64b2c1d  fa1ex  feat(titling): upgrade contextual title engine with viral prompts, audience signals, and streamer detection
+2026-09-01  11a016b  fa1ex  feat(titling): guarantee per-moment title diversity and unique punchline attribution across clips
+2026-09-01  bb589e3  Deversatorg  fix(ml): preserve honest training signals
+2026-09-01  e142d7c  Deversatorg  docs(ml): record 14 vod experiment results
+2026-09-02  b3074d4  fa1ex  feat(processing): improve title generation, fix ASR hallucinations, add UI localization, and add video resolution options
+2026-09-02  847194b  fa1ex  Implement AI contextual titling engine, Ollama integration, and subtitle styling
+2026-09-03  02b9fca  Deversatorg  feat(data): consolidate caches and add graded annotations
+2026-09-03  db0c5a5  Deversatorg  feat(ml): add graded v3 training and frozen test gate
+2026-09-03  a353586  Deversatorg  feat(review): add blind full-pool graded comparison
+2026-09-03  6a032b5  Deversatorg  docs(ml): record canonical data and validation results
+2026-09-03  73761d7  Deversatorg  fix(review): format structured API errors
+2026-09-03  f63d1c9  Deversatorg  feat(ml): add two-stage v3 validation gate
+2026-09-04  3ab847a  fa1ex  feat(speakers): add deadzone to reduce camera jitter on small movements
+2026-09-04  33bcbf8  fa1ex  Add camera deadzone to speaker tracking to reduce video jitter
+2026-09-04  7009ef2  fa1ex  perf(cutter): pipeline next clip's download with current clip's processing
+2026-09-04  9c483dd  fa1ex  docs: update optimization plan with actual prefetch implementation
+2026-09-04  c2efcec  fa1ex  perf(analyzer): adaptive concurrency for the chat scan (AIMD)
+2026-09-04  d4e285d  fa1ex  docs: update optimization plan — step 2 was already implemented, sped up concurrency instead
+2026-09-04  07b47dc  fa1ex  fix(analyzer): batched AIMD had a barrier stall — replace with a continuous pool + limiter
+2026-09-04  4c38166  fa1ex  Optimize clip prefetching and chat analyzer concurrency with continuous pool limiter
+2026-09-04  333cb24  fa1ex  GPU-accelerated ASR with a safe CPU fallback — measured 7.8x
+2026-09-04  717b796  fa1ex  Document regression post-mortem and GPU Whisper results
+2026-09-04  1bfcedf  fa1ex  Explicit device="cuda" also needs the DLL-path fix
+2026-09-04  12461b0  fa1ex  Enable GPU-accelerated ASR Whisper transcription with CUDA fallback and runtime fixes
+2026-09-04  541fbb8  fa1ex  Add YouTube video slicing pipeline, peak detection, and UI refactor
+2026-09-04  61728cc  fa1ex  Add YouTube video slicing pipeline, peak detection, and UI refactor
+2026-09-08  66a77ca  fa1ex  Introduce modular encoding/timings, web demo stage, ASR optimizations, and retention footage assets
+2026-09-08  02c4ae7  fa1ex  Introduce modular encoding architecture, timing engine, and retention footage assets
+2026-09-08  fdaf83e  fa1ex  Configure commit style rule to avoid feat/fix prefixes
+2026-09-08  d4ca2e9  fa1ex  Restructure project directory from phase0 to app and archive legacy docs
+2026-09-08  a4da5fe  fa1ex  Restructure project directory from phase0 to app and archive legacy documentation
+2026-09-09  cdc8c5d  Deversatorg  Preserve active ML training and chat recall work
+2026-09-09  a7d9540  Deversatorg  Preserve timing refinement and verified media experiments
+2026-09-09  994c7a1  Deversatorg  Merge main with ML training and timing development
+2026-09-09  6428604  Oleksandr Lehuienko  Merge main and timing integration into ml
+2026-09-09  9cfe9ee  Oleksandr Lehuienko  Merge pull request #2 from AlexandrGarkaviy/ml
+2026-09-09  362d552  Oleksandr Lehuienko  Integrate ML reranker, context training pipeline, and graded evaluation tools
+2026-09-09  fa342de  Deversatorg  Clarify project structure and clean-clone setup
+2026-09-09  06d414f  Oleksandr Lehuienko  Merge project structure and onboarding cleanup into main
+2026-09-09  22ccbf7  Oleksandr Lehuienko  Clarify project structure and streamline clean-clone setup
+2026-09-09  2d8c463  fa1ex  Add Active Speaker Detection module, vertical framing updates, and speaker bench tools
+2026-09-09  791ff49  fa1ex  Fix cross-drive relpath handling in _training_public_vod on Windows
+2026-09-09  cf2f2de  fa1ex  Add Active Speaker Detection module, vertical framing updates, and Windows path fixes
+2026-09-10  634a8c0  Deversatorg  Add dual ML and Chat ranking UI with unified clip contract and 80 candidate pool
+2026-09-11  57a3038  fa1ex  Migrate frontend to React and integrate dual ML ranking with ASD pipeline
+2026-09-11  bce8914  fa1ex  Bundle active ML ranker model and split reranker into union and model-only modes
+2026-09-12  900aa61  fa1ex  Add account profile and auth screens, YouTube replay features, and dev sync configuration
+2026-09-13  26ccf43  fa1ex  Add manual title editing with instant preview overlay and MP4 re-burn
+2026-09-13  df5a471  fa1ex  Prevent duplicate subtitles and title stacking using clean masters
+2026-09-13  79a1668  fa1ex  Add title style customization with real-time overlay and ASS plate rendering
+2026-09-13  c105b39  fa1ex  Implement webcam-top screen-bottom layout with cascade degradation
+2026-09-13  433fec5  fa1ex  Unify webcam layout into smart 9:16 mode without separate manual card
+2026-09-13  889b9ac  fa1ex  Improve webcam detection sensitivity and anchor gameplay crop to screen center
+2026-09-14  8d4b92a  fa1ex  Return tuple on empty webcam search bounds to prevent NoneType unpacking error
+2026-09-14  fb1c155  fa1ex  Optimize clip title burn-in speed with NVENC, caching and parallel targets
+2026-09-14  ed4dd40  fa1ex  Limit preview moments to requested clip count and unify clip grades
+2026-09-14  b8cc45f  fa1ex  Add batch burn-all titles button and endpoint
+2026-09-15  f645340  fa1ex  Modularize backend API routers and introduce database deployment scaffolding
+2026-09-15  52376fb  fa1ex  Update documentation with modular API architecture, titling styles, and vertical layout
+2026-09-17  b2f8812  Deversatorg  Integrate smart vertical router, clip color grading, static titles, and FFmpeg OOM fixes into modular main
+2026-09-17  f198a8c  Deversatorg  Add explicit command and frontend public mount to peakclip service
+2026-09-18  961da03  fa1ex  Add user authentication, job queue, background worker, and account UI
+2026-09-19  bf068c3  fa1ex  Implement user subscription plans and usage quota enforcement
+2026-09-19  1017e24  fa1ex  Add production deployment stack, CI workflow, and database backup tooling
+2026-09-20  abc2133  fa1ex  Add service observability: structured logs, metrics, dashboards and alerts
+2026-09-21  99d79a3  fa1ex  Add production security, source validation, and mobile UI responsiveness
+2026-09-21  5248e0f  fa1ex  Fix CI pipeline mounts and migrations, bump dependencies and add SMTP mail backend
+2026-09-21  6dc9322  fa1ex  Fix CI test environment variables for mail backend and CORS settings
+2026-09-21  109134f  Deversatorg  Add beta invitation system, queue capacity limits, and client request resilience
+2026-09-21  441f87f  Deversatorg  Fix migration test table count assertion for invitations table
+2026-09-21  d8287ec  Deversatorg  Allow worker and render-worker to run in CPU mode
+2026-09-22  972b87b  fa1ex  Send mail through any SMTP server, with retries on flaky networks
+2026-09-23  c991151  Deversatorg  Preserve original clip URL during framing rerender and version switching
+2026-09-23  e8812a6  fa1ex  Add Google OAuth, email verification flows, and platform-specific credit hints
+2026-09-28  125d231  fa1ex  Optimize video encoding pipeline, add YouTube cookies support and clip title presets
+2026-10-01  143ba0f  fa1ex  feat(editor): add retention footage split-screen inserts and music tracks integration
+2026-10-01  4e80993  Deversatorg  Fix webcam framing and clip rerender reliability
+2026-10-02  cda21a5  Deversatorg  Prepare invitation-only five-user pilot from main
+2026-10-02  04deb69  Deversatorg  Clarify pilot CI verification gate
+2026-10-02  98e6eff  Deversatorg  Serialize pilot GPU queues and show render wait
+2026-10-02  9bdfe8c  Deversatorg  Track unsettled quotas and clean deleted user footage
+2026-10-02  7742455  Deversatorg  Handle partial storage upload failures in pilot jobs
+2026-10-02  9858b10  Deversatorg  Report empty pilot jobs as errors
+2026-10-02  47e0a76  Deversatorg  Draft university GPU pilot resource request
+2026-10-02  923a048  Deversatorg  Verify five invited accounts against pilot queue capacity
+2026-10-02  4009a0b  Deversatorg  Fail closed when pilot quota cannot be reserved
+2026-10-02  8387db9  Deversatorg  Hide legacy clip versions in multi-user service
+2026-10-02  6281e71  Deversatorg  Bound VOD metadata previews for pilot accounts
+2026-10-02  7732c1d  Deversatorg  Cap concurrent source previews and allow retry
+2026-10-03  012da70  Deversatorg  Restore active pilot jobs after tab return
+2026-10-03  d63c2c0  Deversatorg  Harden pilot account deletion and verify invite workflow
+2026-10-03  0bdf5bc  Deversatorg  Bound pilot footage retention and clean abandoned uploads
+2026-10-03  3009e16  Deversatorg  Restore clip rollback control after reopening a job
+2026-10-03  46bc173  Deversatorg  Document clip restore verification for pilot
+2026-10-03  a9b831f  Deversatorg  Reject unsafe public pilot configuration
+2026-10-03  df6f1b8  Deversatorg  Fail closed on unsafe public pilot switches
+2026-10-03  85218be  Deversatorg  Fix MinIO image and readiness gate in CI
+2026-10-03  d7a364a  Deversatorg  Isolate invited pilot rate limit test from suite
+2026-10-03  14eae8b  Deversatorg  Assert prefetch overlap without thread start order
+2026-10-03  2eb7f00  Deversatorg  Record green pilot CI and remaining gates
+2026-10-03  018cb44  Deversatorg  Harden pilot backups and account deletion privacy
+2026-10-03  35cc507  Deversatorg  Add private feedback for invited pilot runs
+2026-10-03  b6125a7  Deversatorg  Update migration contract for pilot feedback table
+2026-10-04  d0cab8a  Deversatorg  Require versioned pilot terms before public signup
+2026-10-04  68ae94e  Deversatorg  Clarify NVENC requirements for university GPU request
+2026-10-04  1ebde48  Deversatorg  Document pilot storage and mail provider options
+2026-10-04  a84ef07  Deversatorg  Translate framing rerender status messages
+2026-10-04  2e91dd3  Deversatorg  Show source credit in clip history
+2026-10-04  74ef2c2  Deversatorg  Record isolated pilot browser rehearsal
+2026-10-04  81a37cb  Deversatorg  Fix clip count grammar in pilot history
+2026-10-04  bb6630e  Deversatorg  Document pilot storage budget scenarios
+2026-10-04  5202725  Deversatorg  Track storage budget gate for pilot
+2026-10-04  043c85d  Deversatorg  Add operator pause for pilot workloads
+2026-10-04  f44ec0c  Deversatorg  Bound pilot footage uploads and preparation
+2026-10-04  6a4268a  Deversatorg  Update footage proxy gate for pilot limits
+2026-10-04  7db51d3  Deversatorg  Mount pilot environment template in CI tests
+2026-10-04  8daf287  Deversatorg  Limit password reset mail per address across IPs
+2026-10-04  35d5455  Deversatorg  Hide API schema routes in account-backed service
+2026-10-04  5ee6031  Deversatorg  Complete password recovery UI for invited users
+2026-10-04  7f8f8d9  Deversatorg  Document pilot security review and remaining deployment gates
+2026-10-04  17a6140  Deversatorg  Harden pilot cancellation, quota recovery, and egress rules
+2026-10-04  92759f1  Deversatorg  Verify invited pilot journey and clarify queue timing
+2026-10-04  daad8fb  Deversatorg  Clean up expired runs without uploaded clips
+2026-10-04  0d88e77  Deversatorg  Document pilot disk and candidate cache monitoring
+2026-10-05  7ca9683  Deversatorg  Recover stale jobs without a new request
+2026-10-05  11461fa  Deversatorg  Clarify pilot audit status and backup cadence
+2026-10-05  d42a023  Deversatorg  Bound pilot candidate media cache safely
+2026-10-05  adacfbe  Deversatorg  Stop new pilot media work when disk reserve is low
+2026-10-05  0c20c19  Deversatorg  Include disk admission module in production image
+2026-10-05  cf97aca  Deversatorg  Require TLS for pilot SMTP and document mail options
+2026-10-05  82fceb7  Deversatorg  Prune expired pilot auth records and old invitations
+2026-10-05  5bde012  Deversatorg  Alert on unreadable backup storage and avoid OAuth body logs
+2026-10-05  557b72c  Deversatorg  Report disk admission state in readiness
+2026-10-05  546b5e9  Deversatorg  Reconcile queue state after Redis enqueue failure
+2026-10-05  1c01db7  Deversatorg  Honor idempotent retries before pilot rate limits
+2026-10-05  3837e31  Deversatorg  Recover launch UI after lost HTTP reply
+2026-10-05  294f346  Deversatorg  Record browser check for disconnected pilot API
+2026-10-05  037fc9f  Deversatorg  Record accepted-job reply-loss browser rehearsal
+2026-10-05  424c7b1  Deversatorg  Bound pilot job launch requests and polling
+2026-10-05  5510d6d  Deversatorg  Keep launch timeout active through JSON reads
+2026-10-05  fbb7a98  Deversatorg  Expire pilot candidate cache after 14 days
+2026-10-05  b47bf2e  Deversatorg  Retain pilot job history for 90 days
+2026-10-05  7dc05d2  Deversatorg  Expire pilot security audit records after 90 days
+2026-10-05  5428271  Deversatorg  Expire closed usage and deleted account markers
+2026-10-05  27fd726  Deversatorg  Prepare 30-day host log retention for pilot
+2026-10-05  c85afa5  Deversatorg  Disable Deezer music catalog in public pilot
+2026-10-05  4bce13a  Deversatorg  Update pilot readiness with current release gates
+2026-10-05  f80abf4  Deversatorg  Keep pilot clip links usable after signatures expire
+2026-10-05  8800e2b  Deversatorg  Bound pilot render queue and explain busy state
+2026-10-05  4efdadf  Deversatorg  Preserve render allowance when queue rejects work
+2026-10-05  dad09ea  Deversatorg  Reserve render queue space for each pilot user
+2026-10-05  297b331  Deversatorg  Fail closed on Redis outage and recover connections
+2026-10-05  9e93b1c  Deversatorg  Keep render polling resilient to Redis outages
+2026-10-06  9131117  Deversatorg  Pin pilot infrastructure images by digest
+2026-10-06  8bc0904  fa1ex  feat: clip management, ASR language detection, and profile history actions
+2026-10-06  1929c15  Deversatorg  Persist Redis queue and release lost queued jobs
+2026-10-06  79f0ea5  Deversatorg  Explain missing accepted render results in pilot UI
+2026-10-06  b0ab5ae  Deversatorg  Block account deletion during queued clip edits
+2026-10-06  1c6662f  Deversatorg  Test render admission against account deletion race
+2026-10-06  955f397  Deversatorg  Count dual render outputs against pilot clip quota
+2026-10-06  74e1042  Deversatorg  Bound queued title render batches by plan
+2026-10-06  3b12a73  Deversatorg  Merge main clip management into pilot production
+2026-10-06  1f85dce  Deversatorg  Bound title renders and document merged pilot gates
+2026-10-06  bdd8afd  Deversatorg  Preserve restore availability in clip version responses
+2026-10-06  6a9e79a  Deversatorg  Cover queue admission and lost Redis replies for clip extensions
+2026-10-06  24b80bd  Deversatorg  Retry explicit clip and run file deletion durably
+2026-10-06  8d234c9  Deversatorg  Serialize clip deletion with render admission and confine file paths
+2026-10-06  00d50f4  Deversatorg  Coordinate direct version edits with deletion and render admission
+2026-10-06  a1b17f5  Deversatorg  Choose complete fallback titles from long ASR segments
+2026-10-06  49dd912  Deversatorg  Include frontend checks in local test runner
+2026-10-06  9227ad4  Deversatorg  Validate production Compose in CI
+2026-10-06  c6ab588  Deversatorg  Document current invited-user browser rehearsal
+2026-10-06  7550efa  Deversatorg  Refresh pilot readiness status after CI and browser check
+2026-10-06  2a75757  Deversatorg  Refund rejected clip edit attempts in pilot rate limit
+2026-10-07  f95ef1f  Deversatorg  Record current-schema backup restore rehearsal
+2026-10-07  a37abb6  Deversatorg  Fix clip count grammar in history filter
+2026-10-07  73dc1e0  Deversatorg  Add read-only pilot storage reconciliation
+2026-10-07  9f7fe56  Deversatorg  Clarify storage audit during active uploads
+2026-10-07  2dfb112  Deversatorg  Require public clip storage for pilot
+2026-10-07  506b17e  Deversatorg  Reject internal storage links on public pilot
+2026-10-07  40926cd  Deversatorg  feat(pilot): enforce per-account output storage budget
+2026-10-08  bc78c94  fa1ex  feat(subtitles): add post-render subtitle workflow with libass preview and active run recovery
+2026-10-08  e4c1f66  Deversatorg  fix(ml): recover from candidate audio extraction failures
+2026-10-08  8492388  fa1ex  feat(i18n): complete Polish localization across dictionaries, formatters, and UI
+2026-10-09  bd7a3c0  Deversatorg  Merge latest main into production pilot
+2026-10-09  3a8631e  Deversatorg  fix(i18n): complete Polish pilot messages
+2026-10-09  0f77d7f  Deversatorg  docs(pilot): reflect Polish account translation coverage
+2026-10-09  df3557f  Deversatorg  fix(pilot): restore active runs and original clip version
+2026-10-09  4bc8af5  Deversatorg  fix(i18n): preserve pilot terms in resolved translations
+2026-10-09  464efe2  Deversatorg  fix(auth): lock one-time email tokens during consumption
+2026-10-09  bc4c9a0  Deversatorg  fix(pilot): remove unsupported license and local-processing claims
+2026-10-09  7130fa4  Deversatorg  fix(pilot): serve clean clip masters for live preview
+2026-10-10  0016f6d  Deversatorg  fix(security): restrict pilot container egress by service
+2026-10-10  7a94e77  Deversatorg  fix(sources): reject malformed URL ports cleanly
+2026-10-10  858e764  Deversatorg  fix(ui): preview subtitles over footage composite
+2026-10-10  f0bab99  Deversatorg  feat(subtitles): add bounded static preview fallback
+2026-10-10  cb024a3  Deversatorg  docs(pilot): record JASSUB source and WASM provenance evidence
+2026-10-10  01bec1c  Deversatorg  Add JASSUB third-party notices for pilot
+2026-10-10  61f3f9a  Deversatorg  Serialize footage operations per pilot account
+2026-10-10  cf96a52  Deversatorg  Prevent footage writes after account deletion
+2026-10-10  685e0e0  Deversatorg  Test account deletion during active footage upload
+2026-10-10  e48c996  Deversatorg  Propagate cancellation during candidate media enrichment
+2026-10-10  d7ef46c  Deversatorg  Preserve cancellation through ASR and background transcription
+2026-10-10  7fa9dd7  Deversatorg  Document exact JASSUB attribution gate
+2026-10-10  400c8e4  Deversatorg  Count only database dumps in backup alert
+2026-10-10  c41546c  Deversatorg  Harden verification resend and remote backup checks
+2026-10-11  714c188  Deversatorg  Protect active jobs through database heartbeat outages
+2026-10-11  a33b1d9  Deversatorg  Keep stale job recovery in Redis-free local mode
+2026-10-11  e61aa48  Deversatorg  Harden pilot signup cancellation and Redis maintenance
+2026-10-11  6ebbe2e  Deversatorg  Handle unavailable cancellation in pilot UI and API
+2026-10-11  09541db  Deversatorg  Restore failed pilot runs from history
+2026-10-11  adc019b  Deversatorg  Persist pilot launch idempotency with jobs
+2026-10-11  08bd9c5  Deversatorg  Guard pilot quota and cleanup against worker races
+2026-10-11  601f06b  Deversatorg  Fence run retention against active clip edits
+2026-10-12  a66be73  Deversatorg  Make clip render requests recoverable and idempotent
+2026-10-13  ff8fb85  Deversatorg  Harden pilot media errors and clip version recovery
+2026-10-13  b796606  Deversatorg  Support static images and photos in clip footage inserts
+2026-10-13  100c773  Deversatorg  Publish clip versions and run results atomically
+2026-10-13  19649cc  Deversatorg  Recover pilot jobs from output and polling failures
+2026-10-13  b6b2a3b  Deversatorg  Preserve pilot results and sessions through transient outages
+2026-10-13  c69b3c3  Deversatorg  Merge latest main photo footage support into pilot production
+2026-10-13  27b2fe7  Deversatorg  Renew pilot session cookies with database expiry
+2026-10-13  0bf2395  Deversatorg  Recover profile history after session and network errors
+2026-10-13  1896ad9  Deversatorg  Bound pilot photo preparation and refresh migration checklist
+2026-10-13  019fc99  Deversatorg  Isolate pilot profile state and verify storage writes in readiness
+2026-10-13  c5527db  Deversatorg  Isolate pilot run UI across account changes
+2026-10-13  4f134d9  Deversatorg  Protect pilot sessions and account transitions
+2026-10-13  0a70ec5  fa1ex  feat(subtitles): add viral subtitle styles, burn pipeline recovery, and clean clip source download
+2026-10-14  6a6d2fd  Deversatorg  Harden pilot recovery and storage retention checks
+2026-10-14  f577cf3  Deversatorg  fix(pilot): make retries durable and preserve storage policy
+2026-10-14  4a849b2  Deversatorg  fix(db): align extension receipt migration with model
+2026-10-14  ed95004  Deversatorg  docs(pilot): mark completed predeploy code work
+2026-10-14  358df87  Deversatorg  Merge latest main subtitle work into pilot production
+2026-10-14  65d9f89  Deversatorg  test: follow current invited clip rerender UI
+2026-10-14  14d00ef  Deversatorg  docs(pilot): check off latest main integration
+2026-10-14  3433a6f  Deversatorg  fix(pilot): keep subtitle burn diagnostics private
+2026-10-14  12d9703  Deversatorg  fix(pilot): deny expired clip files before cleanup
+2026-10-14  9232576  Deversatorg  fix(pilot): clear subtitle cache on account change
+2026-10-14  0dd102c  Deversatorg  fix(pilot): cap signed URL lifetime at clip retention
+2026-10-14  0f66ea2  Deversatorg  test(pilot): publish retained clip in render queue fixture
+2026-10-14  cbecb86  Deversatorg  docs(pilot): record verified retention and subtitle fixes
+2026-10-14  30722c2  Deversatorg  fix(pilot): redact private paths from user job logs
+2026-10-14  adeaf95  Deversatorg  fix(pilot): redact signed media URLs from user diagnostics
+2026-10-14  ab08ea3  Deversatorg  docs(pilot): clarify CI checklist status
+2026-10-14  c5ed730  Deversatorg  fix(pilot): redact stored diagnostics at account read boundaries
+2026-10-14  b8734aa  Deversatorg  build(pilot): prepare gated GPU image release from production
+2026-10-14  a950818  Deversatorg  fix(pilot): retain deletion markers and gate teaser work
+2026-10-14  029a235  Deversatorg  fix(pilot): require verification for subtitle frame rendering
+2026-10-13  82d23e9  Deversatorg  Support static images and photos in clip footage inserts
+2026-10-14  00258bd  Deversatorg  feat(sources): add Kick VOD support with chat replay and candidate ranking
+2026-10-14  5261228  Deversatorg  fix(pilot): redact render failures across status paths
+2026-10-14  3a6c8ee  Deversatorg  Merge rewritten main photo support into pilot production
+2026-10-14  e2301d7  Deversatorg  fix(pilot): redact account exports and retain queue failure clocks
+2026-10-14  9463171  Deversatorg  docs(pilot): clarify checklist progress and verify translations
+2026-10-15  75aa2fe  Deversatorg  fix(pilot): redact legacy extension errors at read boundaries
+2026-10-15  1ed86ce  Deversatorg  fix(pilot): redact historical subtitle diagnostics on reads
+2026-10-15  f23bb9d  Deversatorg  fix(pilot): guard media access and invited retries
+2026-10-15  bf40d5c  Deversatorg  fix(pilot): guard source previews and cancel process trees
+2026-10-15  10e5fc6  Deversatorg  fix(pilot): ignore stale same-account history responses
+2026-10-15  961bfe5  Deversatorg  Merge main Kick VOD support into production pilot
+2026-10-15  1fce394  Deversatorg  test(kick): use writable temp dirs in container
+2026-10-15  5127d79  Deversatorg  fix(pilot): reconcile interrupted storage uploads
+2026-10-15  5d41d29  Deversatorg  fix(pilot): prune discarded clip versions safely
+2026-10-15  fa4440b  Deversatorg  docs(pilot): track signed clip URL revocation check
+2026-10-15  5d255f6  Deversatorg  fix(pilot): bound teaser encoding and isolate auth test limits
+2026-10-15  0c6b957  Deversatorg  docs(pilot): align production Compose project name
+2026-10-15  91afc45  Deversatorg  fix(pilot): merge concurrent Twitch chat cache checkpoints
+2026-10-15  6fae3db  Deversatorg  docs(pilot): record full local backend verification
+2026-10-15  9455c82  Deversatorg  fix(auth): make "Forgot password?" send the reset email
+2026-10-15  6cbab67  Deversatorg  fix(auth): show real reasons for 422/401 answers in account forms
+2026-10-15  ffcb090  Deversatorg  fix(queue): lock the job row so a cancel can't race the worker pickup
+2026-10-15  05644e2  Deversatorg  fix(run): recover the start form when /api/jobs fails or answers non-JSON
+2026-10-15  b5c831a  Deversatorg  fix(pilot): fence footage deletion and storage recovery
+2026-10-15  553f800  Deversatorg  fix(run): keep watching a run through connection loss; unstick "Stop"
+2026-10-15  77a9b22  Deversatorg  fix(i18n): add Russian texts that fell back to English
+2026-10-15  1df3d76  Deversatorg  fix(profile): keep the history on a failed reload; real "Stop" result
+2026-10-15  323d893  Deversatorg  fix(profile): replace the dead local-tool storage stub in settings
+2026-10-15  8da0add  Deversatorg  fix(auth): say "password did not match" in password-only prompts
+2026-10-15  d2f485f  Deversatorg  fix(auth): sign in from profile/history without landing on the home page
+2026-10-15  c24c816  Deversatorg  fix(auth): a password reset by email link also verifies the address
+2026-10-15  439e038  Deversatorg  fix(auth): drop the signed-in header state after a password reset
+2026-10-15  ce95156  Deversatorg  fix(pilot): protect retained clips and account proof
+2026-10-15  f81b761  Deversatorg  fix(profile): confirm account deletion instead of a sign-in stub
+2026-10-15  0cf3bd0  Deversatorg  docs(pilot): make checklist completion split explicit
+2026-10-15  1aa8e35  Deversatorg  fix(auth): make "Remember me on this machine" actually work
+2026-10-15  bce6a1a  Deversatorg  fix(auth): login window no longer claims clips stay on the user's machine
+2026-10-15  6960f80  Deversatorg  fix(i18n): translate the re-framing result line in the clip window
+2026-10-15  70db620  Deversatorg  fix(history): open the clip that was clicked last, not the slower answer
+2026-10-15  ac5275d  Deversatorg  fix(run): retry YouTube video info for the same link after a failure
+2026-10-15  823cff0  Deversatorg  fix(quota): ask the record length again after a failed lookup
+2026-10-16  43c03a8  Deversatorg  test(queue): count the batch render by queue growth, not queue size
+2026-10-16  5a061fc  Deversatorg  docs(pilot): record verified suite and network stage risk
+2026-10-16  a44510e  Deversatorg  fix(run): drop the previous person's run view on sign-out or account switch
+2026-10-16  6ca360f  Deversatorg  fix(clip): bound the render wait and ride out 5xx while polling it
+2026-10-16  1b5b1f0  Deversatorg  fix(profile): offer every interface language in settings, not three
+2026-10-16  1be6e04  Deversatorg  fix(pilot): bound media stages and recover download flow
+2026-10-16  790ec2e  Deversatorg  fix(clip): one failing card no longer freezes "Burn into all clips"
+2026-10-16  6115dd7  Deversatorg  fix(download): fresh links in history, no XML error tabs, say when it fails
+2026-10-16  663c2d5  Deversatorg  fix(history): fresh links for clip previews and thumbnails
+2026-10-16  d57df5b  Deversatorg  fix(footage): say when deleting an own video fails
+2026-10-16  940dcbc  Deversatorg  fix(rerender): don't send exception text of a failed clip to the browser
+2026-10-16  307dc08  Deversatorg  fix(local): no login window or sign-in stub where accounts don't exist
+2026-10-16  ddc2486  Deversatorg  fix(run): sequential summary shows the real length of the last part
+2026-10-16  6868f22  Deversatorg  fix(pilot): bound Twitch chat and verify recovery paths
+2026-10-16  4f3d958  Deversatorg  fix(local): soft cancel in the local tool, like in the service
+2026-10-16  ce21b45  Deversatorg  docs(pilot): record verified CI for recovery fixes
+2026-10-16  88ef2fc  Deversatorg  fix(clip): switching versions shows that version's title
+2026-10-16  10b7ef1  Deversatorg  fix(sources): accept a pasted link without https://
+2026-10-16  7ef6a36  Deversatorg  fix(quota): show the record price for a Kick link without https://
+2026-10-16  bfb546a  Deversatorg  fix(run): don't send the hidden "skip start/end" for YouTube
+2026-10-16  fe4f257  Deversatorg  fix(pilot): fence storage cleanup and paused clip work
+2026-10-16  2816a63  Deversatorg  docs(pilot): link latest passing predeploy CI
+2026-10-16  45013ea  Deversatorg  fix(pilot): prevent stale session refresh and recover paused flows
+2026-10-16  ada6dba  Deversatorg  fix(pipeline): report a run with missing clips as partial and say so
+2026-10-16  ce13139  Deversatorg  fix(pipeline): record a cancelled run as cancelled, not error
+2026-10-16  718e885  Deversatorg  fix(cutter): one failing clip no longer fails the whole run
+2026-10-16  bb966b1  Deversatorg  docs(pilot): record passing session and chat CI
+2026-10-16  7062939  Deversatorg  fix(cutter): stop at once when the platform blocks the whole video
+2026-10-16  b48acbd  Deversatorg  test(framing): run the sequential re-render flow self-contained
+2026-10-16  b7c03ea  Deversatorg  fix(clip): no version switch while that clip is being re-rendered
+2026-10-16  dfc1381  Deversatorg  fix(rerender): refuse a second render of a clip while one is pending
+2026-10-16  0697312  Deversatorg  fix(speech): honour "Stop" during speech recognition
+2026-10-16  5ead3d4  Deversatorg  fix(framing): honour "Stop" during face and speaker analysis
+2026-10-16  37f4e99  Deversatorg  fix(jobs): count job starts against the rate limit only after checks pass
+2026-10-16  d4b7f5f  Deversatorg  fix(api): no server paths in the public "smart selection" reason
+2026-10-16  3d0b6c9  Deversatorg  fix(api): strip server paths from YouTube/Twitch info errors
+2026-10-16  8503ebe  Deversatorg  fix(pilot): resume start after health recovery
+2026-10-16  21bd902  Deversatorg  fix(pilot): keep launch blocked through health outages
+2026-10-16  2d531f5  Deversatorg  docs(pilot): record passing health recovery CI
+2026-10-16  ca0291e  Deversatorg  fix(pilot): reject overlong generated clip titles
+2026-10-16  92271d8  Deversatorg  docs(pilot): record passing title CI
+2026-10-16  7acdcaf  Deversatorg  fix(pilot): release vertical jobs and retry media links
+2026-10-16  cdf3b0d  Deversatorg  feat(beta): clip ratings and download/delete signals for the beta
+2026-10-16  c066c18  Deversatorg  Bound media subprocesses and protect profile refreshes
+2026-10-16  8c25b79  Deversatorg  Bound Light-ASD media reads and preserve cancellation
+2026-10-16  062ba1b  Deversatorg  Bound title probe encoding and preserve cancellation
+2026-10-16  6805785  Deversatorg  Record passing pilot CI and current checklist
+2026-10-16  12d6cdb  Deversatorg  Bound YouTube metadata and caption downloads
+2026-10-16  d2db3a9  Deversatorg  Protect invite signup limits and pin monitoring images
+2026-10-16  6e26104  Deversatorg  fix(pilot): recover own uploads and expired editor sessions
+2026-10-16  edb4dff  Deversatorg  docs(pilot): record verified upload and editor CI
+2026-10-17  d0e4524  Deversatorg  fix(pilot): reject sample production secrets and bound subtitle previews
+2026-10-17  c445949  Deversatorg  docs(pilot): record passing secret and subtitle CI
+2026-10-17  404524b  Deversatorg  fix(pilot): cancel abandoned uploads and retry Redis purges
+2026-10-17  0ce1c43  Deversatorg  test(pilot): honor tombstone retention in Redis purge scenario
+2026-10-17  33f3744  Deversatorg  test(pilot): verify Redis purge under retention policy
+2026-10-17  de462a7  Deversatorg  fix(pilot): bind email verification UI and rerender links to owners and expiry
+2026-10-17  cde53f5  Deversatorg  docs(pilot): track link footage cancellation before enabling
+2026-10-17  57593cd  Deversatorg  fix(pilot): keep cancelled workers alive and isolate footage cache
+2026-10-17  387b0c1  Deversatorg  fix(pilot): serialize account session changes across auth forms
+2026-10-17  b8acf37  Deversatorg  fix(pilot): sync browser sessions across tabs and clarify checklist
+2026-10-17  7e69908  Deversatorg  fix(pilot): bound public health probes and hide readiness
+2026-10-17  884f357  Deversatorg  fix(pilot): keep expired clips and cross-tab sessions consistent
+2026-10-17  469fa5c  Deversatorg  docs(pilot): record startup guard verification and latest CI failure
+2026-10-18  fa8b96a  Deversatorg  docs(pilot): make checklist progress easier to find
+2026-10-18  e5e1945  Deversatorg  fix(pilot): translate queue refusal on job launch
+2026-10-18  75ea364  Deversatorg  fix(security): redact missing model paths from public errors
+2026-10-18  6bcb082  Deversatorg  fix(pilot): recover failed queued renders on replay
+2026-10-18  0932650  Deversatorg  docs(pilot): record render recovery CI runner failure
+2026-10-18  2a9f81b  Deversatorg  fix(pilot): settle terminal render claims on polling
+2026-10-18  6c9f19f  Deversatorg  feat(beta): export beta clip ratings as ranker training rows
+2026-10-18  df7d1aa  Deversatorg  fix(security): redact Ollama request failures in candidate data
+2026-10-18  0071eec  Deversatorg  docs(pilot): clarify recent checklist progress
+2026-10-18  a546e64  Deversatorg  feat(beta): moment snapshot with every clip rating and signal
+2026-10-18  0cca05e  Deversatorg  fix(pilot): serialize cancellation with worker pickup
+2026-10-18  ee33051  Deversatorg  fix(pilot): bound clip version changes and clarify progress
+2026-10-18  ae853ba  Deversatorg  docs(pilot): record latest CI runner failure
+2026-10-18  2662050  Deversatorg  fix(pilot): settle recovered unmetered runs once
+2026-10-18  1b37ef5  Deversatorg  docs(pilot): record quota fix CI result
+2026-10-18  b6eb648  Deversatorg  docs(pilot): record VOD retry evidence and CI annotations
+2026-10-18  b665757  Deversatorg  test(pilot): verify concurrent invited queue admission
+2026-10-18  ea526e2  Deversatorg  test(pilot): cover retention edit and partial upload cleanup
+2026-10-18  a31447d  Deversatorg  fix(pilot): reconcile clip versions after lost responses
+2026-10-18  988b13e  Deversatorg  docs(pilot): record latest runner failure
+2026-10-18  659050f  Deversatorg  fix(pilot): handle expired session during clip reconciliation
+2026-10-18  14ee709  Deversatorg  fix(api): lab clip-version routes are admin-only in service mode
+2026-10-18  f5d6bed  Deversatorg  test(prefetch): don't assume buffer 3 starts after buffer 2
+2026-10-18  8d936bb  Deversatorg  feat(beta): train_ranker learns from the beta export behind --beta-labels
+2026-10-18  324ee6f  Deversatorg  feat(ml): pick the smart selection model in dev mode, graded v3 included
+2026-10-18  f1f6ec4  Deversatorg  feat(sources): a finished Twitch Clip link as a source ("Готовый клип")
+2026-10-18  f5bc4fb  Deversatorg  feat(beta): rate clips 0-3 like the lab, 0 is a broken clip
+2026-10-18  397c1de  Deversatorg  fix(beta): keep which model and who picked each vote; find bundled v3
+2026-10-19  8d700c1  Deversatorg  fix(framing): don't burn the cut's .ass into a reframed clip with words
+2026-10-19  1ec2269  Deversatorg  fix(pilot): prevent failed storage cleanup from starving new tasks
+2026-10-19  35ff903  Deversatorg  docs(pilot): gate launch on durable clip publication
+2026-10-19  61771a4  Deversatorg  feat(beta): a file passport with every "0 · broken" rating
+2026-10-19  d7b5bf4  Deversatorg  perf(beta): take the file passport once per clip version, both files at once
+2026-10-19  88571dc  Deversatorg  feat(beta): the rating and the download record the clip version seen
+2026-10-19  86afe8b  Deversatorg  fix(beta): no run folder on disk - the version seen is unknown, not v1
+2026-10-19  6c0ef2a  Deversatorg  docs(frontend): agreed plan for moving legacy.js to React and TypeScript
+2026-10-19  82b29cd  Deversatorg  docs(frontend): production requirements in the legacy.js migration plan
+2026-10-19  51866a6  Deversatorg  docs(frontend): behaviour map of legacy.js framing, versions and burn-in
+2026-10-19  a39f5b5  Deversatorg  docs(frontend): inventory of legacy.js bridges to the rest of the page
+2026-10-19  52ea0ae  Deversatorg  docs(frontend): tests that read source text and what replaces them
+2026-10-19  d60939b  Deversatorg  build(frontend): TypeScript, Vitest and Testing Library beside the old JS
+2026-10-19  7740368  Deversatorg  docs(frontend): behaviour map of legacy.js editor media
+2026-10-19  1fc249c  Deversatorg  docs(frontend): behaviour map of the clip deck, ratings and history
+2026-10-19  53b664b  Deversatorg  docs(frontend): behaviour map of legacy.js run start and watch
+2026-10-19  2aa3cb4  Deversatorg  docs(frontend): catalogue of the API routes the page calls
+2026-10-19  0e59c65  Deversatorg  docs(frontend): stage 1 carry-overs and when each is due
+2026-10-19  1faa0e5  Deversatorg  docs(frontend): note the rebase onto main in the migration plan
+2026-10-19  42162c6  Deversatorg  ci(frontend): run lint with migration preparation checks
+2026-10-19  05a7d4b  Oleksandr Lehuienko  Merge pull request #27 from AlexandrGarkaviy/codex/sync-local-main-20261019
+2026-10-20  1474b8c  Deversatorg  refactor(frontend): music lane math out of legacy.js into shared/media
+2026-10-20  1f98f0d  Deversatorg  refactor(frontend): footage geometry, clock and keys out of legacy.js
+2026-10-20  f448968  Deversatorg  refactor(frontend): clip rules and refusal texts out of legacy.js
+2026-10-20  03816f2  Deversatorg  refactor(frontend): clip link checks and the clip store out of legacy.js
+2026-10-20  ea5c4a5  Deversatorg  docs(frontend): stage 2 review remarks for the next slices
+2026-10-20  b080704  Deversatorg  test(frontend): keep the legacy.js comparison stand in the repo
+2026-10-20  d3f78fb  Deversatorg  fix(frontend): keep --base and --strict-messages in the repro command
+2026-10-20  90e7f94  Deversatorg  test(api): fixtures for the clip delete, extend and replace routes
+2026-10-21  d483c2d  Deversatorg  refactor(frontend): clip delete, extend and replace requests to shared/api
+2026-10-21  73a4368  Deversatorg  docs(frontend): draft plan for stage 3, the run form in React
+2026-10-21  fa987f0  Deversatorg  test(api): fixtures for starting, watching and cancelling a run
+2026-10-21  25f7f49  Deversatorg  refactor(frontend): job start, state, active job and cancel to shared/api
+2026-10-21  560f653  Deversatorg  docs(frontend): review of stage 3 step b1 and what to fix before the form
+2026-10-21  2ecc283  Deversatorg  fix(frontend): start deadline covers the account, retry key survives 202
+2026-10-21  7ae62d4  Deversatorg  refactor(frontend): extract remaining run form requests (M02, P01, P05)
+2026-10-21  0c918cc  Deversatorg  test(frontend): add browser smoke and initial load baseline (stage 3 e0)
+2026-10-21  91a0dda  Deversatorg  refactor(frontend): extract run progress model (stage 3 v1)
+2026-10-21  1b9b0ba  Deversatorg  refactor(frontend): unify active job watch and recovery
+2026-10-21  835647a  Deversatorg  test(frontend): characterize legacy run flows in browser
+2026-10-22  1f958b9  Deversatorg  refactor(frontend): extract run form rules and start failures
+2026-10-22  1197b51  Deversatorg  refactor(frontend): share health state across run and layout
+2026-10-22  77dc3f2  Deversatorg  refactor(frontend): share platform and quota state for run form
+2026-10-22  6018a60  Deversatorg  feat(run): add opt-in React form shell and legacy switch
+2026-10-22  796a6e9  Deversatorg  feat(run): add controlled React source and settings panels
+2026-10-22  1341410  Deversatorg  feat(run): restore source and parameter parity in React form
+2026-10-22  7bffa5d  Deversatorg  feat(run): prepare guarded React job launch sequence
+2026-10-22  d969093  Deversatorg  fix(run): count dual-cut clips only when enabled
+2026-10-22  b18b3af  Deversatorg  feat(run): connect React launch and result flow
+2026-10-22  1537d75  Deversatorg  test(run): cover React conflict cancellation and account switch
+2026-10-22  b7019ad  Deversatorg  test(run): cover React polling failures and progress
+2026-10-22  b0c0878  Deversatorg  test(run): verify lost response retry and double click
+2026-10-23  ae82ade  Deversatorg  test(run): cover publishing and partial result in React form
+2026-10-23  9ca6ec5  Deversatorg  fix(run): restore responsive card layout and rollback coverage
+2026-10-23  f870457  Deversatorg  fix(run): place mode selector in parameter card
+2026-10-23  a6c179b  Deversatorg  fix(run): explain validation refusals in both forms
+2026-10-23  657ae51  Deversatorg  test(run): start dual-form browser acceptance suite
+2026-10-23  d3a882d  Deversatorg  test(run): recover accepted job after lost response
+2026-10-23  6ad6360  Deversatorg  test(run): cover Kick and YouTube across both forms
+2026-10-23  b952f73  Deversatorg  test(run): verify invalid flag and default rollback
+2026-10-23  3c86fd3  Deversatorg  test(run): verify finished recovery across both forms
+2026-10-23  3821e2e  Deversatorg  fix(run): include account check in launch deadline
+2026-10-23  e85b244  Deversatorg  test(run): verify status timers clean up in StrictMode
+2026-10-23  df8ad52  Deversatorg  test(run): verify store listener cleanup on remount
+2026-10-23  d9e9069  Deversatorg  test(run): capture production pilot API responses
+2026-10-23  69606f1  Deversatorg  test(run): capture production launch refusals
+2026-10-23  e0ab24c  Deversatorg  test(run): verify launch bodies against backend fixtures
+2026-10-23  afd41b1  Deversatorg  fix(run): translate missing form fields in React
+2026-10-23  a26fbdf  Deversatorg  test(run): share launch refusal checks across forms
+2026-10-23  25c5d6f  Deversatorg  test(run): share polling recovery checks across forms
+2026-10-23  babb1e2  Deversatorg  test(run): verify active recovery in both forms
+2026-10-23  124c82f  Deversatorg  test(run): share account-switch isolation checks
+2026-10-23  1246e79  Deversatorg  test(run): compare cancellation and partial outcomes across forms
+2026-10-23  dcdc8b3  Deversatorg  test(run): cover language changes across both forms
+2026-10-23  55bb955  Deversatorg  perf(run): load React form only when selected
+2026-10-23  2a913bb  Deversatorg  docs(run): record cold load after lazy form split
+2026-10-23  1437145  Deversatorg  perf(run): measure both form variants on cold load
+2026-10-24  336aa7b  Deversatorg  fix(run): retain recovered result after empty active-job check
+2026-10-24  f3372ed  Deversatorg  refactor(editor): share subtitle state model with legacy
+2026-10-24  9f7ffb3  Deversatorg  Move clip stage navigation state into React
+2026-10-24  38a1aaf  Deversatorg  Render clip subtitle controls with React
+2026-10-24  6c96a44  Deversatorg  Move clip playback lifecycle into editor controller
+2026-10-24  ea4e11d  Deversatorg  Serialize clip subtitle preview updates
+2026-10-24  59c1b9b  Deversatorg  Move clip title controls into React
+2026-10-24  5434071  Deversatorg  Move clip framing controls into React
+2026-10-24  6909202  Deversatorg  Move clip color controls into React
+2026-10-24  14ee5cf  Deversatorg  Move music catalog into React
+2026-10-24  4b82ae5  Deversatorg  Move selected music controls into React
+2026-10-24  bbeba97  Deversatorg  Move selected footage controls into React
+2026-10-24  c7a141a  Deversatorg  Move footage catalog into React
+2026-10-24  adb7169  Deversatorg  refactor(editor): move footage upload form into React
+2026-10-24  8f209e7  Deversatorg  fix(editor): keep footage import across card replacement
+2026-10-24  2e0ac3a  Deversatorg  refactor(editor): render footage composite controls in React
+2026-10-24  c120adc  Deversatorg  refactor(editor): move footage preview drawing into media adapter
+2026-10-24  4c13100  Deversatorg  test(editor): cover footage frame fallback
+2026-10-24  4edb39b  Deversatorg  refactor(editor): render clip version strip in React
+2026-10-24  306c2c9  Deversatorg  refactor(editor): render export controls in React
+2026-10-24  22e8e3f  Deversatorg  refactor(editor): render music lane controls in React
+2026-10-24  61a8a5a  Deversatorg  refactor(editor): isolate music playback lifecycle
+2026-10-24  bd76bd5  Deversatorg  refactor(editor): render clip header in React
+2026-10-24  685d149  Deversatorg  refactor(editor): render clip tabs in React
+2026-10-25  2dafd10  Deversatorg  perf(editor): load legacy editor on demand
+2026-10-25  eb9d5e7  Deversatorg  refactor(editor): extract music choice storage
+2026-10-25  4deefc2  Deversatorg  refactor(editor): move stage controls into React
+2026-10-25  5f9a17c  Deversatorg  refactor(editor): render clip extras in React
+2026-10-25  3ef9761  Deversatorg  docs: AI handoff entry point, branch map, dev guide and architecture overview
+2026-10-25  e04c28e  Deversatorg  refactor(editor): render clip media in React
+2026-10-25  cfdd601  Deversatorg  Clarify frontend build requirement for dev Compose
+2026-10-25  e95d5e2  Deversatorg  refactor(editor): share React clip rating across cards
+2026-10-25  f2f8f28  Deversatorg  refactor(editor): move color grade state into React store
+2026-10-25  9a56994  Deversatorg  refactor(editor): move framing state and request into modules
+2026-10-25  7276175  Deversatorg  refactor(editor): share retry-safe render transport
+2026-10-25  2870b76  Deversatorg  fix(editor): discard stale title render results
+2026-10-25  76d4a95  Deversatorg  refactor(editor): move subtitle selection into React store
+2026-10-25  2237994  Deversatorg  refactor(editor): extract baked decoration model
+2026-10-25  3436501  Deversatorg  refactor(editor): move subtitle preview coordination into adapter
+2026-10-25  063abf0  Deversatorg  refactor(editor): move title styling into React store
+2026-10-25  39b14aa  Deversatorg  refactor(editor): connect music selection to observable store
+2026-10-25  4ecb40c  Deversatorg  refactor(editor): move music catalog state into React controller
+2026-10-25  634f970  Deversatorg  refactor(editor): move footage selection into React store
+2026-10-25  a6c5304  Deversatorg  refactor(editor): move footage catalog into React panel
+2026-10-25  f71dc95  Deversatorg  refactor(editor): render versions inside React media
+2026-10-26  5ffa2e7  Deversatorg  refactor(editor): connect export controls to React store
+2026-10-26  8b71cea  Deversatorg  refactor(editor): share export filenames with React
+2026-10-26  27eb562  Deversatorg  refactor(editor): separate card state setup from markup
+2026-10-26  280c675  Deversatorg  refactor(editor): render clip card shell with React
+2026-10-26  28ae074  Deversatorg  refactor(editor): isolate clip card reconciliation
+2026-10-26  267c0b5  Deversatorg  refactor(results): render clip tiles with React
+2026-10-26  72ead6c  Deversatorg  fix(run): resolve recovered attempts and show terminal details
+2026-10-26  e18a290  Deversatorg  test(editor): restore slice 2 comparison harness
+2026-10-26  8432bc1  Deversatorg  fix(editor): retain render result across card replacement and sign-in
+2026-10-26  30d4456  Deversatorg  docs(editor): define stage 4 acceptance and bound test workers
+2026-10-26  51bfea9  Deversatorg  Merge branch 'feat/legacy-stage3' into codex/legacy-stage4
+2026-10-26  e112396  Deversatorg  fix(run): restore parent clips during active extension
+2026-10-26  17a5288  Deversatorg  Merge branch 'feat/legacy-stage3' into codex/legacy-stage4
+2026-10-27  65be195  Oleksandr Lehuienko  Merge pull request #28 from AlexandrGarkaviy/feat/legacy-migration
+2026-10-27  6afd634  Oleksandr Lehuienko  Merge pull request #29 from AlexandrGarkaviy/feat/legacy-stage2
+2026-10-27  5ab1692  Oleksandr Lehuienko  Merge pull request #30 from AlexandrGarkaviy/feat/legacy-stage3
+2026-10-27  74760ea  Oleksandr Lehuienko  Merge pull request #31 from AlexandrGarkaviy/codex/legacy-stage4
+2026-10-26  53f8235  Deversatorg  refactor(editor): mount card panels as islands of the card root
+2026-10-26  695409c  Deversatorg  fix(editor): drop cached subtitle tracks when the account changes
+2026-10-26  5891a1b  Deversatorg  fix(clips): drop pending deletions when the account changes
+2026-10-26  0502e01  Deversatorg  fix(editor): reconcile the active version after a lost switch reply
+2026-10-26  23e48a4  Deversatorg  fix(clips): send one replace request per double click
+2026-10-26  b7be32c  Deversatorg  test(frontend): give the slice 5 comparison stand the new page state
+2026-10-26  228778d  Deversatorg  refactor(clips): draw add placeholders as React tiles from data
+2026-10-26  bdcb397  Deversatorg  test(api): fixtures for the free moments route
+2026-10-26  abcd777  Deversatorg  refactor(clips): render the free moments panel with React
+2026-10-26  d5b2cb6  Deversatorg  refactor(clips): render the verdict and deck notes with React
+2026-10-26  b4fdcbc  Deversatorg  refactor(clips): render bottom messages with React
+2026-10-26  6c9a5dd  Deversatorg  refactor(editor): keep active clip file links in shared store
+2026-10-26  5bc4cc7  Deversatorg  fix(editor): refresh links when a clip card is replaced
+2026-10-26  28b3148  Deversatorg  refactor(editor): subscribe clip header to file links
+2026-10-26  1b89aa7  Deversatorg  fix(editor): discard cards when switching jobs
+2026-10-26  36faff1  Deversatorg  test(run): wait for cancellation refusal before retry
+2026-10-26  8458640  Deversatorg  test(run): guard clip visibility through cancellation
+2026-10-26  34d5f5e  Deversatorg  test(editor): advance clip deletion with browser clock
+2026-10-27  8277629  Deversatorg  refactor(editor): keep the clip title in a store instead of the input value
+2026-10-27  1f9db96  Deversatorg  refactor(editor): draw the title overlay from the title store
+2026-10-27  7febab3  Deversatorg  test(editor): capture title overlay behavior before React migration
+2026-10-27  65e3560  Deversatorg  refactor(editor): let React own the title overlay view
+2026-10-27  8f22b6c  Deversatorg  fix(editor): update title overlay after late style metadata
+2026-10-27  8da1f87  Deversatorg  test(editor): wait for twin title state instead of reading it at once
+2026-10-27  0f48b2d  Deversatorg  test(run): allow scheduled active job rechecks in recovery scenario
+2026-10-27  305865f  Deversatorg  docs(audits): add stage 2-3 reviews and the production compatibility audit
+2026-10-27  6c6cfbf  Oleksandr Lehuienko  Merge pull request #32 from AlexandrGarkaviy/legacy-react/stage4-continued
+2026-10-27  b492309  Deversatorg  test(editor): record shared title preset behavior
+2026-10-27  62c2c00  Deversatorg  refactor(editor): subscribe title panels to saved presets
+2026-10-27  272087b  Deversatorg  fix(editor): refresh title presets after cross-tab storage changes
+2026-10-27  1ecbe06  Deversatorg  test(editor): record title profile in burn request
+2026-10-27  bbf7d69  Deversatorg  refactor(editor): keep clip title profile in card store
+2026-10-27  72ce503  Deversatorg  fix(editor): read the manual crop source from the server for signed clips
+2026-10-27  465d055  Deversatorg  refactor(editor): key frame panel helpers by the card
+2026-10-27  ef0b401  Deversatorg  test(api): capture framing render responses
+2026-10-27  4a1ea6e  Deversatorg  test(editor): cover framing render outcomes in browser
+2026-10-27  6733521  Deversatorg  refactor(editor): move framing render orchestration
+2026-10-27  5955033  Deversatorg  test(editor): reject stale framing results for replaced cards
+2026-10-27  a64ea06  Deversatorg  test(editor): record color version and late metadata behavior
+2026-10-28  7e05536  Deversatorg  test(editor): assert baked color and stabilize intro timing
+2026-10-28  e666107  Deversatorg  test(editor): freeze intro clock while asserting paired title
+2026-10-28  c3f6317  Deversatorg  fix(editor): refresh color for replaced and restored clips
+2026-10-28  637bd67  Deversatorg  fix(run): reuse active discovery until scheduled recheck
+2026-10-28  45cbb80  Deversatorg  fix(editor): initialize color when metadata arrives late
+2026-10-28  2b4bb4f  Deversatorg  test(run): await parent result before asserting restored clips
+2026-10-28  7fbe951  Deversatorg  refactor(editor): extract color state and version grade
+2026-10-28  6a9ad9b  Deversatorg  fix(editor): declare baked color preview input type
+2026-10-28  899ccb3  Deversatorg  refactor(editor): key color bridges by card
+2026-10-28  7ac921a  Deversatorg  test(editor): expose missing title controls after late metadata
+2026-10-28  5567115  Deversatorg  fix(editor): mount title controls after late metadata
+2026-10-28  1fc240c  Deversatorg  test(editor): preserve video playback through color edits
+2026-10-28  398bdb2  Deversatorg  refactor(editor): let React own video color filter
+2026-10-28  511c04b  Deversatorg  test(editor): expose blank title panel after metadata failure
+2026-10-28  3ac8902  Deversatorg  fix(editor): explain missing title style settings
+2026-10-28  402052c  Deversatorg  test(editor): clear color preview in history slice
+2026-10-28  30f6c3a  Deversatorg  test(editor): record color filter in footage canvas
+2026-10-28  b23b36c  Deversatorg  refactor(editor): share color filter with footage canvas
+2026-10-28  a72ec78  Deversatorg  test(editor): retain color baseline through list renders
+2026-10-28  418bce5  Deversatorg  test(editor): retain footage canvas color through list renders
+2026-10-28  b0e5799  Deversatorg  test(editor): expect paused footage canvas to follow color edits
+2026-10-28  2b4210d  Deversatorg  fix(editor): redraw paused footage frame after color edits
+2026-10-28  b1be9eb  Deversatorg  refactor(editor): move color edits and pair sync into actions
+2026-10-27  17bc7f1  Deversatorg  test(editor): record music and footage burn payload behavior
+2026-10-28  debfb3a  Deversatorg  test(api): capture footage and music responses
+2026-10-28  4b5338f  Deversatorg  test(editor): pin late footage upload replies
+2026-10-28  6addb58  Deversatorg  fix(music): port the hidden music catalog from production and keep stale picks out
+2026-10-28  d8815e5  Deversatorg  refactor(footage): move prepare and delete requests to shared/api
+2026-10-28  eeee9c9  Deversatorg  test(footage): record library teaser hover and focus behavior
+2026-10-28  c1bbc43  Deversatorg  refactor(footage): let the library tile own its teaser video
+2026-10-28  5739ef0  Deversatorg  docs(migration): state music pilot flags and fixture count
+2026-10-28  0087e66  Deversatorg  test(editor): cover pointer gestures in music lane
+2026-10-28  c0e1c76  Deversatorg  refactor(editor): move music lane controls into React
+2026-10-28  fa3171b  Deversatorg  docs(migration): audit version step and music lane inputs
+2026-10-28  f484eb0  Deversatorg  test(editor): expose stale version after clip undo
+2026-10-28  3b0bfef  Deversatorg  fix(editor): refresh version state for fresh clips
+2026-10-28  e95edd7  Deversatorg  fix(editor): match fresh twin version to server file
+2026-10-28  aa528fc  Deversatorg  test(api): capture clip version endpoint responses
+2026-10-28  36fac6d  Deversatorg  refactor(editor): key version bridges by card
+2026-10-28  498e1ec  Deversatorg  refactor(editor): move the version switch request to shared/api
+2026-10-28  3012ac8  Deversatorg  docs(migration): map the export step
+2026-10-28  e7b56d2  Deversatorg  docs(migration): record the owner's download decisions for P12
+2026-10-28  cda1a13  Deversatorg  test(export): record download, refusal, burn-and-download and source behavior
+2026-10-28  15ce1be  Deversatorg  test(export): burn all renders only clips with unburned edits
+2026-10-28  036bc6c  Deversatorg  test(api): capture export route fixtures
+2026-10-28  135be3e  Deversatorg  feat(api): accept download filename for signed links
+2026-10-28  24b45fd  Deversatorg  test(api): capture named download response
+2026-10-28  86b6dde  Deversatorg  fix(export): download through browser without blob copies
+2026-10-28  8542e57  Deversatorg  fix(api): ignore dot-only download names
+2026-10-28  b57d562  Deversatorg  test(export): expose inline fallback after download-link failure
+2026-10-28  928d338  Deversatorg  fix(export): stop on failed signed download link
+2026-10-28  00ef931  Deversatorg  test(api): capture dot-only download name fallback
+2026-10-28  6649d55  Deversatorg  test(export): expose a failed Range check that blocks the download
+2026-10-28  a137ef2  Deversatorg  fix(export): let the browser download when the Range check itself fails
+2026-10-29  c372b58  Deversatorg  refactor(export): move download and batch actions out of legacy
+2026-10-29  22e54c1  Deversatorg  test(export): expose document download handler scope error
+2026-10-29  924e629  Deversatorg  fix(export): bind document download handler to active editor
+2026-10-29  a35afa0  Deversatorg  test(ui): read the clip card markup that moved to React
+2026-10-29  8a9bc42  Deversatorg  feat(pilot): publish clips durably outside the GPU worker
+2026-10-29  1f8149c  Deversatorg  Merge branch 'legacy-react/stage4-ci-sources' into integrate/production-v1.0
+2026-10-29  10247ca  Deversatorg  merge(production): join pilot server with React migration
+2026-10-29  33baecc  Deversatorg  test(ci): retain React migration checks during pilot integration
+2026-10-29  5461a6d  Deversatorg  test(account): restore cross-tab session browser gate
+2026-10-29  62c8bb8  Deversatorg  test(account): restore profile session contracts in CI
+2026-10-29  f9ab247  Deversatorg  docs(integration): record account validation results
+2026-10-29  a1c3dfa  Deversatorg  docs(integration): mark old run form account boundary
+2026-10-29  a447883  Deversatorg  fix(render): classify unavailable and lost poll results
+2026-10-29  c8c6abb  Deversatorg  feat(render): show queued progress from shared polling
+2026-10-29  9d211e1  Deversatorg  fix(render): bound request and identity deadlines
+2026-10-29  b2623ed  Deversatorg  docs(merge): account for server render safeguards
+2026-10-29  856bca0  Deversatorg  fix(editor): bound clip title before render
+2026-10-29  7cb2ce4  Deversatorg  fix(run): explain lost queued jobs
+2026-10-29  c7f0efb  Deversatorg  fix(render): explain queue admission refusals
+2026-10-29  cf4928e  Deversatorg  docs(merge): record remaining durable clip operation client work
+2026-10-29  f7ca1cd  Deversatorg  fix(clips): replay accepted clip operations safely
+2026-10-29  ffa8b08  Deversatorg  test(render): cover title burn queue refusals
+2026-10-29  7f5e85c  Deversatorg  feat(run): show W01 publication in the React status panel
+2026-10-29  9a4ddcc  Deversatorg  fix(run): bound React job polling and launch recovery reads
+2026-10-29  ee03464  Deversatorg  fix(run): drive the active job notice from the shared run store
+2026-10-29  4f81add  Deversatorg  feat(run): restore history retry settings in the React form
+2026-10-29  b6e2d52  Deversatorg  fix(run): explain paused or unhealthy service in the React form
+2026-10-29  1c0c288  Deversatorg  docs(merge): account for remaining portion 4 production commits
+2026-10-29  13372c2  Deversatorg  test(run): keep saved clips of a failed run visible in the React form
+2026-10-30  3df7fb1  Deversatorg  feat(run): make the React run form the default
+2026-10-30  48777fa  Deversatorg  test(run): cover history retry on the default React form end to end
+2026-10-30  0ade8f9  Deversatorg  fix(run): restore Kick runs from history in the React form
+2026-10-30  05383a7  Deversatorg  fix(run): use production texts for pilot pause and launch queue refusals
+2026-10-30  e746b99  Deversatorg  fix(run): apply plan limits to the React form fields
+2026-10-30  67f76be  Deversatorg  fix(run): keep a confirmed pause when a health reply is unconfirmed
+2026-10-30  d7460ec  Deversatorg  fix(run): tell an unverified user to confirm email in the YouTube preview
+2026-10-30  cfed7cc  Deversatorg  fix(run): survive an incomplete quota reply in the React form
+2026-10-30  7ff6984  Deversatorg  fix(run): re-read the account when run polling gets a 401
+2026-10-30  8b36f89  Deversatorg  fix(results): drop the previous run's plot when results reset
+2026-10-30  1f7d0ef  Deversatorg  test(pilot): run production's invited pilot journey on the React form
+2026-10-30  349761f  Deversatorg  test(editor): wait for each framing poll before advancing the clock again
+2026-10-30  05112a8  Deversatorg  feat(editor): restore a clip to its original video, as production does
+2026-10-30  e2e2843  Deversatorg  feat(subtitles): preview over footage and fall back to a server frame
+2026-10-30  7710313  Deversatorg  fix(footage): explain refusals and a dropped upload, show the own-file limits
+2026-10-30  701d091  Deversatorg  fix(media): retry expired links after failures and sign in on a 401 download
+2026-10-30  c20d1e6  Deversatorg  docs(merge): record portion 5 editor and media port
+2026-10-30  b332d52  Deversatorg  ci: name the three production Node contracts that stay off and their replacements
+2026-10-30  e1033e4  Deversatorg  test(browser): answer subtitle frame fallback requests in the harness
+2026-10-30  166b541  Deversatorg  fix(i18n): settle the translation keys both lines changed
+2026-10-30  53e3a8b  Deversatorg  test(beta): give fixture clips a retention expiry, as publication does
+2026-10-30  9723a75  Deversatorg  fix(run): restore a Twitch clip run in clip mode from history
+2026-10-30  7350205  Oleksandr Lehuienko  Merge pull request #33 from AlexandrGarkaviy/legacy-react/stage4-ci-sources
+2026-10-30  62db0e2  Oleksandr Lehuienko  Merge pull request #34 from AlexandrGarkaviy/legacy-react/stage4-title-frame
+2026-10-30  ea717d6  Oleksandr Lehuienko  Merge pull request #35 from AlexandrGarkaviy/legacy-react/stage4-color
+2026-10-30  1c62a3e  Oleksandr Lehuienko  Merge pull request #36 from AlexandrGarkaviy/legacy-react/stage4-music-footage
+2026-10-30  6619276  Oleksandr Lehuienko  Merge pull request #37 from AlexandrGarkaviy/legacy-react/stage4-versions
+2026-10-30  8a8c17a  Oleksandr Lehuienko  Merge pull request #38 from AlexandrGarkaviy/legacy-react/stage4-export
+2026-10-30  a1b58b9  Oleksandr Lehuienko  Merge pull request #39 from AlexandrGarkaviy/integrate/production-v1.0
+2026-11-02  a39fd18  Deversatorg  Dev stack after the production merge: module mounts, update steps, handoff
+2026-11-02  5837302  Deversatorg  Review of merge portions 4-7: name the pause on version switch and restore
+2026-11-02  c3ccafa  Deversatorg  Handoff: portions 4-7 reviewed on 2026-11-02
+2026-11-02  2f07510  Deversatorg  Chat scan: keep intervals after the first checkpoint (coverage ~10%)
+2026-11-02  88f6871  Deversatorg  Fix: clearing a React node root from another root's effect
+2026-11-02  70852ca  Deversatorg  Fix: delete, add and replace were missing on the default run form
+2026-11-02  8b348c5  Deversatorg  Stage 5.1: editor, export and media scenarios start runs on the default form
+2026-11-02  973e1f4  Deversatorg  Stage 5.1 follow-up: read the deck in one page turn
+2026-11-02  70a5209  Deversatorg  Stage 5.2: one entry point to the clip editor (editorHost)
+2026-11-02  0364866  Deversatorg  WIP stage 5.3: remove the old run form (not verified, compare stand pending)
+2026-11-02  164edef  Deversatorg  Stage 5.3: finish removing the old run form
+2026-11-02  d45a917  Deversatorg  Stage 5.4a: peak chart calculations move to features/clips/peakChart.ts
+2026-11-02  1099db6  Deversatorg  Stage 5.4: peak chart browser scenario, recorded on the old code
+2026-11-02  6f5a11f  Deversatorg  Stage 5.4b: the peak chart is a React component
+2026-11-02  a8fed7a  Deversatorg  Stage 5.5a: deck model moves to features/clips/deckModel.ts
+2026-11-02  30c0c39  Deversatorg  Stage 5.5: clip deck browser scenario, recorded on the old code
+2026-11-02  f58881c  Deversatorg  Deck scenario: check the closed tile's flash on its own
+2026-11-02  b8204f2  Deversatorg  Stage 5.5b: the clip deck is a React component
+2026-11-02  f9772c3  Deversatorg  Fix: a clip window reopened right after closing closed itself again
+2026-11-02  16b7058  Deversatorg  Stage 5.5v: clip deletion with undo as a module
+2026-11-02  f846696  Deversatorg  Fix: resend check follows the run form to React
+2026-11-02  efe055a  Deversatorg  Merge branch 'legacy-react/stage5-3-remove-old-form' into legacy-react/stage5-4-moments
+2026-11-02  d1cd892  Deversatorg  Merge branch 'legacy-react/stage5-4-moments' into legacy-react/stage5-5-deck
+2026-11-03  5c1da1e  Deversatorg  Stage 5.5 extension scenario recorded on the old code
+2026-11-03  ec4025d  Deversatorg  Stage 5.5g: clip extension and replace as a module
+2026-11-03  fe9a9d4  Deversatorg  Stage 5.5d: clip rating on React
+2026-11-03  488120c  Deversatorg  Stage 5.6.1: clip card model and tabs on React
+2026-11-03  745f9b3  Deversatorg  Stage 5.6.2: title burn and the batch button as modules and React
+2026-11-03  bf31cb3  Deversatorg  Stage 5.6.3: version switch and restore as a module, restore button on React
+2026-11-03  231caca  Deversatorg  Stage 5.6.4: frame render as a module, frame width measured by ClipMedia
+2026-11-03  0a3b64c  Deversatorg  Stage 5.6.5a: title, colour and frame panels drawn by the card
+2026-11-03  5e0100b  Deversatorg  Stage 5.6.5b: subtitle panel drawn by the open card
+2026-11-03  e7f4a0d  Deversatorg  Stage 5.6.5b: subtitle scenario checks the note's presence, not its words
+2026-11-03  e55613d  Deversatorg  Stage 5.6.5c: music tab drawn by the card
+2026-11-03  6fbb94f  Deversatorg  Stage 5.6.5d: footage tab drawn by the card
+2026-11-04  3f0cfeb  Deversatorg  Stage 5.6.5b: pin the subtitle note to each preview outcome
+2026-11-04  f21b68a  Deversatorg  test(editor): record retained card refresh before React ownership
+2026-11-04  00885ab  Deversatorg  test(editor): require retained card panels to refresh
+2026-11-04  48c1571  Deversatorg  refactor(editor): let clip card own header extras and vote
+2026-11-04  b87db29  Deversatorg  test(editor): expose retained card media mismatch
+2026-11-04  677f818  Deversatorg  fix(editor): keep retained card media orientation stable
+2026-11-04  7e33ecb  Deversatorg  test(run): await retry response before counting posts
+2026-11-04  99d4c2d  Deversatorg  test(editor): capture player source and burn result before media transfer
+2026-11-04  fbd0eb3  Deversatorg  test(editor): require coherent late vertical media on retained card
+2026-11-04  d8f1392  Deversatorg  test(editor): require coherent vertical state after burn
+2026-11-04  a7c7526  Deversatorg  refactor(editor): move player and footage media into card root
+2026-11-04  5fd8222  Deversatorg  test(browser): match vertical frame and await accepted launch
+2026-11-04  91e7743  Deversatorg  test(editor): preserve playback when server catches up after burn
+2026-11-04  a021566  Deversatorg  fix(editor): keep playback when job snapshot follows a burn
+2026-11-04  c98e3e3  Deversatorg  test(editor): record export controls before card ownership
+2026-11-04  024a480  Deversatorg  test(editor): require export controls in card root
+2026-11-05  c7379c1  Deversatorg  refactor(editor): render export controls in clip card root
+2026-11-05  5751acf  Deversatorg  test(editor): expose export state lost on card replacement
+2026-11-05  fcf2802  Deversatorg  test(editor): expose stale media during card replacement
+2026-11-05  c9ba957  Deversatorg  fix(editor): retain replacement card export state
+2026-11-05  4acf3ff  Deversatorg  fix(editor): clear outgoing media before replacement mount
+2026-11-05  248c0ab  Deversatorg  fix(editor): close replaced export menu and weaken card owners
+2026-11-05  73600f2  Deversatorg  test(editor): record styled title burn payload before extraction
+2026-11-05  377cda4  Deversatorg  refactor(editor): build title burn payload in clip editor module
+2026-11-05  954b38c  Deversatorg  test(editor): save tab-clear browser baseline to file
+2026-11-05  596cc33  Deversatorg  refactor(editor): move tab clear actions out of legacy
+2026-11-05  a247d59  Deversatorg  test(editor): cover music tab clear in browser
+2026-11-05  9a6aedc  Deversatorg  test(editor): define history open lifecycle contract
+2026-11-05  2b5894e  Deversatorg  refactor(editor): own pending history opens outside legacy
+2026-11-05  090a654  Deversatorg  test(editor): preserve long operations across dialog close
+2026-11-05  1e40522  Deversatorg  refactor(editor): keep long operations in page provider
+2026-11-05  728f28e  Deversatorg  fix(editor): reject rebinding page operation provider
+2026-11-05  6bb5305  Deversatorg  test(editor): record result and open-card reset lifecycle
+2026-11-05  2997452  Deversatorg  test(editor): move history race cases to history controller
+2026-11-05  18f3549  Deversatorg  refactor(editor): own results and selection in page provider
+2026-11-05  5e3ae68  Deversatorg  test(browser): bound cleanup of owned browser and Vite processes
+2026-11-05  1cb89ba  Deversatorg  test(editor): deliver replacement snapshots through run watcher
+2026-11-05  21cc97c  Deversatorg  fix(editor): isolate card media across page hosts
+2026-11-05  b4bda7f  Deversatorg  test(editor): follow provider ports in legacy checks
+2026-11-07  dbdb47e  Deversatorg  fix(beta): keep ready Twitch clips out of the training set, resolve who picked late votes
+2026-11-09  9c2b739  Deversatorg  refactor(editor): scope legacy page listeners and remove window test bridges
+2026-11-09  12e34da  Deversatorg  test(editor): await the second history snapshot before asserting
+2026-11-09  dd043c3  Deversatorg  refactor(editor): let page provider own the lazy editor runtime
+2026-11-10  2a16906  Deversatorg  docs(editor): record stage 5 provider home load measurement
+2026-11-10  c9a6af6  Deversatorg  refactor(editor): remove unused legacy music wrappers
+2026-11-10  d7ba8df  Deversatorg  test(editor): capture run snapshot across history navigation
+2026-11-10  066bf7d  Deversatorg  refactor(clips): move tile model out of legacy page
+2026-11-10  b9d2183  Deversatorg  test(editor): prove later run snapshot reaches retained card
+2026-11-10  faf2aa3  Deversatorg  test(editor): count single run poller after history return
+2026-11-10  2353587  Deversatorg  test(run): require page-owned editor run snapshot
+2026-11-10  398dfac  Deversatorg  refactor(run): add page-owned editor snapshot boundary
+2026-11-10  72b633b  Deversatorg  test(editor): count run polls per interval after history return
+2026-11-10  86cc916  Deversatorg  refactor(run): keep page job and clip list in the provider snapshot
+2026-11-10  b33a1f6  Deversatorg  refactor(run): move run reply handling out of the legacy page
+2026-11-10  f5d2dde  Deversatorg  refactor(editor): one source for the stage order and the open card
+2026-11-10  8a7eb51  Deversatorg  refactor(editor): move stage open, close and stepping into a controller
+2026-11-10  4e02252  Deversatorg  refactor(clips): keep the settled run's flags in one store
+2026-11-10  8b706a6  Deversatorg  test(ui): point Python source checks at the React form and moved modules
+2026-11-10  72ec3b7  Deversatorg  refactor(clips): move the free moments panel into a controller
+2026-11-10  c545a34  Deversatorg  refactor(clips): route set management clicks through React handlers
+2026-11-11  befe4b5  Deversatorg  refactor(stage): ask the stage controller where the window goes on delete and replace
+2026-11-11  c876317  Deversatorg  refactor(clips): the toast container lives in toastHost
+2026-11-11  a9cf002  Deversatorg  refactor(clips): move rating page adapter out of legacy
+2026-11-11  4ab215f  Deversatorg  Merge branch 'fix/chat-cache-intervals' into integrate/stage5-beta
+2026-11-11  2b32991  Deversatorg  Merge branch 'fix/dev-stack-after-production-merge' into integrate/stage5-beta
+2026-11-11  b646351  Deversatorg  Merge branch 'fix/beta-ready-clips-pick-source' into integrate/stage5-beta
+2026-11-11  84b5eb7  Deversatorg  refactor(clips): move extension page decisions and shared clip store
+2026-11-11  92de48e  Deversatorg  merge(fix): name the 503 reason after a lost switch or restore, on the stage 5 modules
+2026-11-11  8496a86  Deversatorg  test(clips): load page operation module in rules comparison
+2026-11-10  0d0c0fd  Deversatorg  test(ui): point Python source checks at the React form and moved modules
+2026-11-11  904a653  Deversatorg  test(ui): keep the stage 5 names in the Python source checks
+2026-11-11  81c4fa7  Deversatorg  test(browser): the restore hint after a lost 500 is the server's code
+2026-11-11  8004c56  Deversatorg  docs(clips): describe moved page adapters and store lifetime
+2026-11-11  b81f649  Deversatorg  refactor(editor): title style actions move to titleStyleActions
+2026-11-11  2bf0dc8  Deversatorg  refactor(editor): title text input and Enter move to titleTextActions
+2026-11-11  042b9e8  Deversatorg  test(twitch): keep the clip-source temp folders out of the tests directory
+2026-11-11  15a308e  Deversatorg  refactor(editor): move color page effects into feature module
+2026-11-11  1316034  Oleksandr Lehuienko  Merge pull request #50 from AlexandrGarkaviy/integrate/stage5-beta
+2026-11-11  5031610  Deversatorg  refactor(editor): decor-vs-file and download button move to decorActions
+2026-11-11  3169236  Deversatorg  refactor(editor): move framing and version page links into feature modules
+2026-11-11  257dcdb  Deversatorg  refactor(editor): subtitle card glue moves to subtitleCardActions
+2026-11-11  95622b3  Deversatorg  refactor(editor): move music page actions out of legacy
+2026-11-11  88cf6f7  Deversatorg  fix(editor): keep music burn port available during startup
+2026-11-11  1bafa9e  Deversatorg  fix(editor): expose music burn flag to export summary
+2026-11-11  7e5bb43  Deversatorg  refactor(editor): footage pick actions move to footagePickActions
+2026-11-11  5d5ac2d  Deversatorg  refactor(editor): footage prepare, delete, settle and clean source move to footageFileActions
+2026-11-11  2616b44  Deversatorg  refactor(legacy): drop the dead run note, reveal tab handler and blank runs
+2026-11-11  44d27a6  Deversatorg  test(account): read run note keys from StatusPanel
+2026-11-11  ea9d256  Deversatorg  refactor(editor): one list of card stores to clear on a new run or job
+2026-11-11  a3148f7  Deversatorg  refactor(editor): move clip links and title page logic
+2026-11-12  0ec862a  Deversatorg  refactor(editor): move card model and state wiring
+2026-11-12  c648920  Deversatorg  refactor(clips): the clip count in the section head is React
+2026-11-12  f719de4  Deversatorg  refactor(clips): move delete page decisions from legacy
+2026-11-12  3cf9df4  Deversatorg  refactor(clips): move extension page decisions from legacy
+2026-11-12  b209546  Deversatorg  refactor(clips): move manage rules and moments view
+2026-11-12  c0ad101  Deversatorg  refactor(clips): move toast and delete refusal from legacy
+2026-11-12  4ca3ddc  Deversatorg  test(compare): retarget clip mutations to page modules
+2026-11-12  24007c4  Deversatorg  refactor(clips): the run verdict above the deck is React
+2026-11-12  ca71682  Deversatorg  test(editor): record stage manage buttons through replacement
+2026-11-12  b17462b  Deversatorg  refactor(editor): render stage manage controls from page state
+2026-11-12  763f896  Deversatorg  refactor(editor): the page starts through editorPage.startEditorPage
+2026-11-12  d5ec616  Deversatorg  refactor(editor): move page effects out of legacy assembly
+2026-11-12  1fb326d  Deversatorg  refactor(editor): the page entry assembles card actions and binds results
+2026-11-12  ad5d4b2  Deversatorg  refactor(editor): assemble page actions before legacy wiring
+2026-11-12  213e1aa  Deversatorg  refactor(editor): the page entry assembles the rest of the card actions
+2026-11-12  8964661  Deversatorg  refactor(editor): card tabs, panels and the tab clear leave legacy.js
+2026-11-12  e1810fd  Deversatorg  refactor(editor): move result layout into page module
+2026-11-12  8a58d70  Deversatorg  test(legacy): load deck model directly after result split
+2026-11-12  64114ce  Deversatorg  style(editor): trim extracted result module
+2026-11-12  5e526b6  Deversatorg  refactor(editor): page text, results view and card helpers leave legacy.js
+2026-11-12  61fe4f6  Deversatorg  test(profile): give the stop tests room for the first lazy page render
+2026-11-12  ffbb605  Deversatorg  refactor(editor): move history opening and command binding into page modules
+2026-11-12  c2846a9  Deversatorg  refactor(editor): move page clip management into its own module
+2026-11-12  ecac0c7  Deversatorg  refactor(editor): keep clip manage service flag with the page
+2026-11-12  f608ea6  Deversatorg  test(legacy): load clip rules directly after page manage split
+2026-11-12  d96b684  Deversatorg  fix(editor): hand the results view the manage module's syncManage and closeMoments
+2026-11-12  7f22667  Deversatorg  refactor(editor): the page is wired by editorPageWiring, not legacy.js
+2026-11-12  c64a32a  Deversatorg  test(editor): Vitest catches what only the compare stand caught
+2026-11-12  ca7d7f4  Deversatorg  test(editor): clip delete and extension scenarios run on the page modules
+2026-11-12  15ff836  Deversatorg  test(editor): the result layout test provides the card results module
+2026-11-12  59029bb  Deversatorg  refactor(editor): remove legacy.js, its vm tests and the compare stand
+2026-11-12  0d5c9db  Deversatorg  refactor(editor): name the late slots and the editor entry after what they are
+2026-11-12  7bb0193  Deversatorg  test(browser): the run form counts editor loads by editorPage.ts
+2026-11-12  5d3f5ae  Deversatorg  fix(editor): a disposed page lets go of the chart and burn-all ports
+2026-11-12  8e6cacc  Deversatorg  fix(quota): a plan refusal without its number reads without it
+2026-11-12  26d2c3c  Deversatorg  fix(quota): clip counts in plan refusals must be numbers
+2026-11-12  dee384b  Deversatorg  Update editor ownership comments after legacy removal
+2026-11-12  45fc28c  Deversatorg  test(editor): catch extension poller after late page disposal
+2026-11-12  e80d010  Deversatorg  fix(editor): stop extension polling when page is disposed
+2026-11-12  fe3fae7  Deversatorg  test(run): count one job request per polling interval
+2026-11-12  0fe1752  Deversatorg  test(editor): count extension request after page handoff
+2026-11-12  753d644  Deversatorg  test(editor): guard history opening and extension polling
+2026-11-12  171d51c  Deversatorg  build(measure): support active-job editor load sample
+2026-11-12  77ddebd  Deversatorg  docs(measure): record stage 6.6 home and editor load
+2026-11-12  13b4680  Deversatorg  docs(measure): compare editor load with stage 5.7
+2026-11-12  6b78dfe  Deversatorg  test(editor): expose stale title metadata after page disposal
+2026-11-12  7d869e0  Deversatorg  fix(editor): ignore title metadata after page disposal
+2026-11-12  1033bed  Deversatorg  test(render): expose polling after editor page release
+2026-11-12  e4844d3  Deversatorg  fix(editor): stop render polling when page is released
+2026-11-12  ad4e461  Deversatorg  test(editor): expose page audio and late music flags after disposal
+2026-11-12  a6dd428  Deversatorg  fix(editor): stop page music and ignore late catalog updates
+2026-11-12  168352a  Deversatorg  test(editor): expose delayed delete after page disposal
+2026-11-12  eefea32  Deversatorg  fix(editor): cancel unsent clip deletion on page disposal
+2026-11-12  17680a6  Deversatorg  test(editor): expose toasts surviving page disposal
+2026-11-12  e131941  Deversatorg  fix(editor): remove page toasts and timers on disposal
+2026-11-12  a86e988  Deversatorg  test(editor): expose active video after page disposal
+2026-11-12  e52a741  Deversatorg  fix(editor): release active video on page disposal
+2026-11-12  149564f  Deversatorg  test(editor): expose footage callbacks after page disposal
+2026-11-12  99f3c15  Deversatorg  fix(editor): ignore footage replies after page disposal
+2026-11-12  7cbaaac  Deversatorg  test(editor): expose burn ticker after page disposal
+2026-11-13  e4628ff  Deversatorg  fix(landing): sections fade in without the clip editor
+2026-11-13  5cadaaf  Deversatorg  fix(editor): stop burn ticker when page is released
+2026-11-13  51ef4ab  Deversatorg  test(editor): require queued delete to send on page disposal
+2026-11-13  a552fbb  Deversatorg  fix(editor): send pending deletes once when page closes
+2026-11-13  43ada52  Deversatorg  test(editor): expose stale batch result across page disposal
+2026-11-13  fcbba2e  Deversatorg  fix(editor): isolate batch burn state by page owner
+2026-11-13  cf75934  Deversatorg  test(editor): expose late extension replies after page disposal
+2026-11-13  04bea3d  Deversatorg  fix(editor): silence in-flight extension replies after page disposal
+2026-11-13  11a5848  Deversatorg  test(editor): expose late music shape after page disposal
+2026-11-13  dff295e  Deversatorg  fix(editor): ignore late music shape after page disposal
+2026-11-13  8f981ef  Deversatorg  test(editor): expose late footage file effects after page disposal
+2026-11-13  e69a0b1  Deversatorg  test(editor): catch late rating touching next page
+2026-11-13  77f4a64  Deversatorg  fix(editor): silence late page responses and ratings
+2026-11-13  c95e568  Deversatorg  test(editor): catch late version reply after page dispose
+2026-11-13  b6e0f70  Deversatorg  fix(editor): ignore version replies after page release
+2026-11-13  ba2a486  Deversatorg  test(editor): catch late framing reply after page dispose
+2026-11-13  456ff40  Deversatorg  test(editor): catch late moments and download feedback after dispose
+2026-11-13  5a450d5  Deversatorg  fix(editor): ignore framing result after page release
+2026-11-13  f385c44  Deversatorg  fix(editor): release moments and silence old download feedback
+2026-11-13  73d2bc6  Deversatorg  docs(stage6): describe current editor page ownership
+2026-11-13  5ef48ed  Deversatorg  docs(stage6): name current owners in test comments; i18n size
+2026-11-13  94925c1  Deversatorg  merge: bring main beta fixes into stage 6
+2026-11-14  8ab4679  Deversatorg  fix(footage): read uploads only as video or image, only from disk
+2026-11-14  84035d3  Deversatorg  test(quota): expose empty source window billing and selection
+2026-11-14  b6fefc9  Deversatorg  fix(quota): reject empty highlight windows before enqueue
+2026-11-14  ab97bb9  Deversatorg  test(admission): reproduce pool exhaustion under start lock
+2026-11-14  42bd868  Deversatorg  fix(admission): avoid nested database leases and bound pool waits
+2026-11-14  33fd3d5  Deversatorg  test(quota): supply metadata for synthetic API sources
+2026-11-14  8431e03  Deversatorg  test(jobs): hide partial clips when run fails
+2026-11-14  ecf2059  Deversatorg  fix(jobs): hide clips from failed runs
+2026-11-14  deaad32  Deversatorg  test(youtube): keep full clips at replay window edge
+2026-11-14  eb9c821  Deversatorg  fix(youtube): preserve clip length at source window end
+2026-11-14  3775099  Deversatorg  test(admission): expired key lock must not mask response
+2026-11-14  e64eecb  Deversatorg  fix(admission): tolerate expired idempotency locks
+2026-11-14  b6f58b3  Deversatorg  Merge branch 'codex/audit-db-admission' into codex/audit-admission-quota
+2026-11-14  4decf72  Deversatorg  Merge branch 'codex/audit-quota-window' into codex/audit-admission-quota
+2026-11-14  594e95a  Deversatorg  test(admission): reject source probes after attempt limit
+2026-11-14  0e4950c  Deversatorg  test(admission): give pooled requests source duration
+2026-11-14  f3ca9e3  Deversatorg  test(auth): preserve login budgets across success and IPs
+2026-11-14  bb3ae45  Deversatorg  fix(auth): keep IP budget and split login email limits
+2026-11-14  5627c69  Deversatorg  fix(footage): receive upload bodies outside the encode slots
+2026-11-14  f070686  Deversatorg  test(local): reject rebound hosts and public default bind
+2026-11-14  7189312  Deversatorg  fix(local): bind loopback and validate no-account Host
+2026-11-16  870703e  Deversatorg  Merge branch 'fix/landing-sections-reveal' into claude/legacy-stage6-1b
+2026-11-16  787cef5  Deversatorg  test(auth): successful logins must refund shared IP attempt
+2026-11-16  8432ce5  Deversatorg  fix(auth): refund only successful IP login attempt
+2026-11-16  709e6b5  Deversatorg  test(local): ML profiles must listen on container network
+2026-11-16  e1fb96c  Deversatorg  fix(local): bind ML profiles inside containers
+2026-11-16  b672b83  Oleksandr Lehuienko  Merge pull request #51 from AlexandrGarkaviy/claude/legacy-stage6-1b
+2026-11-16  16e27c6  Deversatorg  test(admission): defer source checks and refund service refusals
+2026-11-16  597591c  Deversatorg  fix(admission): defer source duration and refund server failures
+2026-11-16  aae0773  Deversatorg  test(audit): cancelled extensions and hidden output stay unavailable
+2026-11-16  6c2a512  Deversatorg  fix(audit): block cancelled extensions and unbill failed clips
+2026-11-16  c902725  Deversatorg  test(admission): refund pool timeout attempt
+2026-11-16  53f0eb5  Deversatorg  Merge branch 'codex/audit-admission-quota' into integrate/audit-candidate
+2026-11-16  5ec9fad  Deversatorg  Merge branch 'codex/audit-error-clips' into integrate/audit-candidate
+2026-11-16  5ba6f9e  Deversatorg  Merge branch 'claude/sec-footage-format' into integrate/audit-candidate
+2026-11-16  5b58633  Deversatorg  Merge branch 'codex/audit-login-throttle' into integrate/audit-candidate
+2026-11-16  7826863  Deversatorg  Merge branch 'codex/audit-local-boundary' into integrate/audit-candidate
+2026-11-16  dc2873a  Deversatorg  test(audit): align two checks with the merged audit decisions
+2026-11-16  9ec5d85  Oleksandr Lehuienko  Merge pull request #52 from AlexandrGarkaviy/integrate/audit-candidate
+2026-11-16  e1135ae  Deversatorg  fix(deploy): ship the YuNet face model with the repository
+2026-11-16  c5d35e1  Deversatorg  fix(deploy): authenticate production Redis clients
+2026-11-16  5156f70  Deversatorg  fix(deploy): allow DNS only to configured resolvers
+2026-11-16  137db20  Deversatorg  fix(deploy): send HSTS on public HTTPS only
+2026-11-16  b531424  Deversatorg  build(deploy): make pilot image publish manual from main tags
+2026-11-16  fc09bcb  Deversatorg  test(deploy): reject Redis passwords unsafe in URLs
+2026-11-16  dda3678  Deversatorg  fix(deploy): limit DNS exception to stack sources
+2026-11-16  8ff5bb3  Deversatorg  Merge branch 'codex/deploy-redis' into integrate/deploy-prep
+2026-11-16  a0cc7b4  Deversatorg  Merge branch 'codex/deploy-dns' into integrate/deploy-prep
+2026-11-16  6006d7d  Deversatorg  Merge branch 'codex/deploy-hsts' into integrate/deploy-prep
+2026-11-16  6e0264e  Deversatorg  Merge branch 'codex/deploy-release-workflow' into integrate/deploy-prep
+2026-11-16  674462f  Deversatorg  docs(deploy): release the pilot from main by tag, build on the server
+2026-11-17  cb95d1d  Oleksandr Lehuienko  Merge pull request #53 from AlexandrGarkaviy/integrate/deploy-prep
+2026-11-19  69a9690  Deversatorg  Add stage zero live clipping experiments
+2026-11-19  06334c7  Deversatorg  Document live clipping stage zero measurements
+2026-11-19  988126f  Deversatorg  Measure live detector ranking and selection losses
+2026-11-19  eb87221  Deversatorg  Measure Twitch ad markers and rendition selection
+2026-11-20  64071ba  Deversatorg  Record Full HD live probe results
+2026-11-20  6cd983d  Deversatorg  Evaluate live detector on frozen Twitch holdout
+2026-11-20  14feb5d  Deversatorg  Evaluate frozen live detector against acceptance criteria
+2026-11-20  1164b2e  Deversatorg  Measure record peak token debt in offline replay
+2026-11-20  0300972  Deversatorg  Promote the validated live stream detector profile
+2026-11-20  fb64e46  Deversatorg  Verify stage one scoring on cached VODs
+2026-11-20  9d2c5cb  Deversatorg  Add HLS capture and restart-safe segment ring
+2026-11-20  0ab2bab  Deversatorg  Connect live chat providers and move HLS writes off the loop
+2026-11-20  0bda8e9  Deversatorg  Batch segment index writes per HLS poll
+2026-11-20  d36b10d  Deversatorg  Record live Twitch and Kick pipeline measurements
+2026-11-20  98a68a7  Deversatorg  Cut live clips from bounded segment windows
+2026-11-20  df48e70  Deversatorg  Apply the live clip minimum after clamping
+2026-11-20  a2db6c0  Deversatorg  Add the live session persistence schema
+2026-11-20  2528070  Deversatorg  Fence live session and clipping operations in Postgres
+2026-11-20  a9963e9  Deversatorg  Cover the stream migration and publication confirmation
+2026-11-20  c11a81b  Deversatorg  Fence stream staging and recover stopped sessions
+2026-11-20  ac3bd7a  Deversatorg  Record live streams with a fenced async watcher
+2026-11-20  11f7dcb  Deversatorg  Close the loopback chat fixture on disconnect
+2026-11-20  b08b043  Deversatorg  Package the live watcher and preserve cutter buffer constants
+2026-11-20  62cbda1  Deversatorg  Keep watcher recording through transient faults and finalize lost sessions
+2026-11-20  e9148d3  Deversatorg  Drain ready live cuts with a fenced reservation and coalesced signal
+2026-11-20  433a405  Deversatorg  Alternate stream and render work with a GPU age limit
+2026-11-20  cf4917b  Deversatorg  Exercise the live pipeline through object storage and fix TS seeking
+2026-11-20  0e6c042  Deversatorg  Set the live cut disk reserve and timeout from CPU measurements
+2026-11-20  b3e3078  Deversatorg  test(admission): stop the parallel start check racing the pool timeout
+2026-11-20  2c9f3c9  Deversatorg  feat(stream): expose pilot admission and lifecycle through the API
+2026-11-20  0ff832c  Deversatorg  fix(stream): hide deleted sessions and queue cleanup at finalization
+2026-11-20  ada25fc  Deversatorg  feat(stream): add live launch controls and handle admission errors
+2026-11-20  c834676  Deversatorg  feat(stream): present and control the live session
+2026-11-20  ef5e39b  Deversatorg  feat(stream): restore live sessions from navigation and history
+2026-11-20  fb2d76a  Deversatorg  feat(stream): match recording clips with published live moments
+2026-11-20  d1a74f7  Deversatorg  fix(stream): include the start of the archive in follow-up cuts
+2026-11-21  dc9a8f0  Deversatorg  fix(stream): preserve the status heading and complete live translations
+2026-11-21  46a5281  Deversatorg  fix(stream): derive the form mode from server capability
+2026-11-21  24b895b  Deversatorg  fix(stream): keep derived form state stable between polls
+2026-11-21  e767da4  Deversatorg  fix(stream): show normal VOD quota before launching an archive
+2026-11-21  14fec8e  Deversatorg  feat(stream): expose live pipeline metrics and alerts
+2026-11-21  708c2b6  Deversatorg  feat(stream): configure production watcher and IRC secrets
+2026-11-21  fb4f5fb  Deversatorg  docs(stream): describe live pipeline and deployment
+2026-11-21  eb6539f  Deversatorg  docs(stream): add target host acceptance runbook
+2026-11-21  49a696a  Deversatorg  test(stream): check archive quota in the browser
+2026-11-21  16c6519  Deversatorg  docs(stream): distinguish ring usage from cut scratch
+2026-11-21  7078a11  Deversatorg  fix(stream): keep queue metrics read only
+2026-11-21  dde3613  Deversatorg  test(stream): check alert metric declarations across modules
+2026-11-21  4d01107  Deversatorg  docs(stream): run GPU benchmark in the existing worker
+2026-11-21  126341b  Deversatorg  test(stream): verify watcher network permissions
+2026-11-21  833f6d4  Deversatorg  docs(stream): document benchmark speech fixture language
+2026-11-21  703fe34  Deversatorg  test(stream): separate navigation and interaction deadlines
+2026-11-21  7524833  Deversatorg  test(stream): allow Chromium time to release the fixture
+2026-11-21  c9f1390  Deversatorg  test(stream): verify archive flow on a production build
+2026-11-21  a6c12e4  Deversatorg  Restrict live mode controls to administrators
+2026-11-21  c28bfb1  Deversatorg  Document live acceptance on the main stack
+2026-11-23  8ffd8d4  Oleksandr Lehuienko  Merge pull request #59 from AlexandrGarkaviy/claude/sleepy-mccarthy-00ed12
+2026-11-23  b005d2d  Oleksandr Lehuienko  Merge pull request #60 from AlexandrGarkaviy/codex/stream-stage1
+2026-11-23  2edfc50  Oleksandr Lehuienko  Merge pull request #61 from AlexandrGarkaviy/codex/stream-stage3
+2026-11-23  34e4a2a  Oleksandr Lehuienko  Merge pull request #62 from AlexandrGarkaviy/codex/stream-stage4
+2026-11-23  c4c7d72  Oleksandr Lehuienko  Merge pull request #63 from AlexandrGarkaviy/codex/stream-stage5
+2026-11-23  0f3a721  Oleksandr Lehuienko  Merge pull request #64 from AlexandrGarkaviy/codex/stream-stage6
+2026-11-23  cad6528  Deversatorg  dev(compose): run the live stream watcher in the developer stack
+2026-11-23  1b6462b  Oleksandr Lehuienko  Merge pull request #65 from AlexandrGarkaviy/claude/dev-stream-watcher
+2026-11-24  ec0c895  Deversatorg  fix(logs): redact the signed clip URL in the access log
+2026-11-24  4ddab10  Deversatorg  fix(youtube): no NaN from a flat replay heatmap
+2026-11-24  e813f49  Deversatorg  fix(history): hide edit, clip delete and rating on live-session clips
+2026-11-24  65c5443  Deversatorg  docs(checklist): check the live watcher and stream consumer before enabling live
+2026-11-24  50300c8  Deversatorg  Fence session issuance across password changes and bound Argon2
+2026-11-24  73e1aa2  Deversatorg  Track confirmed Twitch chat coverage and prorate partial runs
+2026-11-24  ae477a7  Deversatorg  Fence extend attempts and commit clips with their result
+2026-11-24  b25901b  Deversatorg  Verify rendered clips and report their measured duration
+2026-11-24  7e327f0  Deversatorg  Merge branch 'codex/prepilot-fixes' into claude/prepilot-integration
+2026-11-24  2bf0738  Deversatorg  Handle busy password upgrades and clarify Twitch chat retries
+2026-11-24  eb356ca  Deversatorg  Merge codex/prepilot-fixes (nits for items 1-2)
+2026-11-24  10c2b12  Deversatorg  Skip covered Twitch chat offsets in the first pass
+2026-11-24  087c991  Deversatorg  Confirm empty chat pages and skip covered refinement probes
+2026-11-24  53c6dc2  Deversatorg  Merge codex/twitch-chat-skip (skip covered chat points, confirm empty pages)
+2026-11-24  df14e11  Oleksandr Lehuienko  Merge pull request #66 from AlexandrGarkaviy/claude/prepilot-integration
+2026-11-24  b8cbd93  Deversatorg  fix(auth): style the password reset page and profile password prompt
+2026-11-24  03b5100  Oleksandr Lehuienko  Merge pull request #67 from AlexandrGarkaviy/claude/prepilot-integration
